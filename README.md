@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/suitrun-mark.jpg" alt="Suitrun" width="96" height="96" />
+  <img src="docs/assets/icon.png" alt="Suitrun" width="96" height="96" />
 </p>
 
 <h1 align="center">Suitrun</h1>
