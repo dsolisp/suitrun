@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 64" role="img" aria-label="Suitrun">
+  <rect width="64" height="64" rx="14" fill="#0F6E6A"/>
+  <path d="M14 22h36" stroke="#F7F6F3" stroke-opacity="0.35" stroke-width="2" stroke-linecap="round"/>
+  <path d="M14 32h36" stroke="#F7F6F3" stroke-opacity="0.35" stroke-width="2" stroke-linecap="round"/>
+  <path d="M14 42h36" stroke="#F7F6F3" stroke-opacity="0.35" stroke-width="2" stroke-linecap="round"/>
+  <path d="M14 32h22" stroke="#F7F6F3" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M36 26.5l6.5 6.5 11-13" fill="none" stroke="#F7F6F3" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="80" y="42" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="28" font-weight="600" letter-spacing="-0.02em" fill="#14161C">Suitrun</text>
+</svg>

@@ -1,0 +1,36 @@
+# Example only — enable via workflow_dispatch after configuring secrets.
+name: suitrun-results-example
+
+on:
+  workflow_dispatch:
+
+jobs:
+  import-junit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Import JUnit into Suitrun
+        env:
+          SUITRUN_URL: ${{ secrets.SUITRUN_URL }}
+          SUITRUN_TOKEN: ${{ secrets.SUITRUN_TOKEN }}
+          SUITRUN_RUN_ID: ${{ secrets.SUITRUN_RUN_ID }}
+        run: |
+          set -euo pipefail
+          test -n "${SUITRUN_URL:-}"
+          test -n "${SUITRUN_TOKEN:-}"
+          test -n "${SUITRUN_RUN_ID:-}"
+          # Replace with your real report path after tests.
+          cat > /tmp/example-junit.xml <<'XML'
+          <?xml version="1.0"?>
+          <testsuite name="example" tests="1">
+            <testcase classname="demo" name="smoke" time="0.01"/>
+          </testsuite>
+          XML
+          cargo run -p suitrun-cli -- results import-junit \
+            --url "$SUITRUN_URL" \
+            --token "$SUITRUN_TOKEN" \
+            --run-id "$SUITRUN_RUN_ID" \
+            --file /tmp/example-junit.xml \
+            --strict \
+            --idempotency-key "gha-${{ github.run_id }}"

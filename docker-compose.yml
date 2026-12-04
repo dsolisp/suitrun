@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: suitrun
+      POSTGRES_PASSWORD: suitrun
+      POSTGRES_DB: suitrun
+    ports:
+      - "5432:5432"
+    volumes:
+      - suitrun_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U suitrun -d suitrun"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://suitrun:suitrun@db:5432/suitrun
+      SUITRUN_BIND: 0.0.0.0:8080
+      SUITRUN_JWT_SECRET: change-me-in-production
+      SUITRUN_ATTACHMENT_DIR: /data/attachments
+      SUITRUN_WEB_DIST: /app/web
+      SUITRUN_PUBLIC_URL: http://localhost:8080
+      SUITRUN_ADMIN_EMAIL: admin@suitrun.local
+      SUITRUN_ADMIN_PASSWORD: adminadmin
+    ports:
+      - "8080:8080"
+    volumes:
+      - suitrun_attachments:/data/attachments
+
+volumes:
+  suitrun_pg:
+  suitrun_attachments:

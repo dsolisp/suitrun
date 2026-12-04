@@ -1,0 +1,14 @@
+/target
+/data
+.env
+.env.*
+!.env.example
+node_modules
+**/node_modules
+apps/web/dist
+packages/*/dist
+.DS_Store
+*.log
+# Keep openapi/openapi.json and apps/web/src/api/generated.ts tracked.
+.idea
+.vscode

@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: suitrun
+          POSTGRES_PASSWORD: suitrun
+          POSTGRES_DB: suitrun
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U suitrun -d suitrun"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://suitrun:suitrun@localhost:5432/suitrun
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p suitrun -p suitrun-cli
+      - run: cargo test -p suitrun -p suitrun-cli -- --nocapture
+      - run: cargo run -p suitrun -- migrate
+      - name: OpenAPI drift check
+        run: |
+          cargo run -p suitrun -- openapi --out /tmp/openapi.json
+          diff -u openapi/openapi.json /tmp/openapi.json
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci || npm install
+      - run: npm run typecheck
+      - run: npm run build
+
+  api-client:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/api-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - run: npm run generate
+      - run: npm run typecheck
