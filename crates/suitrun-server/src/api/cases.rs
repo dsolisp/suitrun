@@ -597,19 +597,9 @@ pub struct RecommendRequest {
     pub run_id: Option<Uuid>,
 }
 
-#[utoipa::path(
-    post,
-    path = "/api/v1/projects/{project_id}/recommend",
-    tag = "ai",
-    security(("bearer" = [])),
-    params(("project_id" = Uuid, Path)),
-    request_body = RecommendRequest,
-    responses(
-        (status = 200, description = "Ranked cases for a diff (shadow mode)", body = crate::recommend::RecommendResult),
-        (status = 400, description = "Bad request", body = crate::error::ErrorBody),
-        (status = 404, description = "Project or run not found", body = crate::error::ErrorBody),
-    )
-)]
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/recommend", tag = "ai", security(("bearer" = [])),
+    params(("project_id" = Uuid, Path)), request_body = RecommendRequest,
+    responses((status = 200, description = "Shadow-mode ranked cases", body = crate::recommend::RecommendResult)))]
 pub(crate) async fn recommend_cases(
     State(state): State<AppState>,
     _user: CasesView,
@@ -617,7 +607,6 @@ pub(crate) async fn recommend_cases(
     Json(body): Json<RecommendRequest>,
 ) -> AppResult<Json<crate::recommend::RecommendResult>> {
     Ok(Json(
-        crate::recommend::recommend(&state.db, project_id, &body.changed_files, body.run_id)
-            .await?,
+        crate::recommend::recommend(&state, project_id, &body.changed_files, body.run_id).await?,
     ))
 }

@@ -2105,31 +2105,11 @@
         },
         "responses": {
           "200": {
-            "description": "Ranked cases for a diff (shadow mode)",
+            "description": "Shadow-mode ranked cases",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RecommendResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Project or run not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -4128,6 +4108,26 @@
           }
         }
       },
+      "CaseRef": {
+        "type": "object",
+        "required": [
+          "case_id",
+          "external_key",
+          "title"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "CaseStep": {
         "type": "object",
         "required": [
@@ -5410,26 +5410,6 @@
           "project_id": {
             "type": "string",
             "format": "uuid"
-          }
-        }
-      },
-      "MissedCase": {
-        "type": "object",
-        "required": [
-          "case_id",
-          "external_key",
-          "title"
-        ],
-        "properties": {
-          "case_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "external_key": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
           }
         }
       },
@@ -6970,19 +6950,17 @@
         "properties": {
           "hit": {
             "type": "integer",
-            "format": "int32",
-            "description": "Failed cases in the run that appear in recommendations."
+            "minimum": 0
           },
           "missed": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MissedCase"
+              "$ref": "#/components/schemas/CaseRef"
             }
           },
           "total": {
             "type": "integer",
-            "format": "int32",
-            "description": "Failed cases in the run."
+            "minimum": 0
           }
         }
       },
@@ -7039,36 +7017,30 @@
         }
       },
       "Recommendation": {
-        "type": "object",
-        "required": [
-          "case_id",
-          "external_key",
-          "title",
-          "score",
-          "reasons"
-        ],
-        "properties": {
-          "case_id": {
-            "type": "string",
-            "format": "uuid"
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CaseRef"
           },
-          "external_key": {
-            "type": "string"
-          },
-          "reasons": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ReasonCode"
+          {
+            "type": "object",
+            "required": [
+              "score",
+              "reasons"
+            ],
+            "properties": {
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ReasonCode"
+                }
+              },
+              "score": {
+                "type": "integer",
+                "minimum": 0
+              }
             }
-          },
-          "score": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "title": {
-            "type": "string"
           }
-        }
+        ]
       },
       "Requirement": {
         "type": "object",

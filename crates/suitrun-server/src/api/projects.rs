@@ -95,7 +95,7 @@ pub(crate) async fn create_project(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-async fn load_project(state: &AppState, id: Uuid) -> AppResult<Project> {
+pub(crate) async fn load_project(state: &AppState, id: Uuid) -> AppResult<Project> {
     fetch_one(
         &state.db,
         r#"SELECT id, key, name, description, case_counter, NULL::timestamptz AS created_at FROM projects WHERE id = $1"#,

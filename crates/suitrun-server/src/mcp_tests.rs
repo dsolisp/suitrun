@@ -4,44 +4,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use crate::config::AiConfig;
-use crate::test_support::{auth, boot, seed_failed_run, send};
-
-async fn mcp_post(
-    app: &axum::Router,
-    token: &str,
-    method: &str,
-    mut params: Value,
-    id: i64,
-) -> (StatusCode, Value) {
-    params["_meta"] = json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities": {}
-    });
-    let tool_name = params
-        .get("name")
-        .and_then(|n| n.as_str())
-        .map(str::to_owned);
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": method,
-        "params": params,
-    })
-    .to_string();
-    let mut req = auth("POST", "/mcp", token, Some(&body));
-    let headers = req.headers_mut();
-    headers.insert("host", "127.0.0.1".parse().unwrap());
-    headers.insert(
-        "accept",
-        "application/json, text/event-stream".parse().unwrap(),
-    );
-    headers.insert("mcp-protocol-version", "2026-07-28".parse().unwrap());
-    headers.insert("mcp-method", method.parse().unwrap());
-    if let Some(name) = tool_name {
-        headers.insert("mcp-name", name.parse().unwrap());
-    }
-    send(app, req).await
-}
+use crate::test_support::{auth, boot, mcp_post, seed_failed_run, send};
 
 db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
     let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;

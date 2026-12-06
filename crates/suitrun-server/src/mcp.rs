@@ -158,7 +158,7 @@ impl SuitrunMcp {
     ) -> Result<CallToolResult, McpError> {
         json_ok(
             crate::recommend::recommend(
-                &self.state.db,
+                &self.state,
                 args.project_id,
                 &args.changed_files,
                 args.run_id,

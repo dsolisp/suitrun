@@ -326,6 +326,12 @@ export interface components {
       project_id: string;
       title: string;
     };
+    CaseRef: {
+      /** Format: uuid */
+      case_id: string;
+      external_key: string;
+      title: string;
+    };
     CaseStep: {
       action: string;
       expected: string;
@@ -690,12 +696,6 @@ export interface components {
       name: string;
       /** Format: uuid */
       project_id: string;
-    };
-    MissedCase: {
-      /** Format: uuid */
-      case_id: string;
-      external_key: string;
-      title: string;
     };
     NamedBody: {
       name: string;
@@ -1153,16 +1153,8 @@ export interface components {
     /** @enum {string} */
     ReasonCode: "path_token" | "requirement_link" | "failure_history";
     Recall: {
-      /**
-       * Format: int32
-       * @description Failed cases in the run that appear in recommendations.
-       */
       hit: number;
-      missed: components["schemas"]["MissedCase"][];
-      /**
-       * Format: int32
-       * @description Failed cases in the run.
-       */
+      missed: components["schemas"]["CaseRef"][];
       total: number;
     };
     RecommendRequest: {
@@ -1175,14 +1167,9 @@ export interface components {
       recommendations: components["schemas"]["Recommendation"][];
       risk_notes: string[];
     };
-    Recommendation: {
-      /** Format: uuid */
-      case_id: string;
-      external_key: string;
+    Recommendation: components["schemas"]["CaseRef"] & {
       reasons: components["schemas"]["ReasonCode"][];
-      /** Format: int32 */
       score: number;
-      title: string;
     };
     Requirement: {
       case_ids?: string[] | null;
@@ -2309,22 +2296,10 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Ranked cases for a diff (shadow mode) */
+      /** @description Shadow-mode ranked cases */
       200: {
         content: {
           "application/json": components["schemas"]["RecommendResult"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        content: {
-          "application/json": components["schemas"]["ErrorBody"];
-        };
-      };
-      /** @description Project or run not found */
-      404: {
-        content: {
-          "application/json": components["schemas"]["ErrorBody"];
         };
       };
     };

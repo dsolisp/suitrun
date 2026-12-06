@@ -48,6 +48,44 @@ pub async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
     )
 }
 
+/// MCP Streamable HTTP JSON-RPC POST (sets discover/tool headers).
+pub async fn mcp_post(
+    app: &Router,
+    token: &str,
+    method: &str,
+    mut params: Value,
+    id: i64,
+) -> (StatusCode, Value) {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    let tool_name = params
+        .get("name")
+        .and_then(|n| n.as_str())
+        .map(str::to_owned);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    })
+    .to_string();
+    let mut req = auth("POST", "/mcp", token, Some(&body));
+    let headers = req.headers_mut();
+    headers.insert("host", "127.0.0.1".parse().unwrap());
+    headers.insert(
+        "accept",
+        "application/json, text/event-stream".parse().unwrap(),
+    );
+    headers.insert("mcp-protocol-version", "2026-07-28".parse().unwrap());
+    headers.insert("mcp-method", method.parse().unwrap());
+    if let Some(name) = tool_name {
+        headers.insert("mcp-name", name.parse().unwrap());
+    }
+    send(app, req).await
+}
+
 pub fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<Body> {
     let b = Request::builder()
         .method(method)
