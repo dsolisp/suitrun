@@ -20,6 +20,8 @@ pub mod triage;
 pub mod webhooks;
 
 #[cfg(test)]
+mod eval;
+#[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
 mod labeling_tests;

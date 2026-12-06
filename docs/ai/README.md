@@ -5,6 +5,7 @@ Index for the AI work on Suitrun. Clustering, labeling, Triage UI, and the MCP s
 | Doc | What it is |
 |-----|------------|
 | [`triage-mvp-spec.md`](triage-mvp-spec.md) | Design spec for the first release: local-first failure triage plus a real stateless MCP server |
+| [`../triage-evaluation.md`](../triage-evaluation.md) | Gold-set format, eval command, shadow mode |
 
 ## Phases
 

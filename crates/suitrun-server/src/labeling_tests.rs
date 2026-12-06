@@ -253,3 +253,78 @@ db_test!(triage_defect_quarantine_and_detail, |pool, dir| {
     .unwrap();
     assert!(failed >= 1, "quarantine must not clear failures");
 });
+
+db_test!(shadow_label_is_not_effective, |pool, dir| {
+    let http = state::http_client();
+    let suggestion = LabelSuggestion {
+        label: Label::Flaky,
+        confidence: 0.7,
+        evidence: vec!["Expected 200 got 500".into()],
+        rationale: "shadow".into(),
+        suggested_action: SuggestedAction::InvestigateFlake,
+    };
+    let (base_url, _) = mock_ai(serde_json::to_value(&suggestion).unwrap()).await;
+    let ai = AiConfig {
+        enabled: true,
+        base_url,
+        model: "shadow-fixture".into(),
+        shadow: true,
+        ..AiConfig::default()
+    };
+    let (_state, app, token) = boot(pool.clone(), &dir, ai.clone()).await;
+    let run = seed_failed_run(&app, &token).await;
+    triage::triage_run(&pool, run).await.unwrap();
+    labeling::label_run(&pool, &http, &ai, run).await;
+
+    let cluster_id: Uuid = sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let shadow: bool = sqlx::query_scalar(
+        "SELECT shadow FROM cluster_labels WHERE cluster_id = $1 AND source = 'model'",
+    )
+    .bind(cluster_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(shadow);
+
+    let (_, detail) = send(
+        &app,
+        auth("GET", &format!("/clusters/{cluster_id}"), &token, None),
+    )
+    .await;
+    assert!(detail["cluster"]["effective_label"].is_null(), "{detail}");
+    assert_eq!(detail["cluster"]["label_status"], "shadow");
+
+    let failed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM results r
+         JOIN result_cluster_members m ON m.result_id = r.id
+         WHERE m.cluster_id = $1 AND r.status = 'failed'",
+    )
+    .bind(cluster_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(failed >= 1, "shadow must not clear failures");
+
+    let (st, _) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/clusters/{cluster_id}/override"),
+            &token,
+            Some(r#"{"label":"product_bug","rationale":"keep"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, detail) = send(
+        &app,
+        auth("GET", &format!("/clusters/{cluster_id}"), &token, None),
+    )
+    .await;
+    assert_eq!(detail["cluster"]["effective_label"], "product_bug");
+    assert_eq!(detail["cluster"]["label_source"], "human");
+});
