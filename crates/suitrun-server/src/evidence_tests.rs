@@ -23,8 +23,6 @@ fn test_config(dir: &Path) -> Config {
         web_dist: None,
         oidc_issuer: None,
         oidc_client_id: None,
-        oidc_client_secret: None,
-        public_url: "http://127.0.0.1".into(),
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
     }
@@ -204,6 +202,7 @@ db_test!(result_evidence_round_trip, |pool, dir| {
             20260101000003,
             20260101000004,
             20260101000005,
+            20260101000006,
         ]
     );
 

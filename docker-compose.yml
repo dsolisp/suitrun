@@ -27,7 +27,6 @@ services:
       SUITRUN_JWT_SECRET: change-me-in-production
       SUITRUN_ATTACHMENT_DIR: /data/attachments
       SUITRUN_WEB_DIST: /app/web
-      SUITRUN_PUBLIC_URL: http://localhost:8080
       SUITRUN_ADMIN_EMAIL: admin@suitrun.local
       SUITRUN_ADMIN_PASSWORD: adminadmin
     ports:

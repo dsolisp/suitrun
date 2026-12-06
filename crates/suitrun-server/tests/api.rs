@@ -27,8 +27,6 @@ fn config() -> Config {
         web_dist: None,
         oidc_issuer: None,
         oidc_client_id: None,
-        oidc_client_secret: None,
-        public_url: "http://127.0.0.1".into(),
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
     }
