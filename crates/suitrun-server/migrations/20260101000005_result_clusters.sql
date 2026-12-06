@@ -11,7 +11,6 @@ CREATE TABLE result_clusters (
     representative_text TEXT NOT NULL DEFAULT '',
     flake_stats JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT result_clusters_size_chk CHECK (size >= 0),
     CONSTRAINT result_clusters_run_signature_uid UNIQUE (run_id, signature)
 );

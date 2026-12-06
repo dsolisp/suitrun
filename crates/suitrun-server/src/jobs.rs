@@ -281,15 +281,7 @@ fn payload_run_id(payload: &Value) -> Option<String> {
 /// A database error is retryable. A missing or malformed `run_id` is not.
 async fn triage_handler(ctx: JobContext) -> Result<(), HandlerFault> {
     let run_id = required_run_id(&ctx.payload)?;
-    let summary = crate::clustering::triage_run(&ctx.pool, run_id).await?;
-    tracing::info!(
-        %run_id,
-        clusters = summary.cluster_count,
-        members = summary.member_count,
-        signatures_written = summary.signatures_written,
-        "triage clustering finished"
-    );
-    Ok(())
+    crate::triage::triage_run(&ctx.pool, run_id).await
 }
 
 fn required_run_id(payload: &Value) -> Result<Uuid, HandlerFault> {

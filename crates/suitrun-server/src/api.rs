@@ -1516,11 +1516,11 @@ fn evidence_write(
             ));
         }
     }
-    let redacted = raw_failure.map(crate::redact::redact_raw_failure);
+    let redacted = raw_failure.map(crate::triage::redact_raw_failure);
     let mut signature = blank_to_none(error_signature);
     if signature.is_none() && status == "failed" {
         if let Some(raw) = redacted.as_ref() {
-            signature = crate::fingerprint::signature_from_raw(raw);
+            signature = crate::triage::signature_from_raw(raw);
         }
     }
     let raw_failure = redacted
@@ -3376,8 +3376,7 @@ async fn mcp_call(
 // Triage clusters (issue #7)
 // ---------------------------------------------------------------------------
 
-/// Cluster summary for a closed run's failures.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterRecord {
     pub id: Uuid,
     pub run_id: Uuid,
@@ -3389,25 +3388,16 @@ pub struct ClusterRecord {
     /// Data-only flake summary. Never gates CI.
     pub flake_stats: serde_json::Value,
     pub created_at: chrono::DateTime<Utc>,
-    pub updated_at: chrono::DateTime<Utc>,
 }
 
-/// One failed result inside a cluster.
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterMemberRecord {
     pub result_id: Uuid,
     pub test_id: Uuid,
-    pub case_id: Uuid,
     pub case_title: String,
-    pub case_external_key: Option<String>,
     pub status: String,
     pub attempt: Option<i32>,
     pub error_signature: Option<String>,
-    pub env: Option<String>,
-    pub commit_sha: Option<String>,
-    pub branch: Option<String>,
-    pub comment: String,
-    pub created_at: chrono::DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -3416,63 +3406,32 @@ pub struct ClusterDetail {
     pub members: Vec<ClusterMemberRecord>,
 }
 
-#[derive(Debug, sqlx::FromRow)]
-struct ClusterRow {
-    id: Uuid,
-    run_id: Uuid,
-    project_id: Uuid,
-    signature: String,
-    size: i32,
-    representative_result_id: Option<Uuid>,
-    representative_text: String,
-    flake_stats: serde_json::Value,
-    created_at: chrono::DateTime<Utc>,
-    updated_at: chrono::DateTime<Utc>,
-}
-
-impl ClusterRow {
-    fn into_record(self) -> ClusterRecord {
-        ClusterRecord {
-            id: self.id,
-            run_id: self.run_id,
-            project_id: self.project_id,
-            signature: self.signature,
-            size: self.size,
-            representative_result_id: self.representative_result_id,
-            representative_text: self.representative_text,
-            flake_stats: self.flake_stats,
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-        }
-    }
-}
-
 async fn list_run_clusters(
     State(state): State<AppState>,
     user: AuthUser,
     Path(run_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<ClusterRecord>>> {
     user.require("cases.view")?;
-    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM runs WHERE id = $1")
+    if sqlx::query_scalar::<_, Uuid>("SELECT id FROM runs WHERE id = $1")
         .bind(run_id)
         .fetch_optional(&state.db)
-        .await?;
-    if exists.is_none() {
+        .await?
+        .is_none()
+    {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<ClusterRow> = sqlx::query_as(
+    let rows = sqlx::query_as::<_, ClusterRecord>(
         r#"
         SELECT id, run_id, project_id, signature, size, representative_result_id,
-               representative_text, flake_stats, created_at, updated_at
-        FROM result_clusters
-        WHERE run_id = $1
+               representative_text, flake_stats, created_at
+        FROM result_clusters WHERE run_id = $1
         ORDER BY size DESC, signature
         "#,
     )
     .bind(run_id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(rows.into_iter().map(ClusterRow::into_record).collect()))
+    Ok(Json(rows))
 }
 
 async fn get_cluster(
@@ -3481,25 +3440,23 @@ async fn get_cluster(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ClusterDetail>> {
     user.require("cases.view")?;
-    let row: Option<ClusterRow> = sqlx::query_as(
+    let Some(cluster) = sqlx::query_as::<_, ClusterRecord>(
         r#"
         SELECT id, run_id, project_id, signature, size, representative_result_id,
-               representative_text, flake_stats, created_at, updated_at
-        FROM result_clusters
-        WHERE id = $1
+               representative_text, flake_stats, created_at
+        FROM result_clusters WHERE id = $1
         "#,
     )
     .bind(id)
     .fetch_optional(&state.db)
-    .await?;
-    let Some(row) = row else {
+    .await?
+    else {
         return Err(AppError::NotFound);
     };
-    let members: Vec<ClusterMemberRecord> = sqlx::query_as(
+    let members = sqlx::query_as::<_, ClusterMemberRecord>(
         r#"
-        SELECT r.id AS result_id, r.test_id, t.case_id, c.title AS case_title,
-               c.external_key AS case_external_key, r.status, r.attempt,
-               r.error_signature, r.env, r.commit_sha, r.branch, r.comment, r.created_at
+        SELECT r.id AS result_id, r.test_id, c.title AS case_title,
+               r.status, r.attempt, r.error_signature
         FROM result_cluster_members m
         JOIN results r ON r.id = m.result_id
         JOIN tests t ON t.id = r.test_id
@@ -3511,11 +3468,7 @@ async fn get_cluster(
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-
-    Ok(Json(ClusterDetail {
-        cluster: row.into_record(),
-        members,
-    }))
+    Ok(Json(ClusterDetail { cluster, members }))
 }
 
 #[cfg(test)]

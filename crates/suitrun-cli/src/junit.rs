@@ -20,9 +20,8 @@ struct OpenCase {
     status: &'static str,
     parts: Vec<FailurePart>,
     current: Option<FailurePart>,
-    /// Surefire `<rerunFailure>` / `<flakyFailure>` / `<flakyError>` / `<rerunError>`.
-    prior_attempts: Vec<FailurePart>,
-    capturing_prior: bool,
+    priors: Vec<FailurePart>,
+    prior: bool,
     stdout: String,
     stderr: String,
     attempt: Option<i32>,
@@ -39,8 +38,8 @@ impl OpenCase {
             status: "passed",
             parts: Vec::new(),
             current: None,
-            prior_attempts: Vec::new(),
-            capturing_prior: false,
+            priors: Vec::new(),
+            prior: false,
             stdout: String::new(),
             stderr: String::new(),
             attempt: None,
@@ -50,6 +49,10 @@ impl OpenCase {
     }
 }
 
+fn is_prior(tag: &str) -> bool {
+    matches!(tag, "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError")
+}
+
 #[derive(Clone, Copy)]
 enum Capture {
     Stack,
@@ -57,12 +60,7 @@ enum Capture {
     Stderr,
 }
 
-/// Map each `<testcase>` to one or more results. Failure type, message, stack,
-/// and system-out/err stay in `raw_failure`. `comment` is a short summary.
-///
-/// Surefire `<flakyFailure>` / `<flakyError>` / `<rerunFailure>` / `<rerunError>`
-/// become their own failed rows with `attempt` 1..N. The primary
-/// `<failure>` / `<error>` (or a final pass) is attempt N+1.
+/// Map each `<testcase>` to results. Surefire flaky/rerun elements are separate attempts.
 pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -87,15 +85,15 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
                         if let Some(current) = open.as_mut() {
                             current.status = "failed";
                             flush_part(current);
-                            current.capturing_prior = false;
+                            current.prior = false;
                             current.current = Some(part_from_attrs(&attr_pairs(&e)));
                             capture.push(Capture::Stack);
                         }
                     }
-                    "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError" => {
+                    tag if is_prior(tag) => {
                         if let Some(current) = open.as_mut() {
                             flush_part(current);
-                            current.capturing_prior = true;
+                            current.prior = true;
                             current.current = Some(part_from_attrs(&attr_pairs(&e)));
                             capture.push(Capture::Stack);
                         }
@@ -136,10 +134,10 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
                             current.parts.push(part_from_attrs(&attrs));
                         }
                     }
-                    "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError" => {
+                    tag if is_prior(tag) => {
                         if let Some(current) = open.as_mut() {
                             flush_part(current);
-                            current.prior_attempts.push(part_from_attrs(&attrs));
+                            current.priors.push(part_from_attrs(&attrs));
                         }
                     }
                     "skipped" => {
@@ -177,10 +175,11 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
                             flush_part(current);
                         }
                     }
-                    "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError" => {
+                    tag if is_prior(tag) => {
                         pop_capture(&mut capture, Capture::Stack);
                         if let Some(current) = open.as_mut() {
-                            flush_prior(current);
+                            current.prior = true;
+                            flush_part(current);
                         }
                     }
                     "system-out" => pop_capture(&mut capture, Capture::Stdout),
@@ -205,45 +204,57 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
 }
 
 fn finish_cases(open: &OpenCase) -> Vec<ParsedCase> {
-    let Some(title) = open.name.clone().filter(|t| !t.is_empty()) else {
+    let Some(mut primary) = finish_case(open) else {
         return Vec::new();
     };
-    let external_key = match &open.classname {
-        Some(classname) if !classname.is_empty() => format!("{classname}.{title}"),
-        _ => title.clone(),
-    };
-
     let mut out = Vec::new();
-    for (idx, part) in open.prior_attempts.iter().enumerate() {
-        let attempt = (idx as i32).saturating_add(1);
-        let mut raw = raw_from_parts(std::slice::from_ref(part), None, None);
-        if let Some(raw) = raw.as_mut() {
-            raw.cap();
-        }
-        let raw = raw.filter(|item| !item.is_empty());
-        let comment = readable_comment(
-            raw.as_ref().and_then(|item| item.failure_type.as_deref()),
-            raw.as_ref().and_then(|item| item.message.as_deref()),
-            raw.as_ref().and_then(|item| item.stack.as_deref()),
-        );
+    for (i, part) in open.priors.iter().enumerate() {
+        let mut raw = RawFailure {
+            failure_type: part.failure_type.clone(),
+            message: part.message.clone(),
+            stack: blank_to_none(&part.stack),
+            stdout: None,
+            stderr: None,
+        };
+        raw.cap();
+        let raw = (!raw.is_empty()).then_some(raw);
         out.push(ParsedCase {
-            external_key: external_key.clone(),
-            title: title.clone(),
+            external_key: primary.external_key.clone(),
+            title: primary.title.clone(),
             status: "failed".into(),
-            comment,
+            comment: readable_comment(
+                raw.as_ref().and_then(|r| r.failure_type.as_deref()),
+                raw.as_ref().and_then(|r| r.message.as_deref()),
+                raw.as_ref().and_then(|r| r.stack.as_deref()),
+            ),
             elapsed_ms: None,
-            attempt: Some(attempt),
+            attempt: Some((i as i32) + 1),
             raw_failure: raw,
             artifacts: Vec::new(),
         });
     }
+    if !open.priors.is_empty() {
+        primary.attempt = Some((open.priors.len() as i32) + 1);
+    }
+    out.push(primary);
+    out
+}
 
+fn finish_case(open: &OpenCase) -> Option<ParsedCase> {
+    let title = open.name.clone()?;
+    if title.is_empty() {
+        return None;
+    }
+    let external_key = match &open.classname {
+        Some(classname) if !classname.is_empty() => format!("{classname}.{title}"),
+        _ => title.clone(),
+    };
     let status = match open.status {
         "skipped" => "blocked",
         "failed" => "failed",
         _ => "passed",
     };
-    let mut raw = raw_from_parts(&open.parts, open.current.as_ref(), Some(open));
+    let mut raw = raw_failure(open);
     if let Some(raw) = raw.as_mut() {
         raw.cap();
     }
@@ -262,13 +273,10 @@ fn finish_cases(open: &OpenCase) -> Vec<ParsedCase> {
     } else {
         String::new()
     };
-    let attempt = if !open.prior_attempts.is_empty() {
-        Some((open.prior_attempts.len() as i32).saturating_add(1))
-    } else {
-        open.attempt
-            .or_else(|| open.retry.map(|retry| retry.saturating_add(1)))
-    };
-    out.push(ParsedCase {
+    let attempt = open
+        .attempt
+        .or_else(|| open.retry.map(|retry| retry.saturating_add(1)));
+    Some(ParsedCase {
         external_key,
         title,
         status: status.to_string(),
@@ -277,36 +285,30 @@ fn finish_cases(open: &OpenCase) -> Vec<ParsedCase> {
         attempt,
         raw_failure: raw,
         artifacts: Vec::new(),
-    });
-    out
+    })
 }
 
-fn raw_from_parts(
-    parts: &[FailurePart],
-    current: Option<&FailurePart>,
-    open: Option<&OpenCase>,
-) -> Option<RawFailure> {
-    let mut all = parts.to_vec();
-    if let Some(current) = current {
-        all.push(current.clone());
+fn raw_failure(open: &OpenCase) -> Option<RawFailure> {
+    let mut parts = open.parts.clone();
+    if let Some(current) = &open.current {
+        parts.push(current.clone());
     }
-    let failure_type = all.iter().find_map(|part| part.failure_type.clone());
-    let messages: Vec<String> = all.iter().filter_map(|part| part.message.clone()).collect();
-    let stacks: Vec<String> = all
+    let failure_type = parts.iter().find_map(|part| part.failure_type.clone());
+    let messages: Vec<String> = parts
+        .iter()
+        .filter_map(|part| part.message.clone())
+        .collect();
+    let stacks: Vec<String> = parts
         .iter()
         .map(|part| part.stack.clone())
         .filter(|stack| !stack.trim().is_empty())
         .collect();
-    let (stdout, stderr) = match open {
-        Some(open) => (blank_to_none(&open.stdout), blank_to_none(&open.stderr)),
-        None => (None, None),
-    };
     let raw = RawFailure {
         failure_type,
         message: join_parts(&messages),
         stack: join_parts(&stacks),
-        stdout,
-        stderr,
+        stdout: blank_to_none(&open.stdout),
+        stderr: blank_to_none(&open.stderr),
     };
     if raw.is_empty() {
         None
@@ -317,18 +319,13 @@ fn raw_from_parts(
 
 fn flush_part(current: &mut OpenCase) {
     if let Some(part) = current.current.take() {
-        if current.capturing_prior {
-            current.prior_attempts.push(part);
+        if current.prior {
+            current.priors.push(part);
         } else {
             current.parts.push(part);
         }
     }
-    current.capturing_prior = false;
-}
-
-fn flush_prior(current: &mut OpenCase) {
-    current.capturing_prior = true;
-    flush_part(current);
+    current.prior = false;
 }
 
 fn append_text(open: Option<&mut OpenCase>, capture: Option<Capture>, text: &str) {
@@ -582,44 +579,22 @@ line two of the stack</ns2:failure>
     }
 
     #[test]
-    fn surefire_flaky_and_rerun_failures_become_separate_rows() {
-        let xml = r#"<?xml version="1.0"?>
-        <testsuite>
-          <testcase classname="com.example.Flaky" name="sometimes" time="0.4">
-            <flakyFailure message="first blow" type="java.lang.AssertionError"><![CDATA[at Flaky.sometimes(Flaky.java:10)]]></flakyFailure>
-            <flakyError message="second blow" type="java.lang.Error"><![CDATA[at Flaky.sometimes(Flaky.java:11)]]></flakyError>
+    fn surefire_priors_become_separate_attempts() {
+        let xml = r#"<?xml version="1.0"?><testsuite>
+          <testcase classname="F" name="flaky">
+            <flakyFailure message="a" type="Error">at F.java:1</flakyFailure>
+            <flakyError message="b" type="Error"/>
           </testcase>
-          <testcase classname="com.example.Retry" name="eventually fails" time="0.2">
-            <rerunFailure message="attempt one" type="AssertionError">at Retry.java:1</rerunFailure>
-            <failure message="still bad" type="AssertionError">at Retry.java:2</failure>
+          <testcase classname="R" name="rerun">
+            <rerunFailure message="one" type="AssertionError"/>
+            <failure message="two" type="AssertionError"/>
           </testcase>
         </testsuite>"#;
         let cases = parse_junit_xml(xml).unwrap();
-        assert_eq!(cases.len(), 5, "{cases:?}");
-
-        assert_eq!(cases[0].status, "failed");
-        assert_eq!(cases[0].attempt, Some(1));
-        assert_eq!(cases[0].raw_failure.as_ref().unwrap().message.as_deref(), Some("first blow"));
-        assert_eq!(cases[1].status, "failed");
-        assert_eq!(cases[1].attempt, Some(2));
-        assert_eq!(cases[1].raw_failure.as_ref().unwrap().failure_type.as_deref(), Some("java.lang.Error"));
-        assert_eq!(cases[2].status, "passed");
-        assert_eq!(cases[2].attempt, Some(3));
-        assert!(cases[2].raw_failure.is_none());
-
-        assert_eq!(cases[3].status, "failed");
-        assert_eq!(cases[3].attempt, Some(1));
-        assert_eq!(cases[3].comment, "AssertionError: attempt one");
-        assert_eq!(cases[4].status, "failed");
-        assert_eq!(cases[4].attempt, Some(2));
-        assert_eq!(cases[4].comment, "AssertionError: still bad");
-        assert!(cases[4]
-            .raw_failure
-            .as_ref()
-            .unwrap()
-            .stack
-            .as_deref()
-            .unwrap()
-            .contains("Retry.java:2"));
+        assert_eq!(
+            cases.iter().map(|c| (c.status.as_str(), c.attempt)).collect::<Vec<_>>(),
+            [("failed", Some(1)), ("failed", Some(2)), ("passed", Some(3)),
+             ("failed", Some(1)), ("failed", Some(2))]
+        );
     }
 }

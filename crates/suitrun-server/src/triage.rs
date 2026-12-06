@@ -1,0 +1,520 @@
+//! Deterministic triage (issue #7): redact → fingerprint → cluster → flake.
+//!
+//! Normalization and redaction use static `regex` tables. Fingerprints are
+//! SHA-256 prefixes via `sha2`. No LLM.
+
+use chrono::{DateTime, Duration, Utc};
+use regex::Regex;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+use uuid::Uuid;
+
+use crate::api::RawFailure;
+use crate::jobs::HandlerFault;
+
+const TOP_FRAMES: usize = 8;
+const SIG_LEN: usize = 32;
+const FLAKE_WINDOWS: &[i64] = &[30, 90, 365];
+
+type Rule = (&'static str, &'static str);
+
+/// Volatile tokens stripped before hashing.
+const NORMALIZE: &[Rule] = &[
+    (
+        r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+        "<UUID>",
+    ),
+    (
+        r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?\b",
+        "<TIMESTAMP>",
+    ),
+    (
+        r"\b\d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2}\b",
+        "<TIMESTAMP>",
+    ),
+    (r"\b0x[0-9a-fA-F]{4,}\b", "<ADDR>"),
+    (
+        r#"(?i)(?:/tmp/|/var/folders/|\\temp\\|%temp%|%tmp%)[^\s)\]"']*"#,
+        "<TMP>",
+    ),
+    (r"(?i)\bTemporaryDirectory\b", "<TMP>"),
+    (r#"(?:/(?:[^/\s:"']+)){2,}/([^/\s:"']+)"#, "<PATH>/$1"),
+    (
+        r#"(?i)[a-z]:[\\/](?:[^\\/\s:"']+[\\/])+([^\\/\s:"']+)"#,
+        "<PATH>/$1",
+    ),
+    (r":\d+(?::\d+)?\b", ":<LINE>"),
+    (r"\(\d+:\d+\)", "(<LINE>)"),
+    (r"\b\d{8,}\b", "<NUM>"),
+];
+
+const REDACT: &[Rule] = &[
+    (r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+", "${1}[REDACTED]"),
+    (r"(?i)(authorization\s*[:=]\s*basic\s+)\S+", "${1}[REDACTED]"),
+    (r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*", "[REDACTED]"),
+    (r"(?i)\bbasic\s+[A-Za-z0-9+/]+=*", "[REDACTED]"),
+    (
+        r#"(?i)(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|id[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key)\s*[:=]\s*["']?)[^\s"'&,;]+"#,
+        "${1}[REDACTED]",
+    ),
+    (r"(?i)(\bx-api-key\s*[:=]\s*)\S+", "${1}[REDACTED]"),
+    (
+        r"(?i)\b((?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET)[A-Z0-9_]*)\s*=\s*\S+",
+        "${1}=[REDACTED]",
+    ),
+    (r"(?i)(://[^/\s:@]+:)[^/\s@]+(@)", "${1}[REDACTED]${2}"),
+    (r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", "[REDACTED]"),
+    (r"\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b", "[REDACTED]"),
+    (r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "[REDACTED]"),
+    (r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED]"),
+];
+
+fn compile(rules: &[Rule]) -> Vec<(Regex, &'static str)> {
+    rules
+        .iter()
+        .map(|(pat, rep)| (Regex::new(pat).expect("triage regex"), *rep))
+        .collect()
+}
+
+fn normalize_rules() -> &'static [(Regex, &'static str)] {
+    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    RULES.get_or_init(|| compile(NORMALIZE))
+}
+
+fn redact_rules() -> &'static [(Regex, &'static str)] {
+    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    RULES.get_or_init(|| compile(REDACT))
+}
+
+pub fn normalize_text(text: &str) -> String {
+    let mut out = text.trim().to_string();
+    for (re, rep) in normalize_rules() {
+        out = re.replace_all(&out, *rep).into_owned();
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn redact_text(text: &str) -> String {
+    let mut out = text.to_string();
+    for (re, rep) in redact_rules() {
+        out = re.replace_all(&out, *rep).into_owned();
+    }
+    out
+}
+
+pub fn redact_raw_failure(raw: &RawFailure) -> RawFailure {
+    let map = |v: &Option<String>| v.as_ref().map(|s| redact_text(s));
+    RawFailure {
+        failure_type: map(&raw.failure_type),
+        message: map(&raw.message),
+        stack: map(&raw.stack),
+        stdout: map(&raw.stdout),
+        stderr: map(&raw.stderr),
+    }
+}
+
+pub fn signature_from_raw(raw: &RawFailure) -> Option<String> {
+    let ty = normalize_text(raw.failure_type.as_deref().unwrap_or(""));
+    let msg = normalize_text(raw.message.as_deref().unwrap_or(""));
+    let frames: Vec<String> = raw
+        .stack
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(TOP_FRAMES)
+        .map(normalize_text)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if ty.is_empty() && msg.is_empty() && frames.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !ty.is_empty() {
+        parts.push(ty);
+    }
+    if !msg.is_empty() {
+        parts.push(msg);
+    }
+    parts.extend(frames);
+    Some(hash_canonical(&parts.join("\n")))
+}
+
+fn hash_canonical(canonical: &str) -> String {
+    hex::encode(Sha256::digest(canonical.as_bytes()))[..SIG_LEN].to_string()
+}
+
+fn representative_text(raw: &RawFailure) -> String {
+    let mut parts = Vec::new();
+    if let Some(t) = raw.failure_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(t.to_string());
+    }
+    if let Some(m) = raw.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(m.lines().next().unwrap_or(m).to_string());
+    }
+    if let Some(stack) = raw.stack.as_deref() {
+        parts.extend(
+            stack
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .take(3)
+                .map(str::to_string),
+        );
+    }
+    let text = parts.join("\n");
+    if text.chars().count() > 2000 {
+        format!("{}…", text.chars().take(1999).collect::<String>())
+    } else {
+        text
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FlakeStats {
+    is_flaky_candidate: bool,
+    consistently_failing: bool,
+    strong_signal: bool,
+    window_days: Option<i64>,
+    pass_count: i64,
+    fail_count: i64,
+}
+
+impl FlakeStats {
+    fn to_json(&self) -> Value {
+        json!({
+            "is_flaky_candidate": self.is_flaky_candidate,
+            "consistently_failing": self.consistently_failing,
+            "strong_signal": self.strong_signal,
+            "window_days": self.window_days,
+            "pass_count": self.pass_count,
+            "fail_count": self.fail_count,
+        })
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct Hist {
+    status: String,
+    commit_sha: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
+fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
+    let mut by_commit: HashMap<&str, (bool, bool)> = HashMap::new();
+    for r in rows {
+        let Some(c) = r.commit_sha.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let e = by_commit.entry(c).or_default();
+        match r.status.as_str() {
+            "passed" => e.0 = true,
+            "failed" => e.1 = true,
+            _ => {}
+        }
+    }
+    let strong = by_commit.values().any(|(p, f)| *p && *f);
+
+    let (window_days, window) = FLAKE_WINDOWS
+        .iter()
+        .find_map(|&days| {
+            let start = now - Duration::days(days);
+            let w: Vec<_> = rows.iter().filter(|r| r.created_at >= start).collect();
+            (!w.is_empty()).then_some((days, w))
+        })
+        .unwrap_or_else(|| (*FLAKE_WINDOWS.last().unwrap(), rows.iter().collect()));
+
+    let pass = window.iter().filter(|r| r.status == "passed").count() as i64;
+    let fail = window.iter().filter(|r| r.status == "failed").count() as i64;
+    let consistently_failing = fail > 0 && pass == 0;
+    let mixed = pass > 0 && fail > 0;
+    FlakeStats {
+        is_flaky_candidate: (strong || mixed) && !consistently_failing,
+        consistently_failing,
+        strong_signal: strong,
+        window_days: Some(window_days),
+        pass_count: pass,
+        fail_count: fail,
+    }
+}
+
+async fn flake_for_case(
+    pool: &PgPool,
+    project_id: Uuid,
+    case_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<FlakeStats, sqlx::Error> {
+    let rows: Vec<Hist> = sqlx::query_as(
+        r#"
+        SELECT r.status, r.commit_sha, r.created_at
+        FROM results r
+        JOIN tests t ON t.id = r.test_id
+        JOIN runs run ON run.id = t.run_id
+        WHERE run.project_id = $1 AND t.case_id = $2
+          AND r.status IN ('passed', 'failed')
+        ORDER BY r.created_at DESC
+        LIMIT 2000
+        "#,
+    )
+    .bind(project_id)
+    .bind(case_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(compute_flake(&rows, now))
+}
+
+/// Cluster a run's failures and write flake_stats. Idempotent for a run.
+pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault> {
+    let project_id: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| HandlerFault::retry(format!("load run: {e}")))?;
+    let Some(project_id) = project_id else {
+        return Err(HandlerFault::permanent(format!(
+            "triage run {run_id} does not exist"
+        )));
+    };
+
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        case_id: Uuid,
+        raw_failure: Option<Value>,
+    }
+
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"
+        SELECT r.id, t.case_id, r.raw_failure
+        FROM results r JOIN tests t ON t.id = r.test_id
+        WHERE t.run_id = $1 AND r.status = 'failed'
+        ORDER BY r.created_at, r.id
+        "#,
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| HandlerFault::retry(format!("load failures: {e}")))?;
+
+    let now = Utc::now();
+    struct Member {
+        id: Uuid,
+        signature: String,
+        text: String,
+        weight: usize,
+        flake: FlakeStats,
+    }
+
+    let mut members = Vec::with_capacity(rows.len());
+    for row in rows {
+        let raw: RawFailure = match row.raw_failure {
+            Some(v) if !v.is_null() => serde_json::from_value(v)
+                .map_err(|e| HandlerFault::retry(format!("raw_failure {}: {e}", row.id)))?,
+            _ => RawFailure {
+                failure_type: None,
+                message: None,
+                stack: None,
+                stdout: None,
+                stderr: None,
+            },
+        };
+        let signature = signature_from_raw(&raw)
+            .unwrap_or_else(|| hash_canonical(&format!("result:{}", row.id)));
+        let flake = flake_for_case(pool, project_id, row.case_id, now)
+            .await
+            .map_err(|e| HandlerFault::retry(format!("flake: {e}")))?;
+        members.push(Member {
+            id: row.id,
+            signature,
+            text: representative_text(&raw),
+            weight: raw.stack.as_deref().map_or(usize::MAX, str::len),
+            flake,
+        });
+    }
+
+    let mut groups: BTreeMap<String, Vec<&Member>> = BTreeMap::new();
+    for m in &members {
+        groups.entry(m.signature.clone()).or_default().push(m);
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| HandlerFault::retry(format!("begin: {e}")))?;
+
+    for m in &members {
+        sqlx::query("UPDATE results SET error_signature = $2 WHERE id = $1")
+            .bind(m.id)
+            .bind(&m.signature)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| HandlerFault::retry(format!("signature: {e}")))?;
+    }
+
+    sqlx::query("DELETE FROM result_clusters WHERE run_id = $1")
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| HandlerFault::retry(format!("clear: {e}")))?;
+
+    let mut cluster_count = 0usize;
+    for (signature, group) in groups {
+        let rep = group.iter().min_by_key(|m| (m.weight, m.id)).unwrap();
+        let any_flaky = group.iter().any(|m| m.flake.is_flaky_candidate);
+        let flake = FlakeStats {
+            is_flaky_candidate: any_flaky,
+            consistently_failing: group.iter().all(|m| m.flake.consistently_failing) && !any_flaky,
+            strong_signal: group.iter().any(|m| m.flake.strong_signal),
+            window_days: group.iter().filter_map(|m| m.flake.window_days).min(),
+            pass_count: group.iter().map(|m| m.flake.pass_count).sum(),
+            fail_count: group.iter().map(|m| m.flake.fail_count).sum(),
+        };
+        let cluster_id: Uuid = sqlx::query_scalar(
+            r#"
+            INSERT INTO result_clusters (
+                run_id, project_id, signature, size,
+                representative_result_id, representative_text, flake_stats
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id
+            "#,
+        )
+        .bind(run_id)
+        .bind(project_id)
+        .bind(&signature)
+        .bind(group.len() as i32)
+        .bind(rep.id)
+        .bind(&rep.text)
+        .bind(flake.to_json())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| HandlerFault::retry(format!("insert cluster: {e}")))?;
+
+        for m in &group {
+            sqlx::query(
+                "INSERT INTO result_cluster_members (cluster_id, result_id) VALUES ($1, $2)",
+            )
+            .bind(cluster_id)
+            .bind(m.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| HandlerFault::retry(format!("member: {e}")))?;
+        }
+        cluster_count += 1;
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_events (actor_id, action, entity_type, entity_id, project_id, after)
+        VALUES (NULL, 'triage.clustered', 'run', $1, $2, $3)
+        "#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(json!({ "run_id": run_id, "cluster_count": cluster_count }))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| HandlerFault::retry(format!("audit: {e}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| HandlerFault::retry(format!("commit: {e}")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(ty: &str, message: &str, stack: &str) -> RawFailure {
+        RawFailure {
+            failure_type: Some(ty.into()),
+            message: Some(message.into()),
+            stack: Some(stack.into()),
+            stdout: None,
+            stderr: None,
+        }
+    }
+
+    #[test]
+    fn normalize_table() {
+        let cases = [
+            (
+                "id=550e8400-e29b-41d4-a716-446655440000 at 2024-05-01T12:00:00Z",
+                "id=<UUID> at <TIMESTAMP>",
+            ),
+            ("ptr 0x7fffabcdef12", "ptr <ADDR>"),
+            ("at Foo.bar(Foo.java:42)", "at Foo.bar(Foo.java:<LINE>)"),
+            ("/tmp/build-1/src/main.ts", "<TMP>"),
+            ("count 12345678", "count <NUM>"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(normalize_text(input), want, "input={input}");
+        }
+    }
+
+    #[test]
+    fn redact_table() {
+        let cases = [
+            (
+                "Authorization: Bearer abc.def",
+                "Authorization: Bearer [REDACTED]",
+            ),
+            ("TOKEN=shh", "TOKEN=[REDACTED]"),
+            (
+                "https://user:s3cret@ex.com",
+                "https://user:[REDACTED]@ex.com",
+            ),
+            ("ghp_abcdefghijklmnopqrstuvwx", "[REDACTED]"),
+            ("plain AssertionError", "plain AssertionError"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(redact_text(input), want, "input={input}");
+        }
+    }
+
+    #[test]
+    fn fingerprints_collapse_volatile_tokens_only() {
+        let a = raw(
+            "AssertionError",
+            "boom at 2024-05-01T12:00:00Z id=550e8400-e29b-41d4-a716-446655440000",
+            "at com.example.Foo.bar(Foo.java:42)\nat com.example.Foo.baz(Foo.java:99)",
+        );
+        let b = raw(
+            "AssertionError",
+            "boom at 2025-01-02T08:30:11.123+00:00 id=11111111-2222-3333-4444-555555555555",
+            "at com.example.Foo.bar(Foo.java:7)\nat com.example.Foo.baz(Foo.java:3)",
+        );
+        let c = raw(
+            "NullPointerException",
+            "user was null",
+            "at com.example.UserService.load(UserService.java:10)",
+        );
+        assert_eq!(signature_from_raw(&a), signature_from_raw(&b));
+        assert_ne!(signature_from_raw(&a), signature_from_raw(&c));
+    }
+
+    #[test]
+    fn flake_table() {
+        let now = Utc::now();
+        let hist = |status: &str, commit: Option<&str>, days: i64| Hist {
+            status: status.into(),
+            commit_sha: commit.map(str::to_string),
+            created_at: now - Duration::days(days),
+        };
+        let mix = [
+            hist("passed", Some("abc"), 1),
+            hist("failed", Some("abc"), 2),
+        ];
+        let red = [
+            hist("failed", Some("c1"), 1),
+            hist("failed", Some("c2"), 2),
+        ];
+        let s = compute_flake(&mix, now);
+        assert!(s.is_flaky_candidate && s.strong_signal && !s.consistently_failing);
+        let s = compute_flake(&red, now);
+        assert!(s.consistently_failing && !s.is_flaky_candidate);
+    }
+}

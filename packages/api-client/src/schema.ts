@@ -178,20 +178,10 @@ export interface components {
       cluster: components["schemas"]["ClusterRecord"];
       members: components["schemas"]["ClusterMemberRecord"][];
     };
-    /** @description One failed result inside a cluster. */
     ClusterMemberRecord: {
       /** Format: int32 */
       attempt?: number | null;
-      branch?: string | null;
-      case_external_key?: string | null;
-      /** Format: uuid */
-      case_id: string;
       case_title: string;
-      comment: string;
-      commit_sha?: string | null;
-      /** Format: date-time */
-      created_at: string;
-      env?: string | null;
       error_signature?: string | null;
       /** Format: uuid */
       result_id: string;
@@ -199,7 +189,6 @@ export interface components {
       /** Format: uuid */
       test_id: string;
     };
-    /** @description Cluster summary for a closed run's failures. */
     ClusterRecord: {
       /** Format: date-time */
       created_at: string;
@@ -217,8 +206,6 @@ export interface components {
       signature: string;
       /** Format: int32 */
       size: number;
-      /** Format: date-time */
-      updated_at: string;
     };
     CreateApiTokenRequest: {
       name?: string;
