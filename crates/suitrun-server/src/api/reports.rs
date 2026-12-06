@@ -64,6 +64,8 @@ pub struct SearchOut {
     pub results: Vec<SearchHit>,
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/reports/summary", tag = "reports", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
+    responses((status = 200, description = "Summary", body = ProjectReportSummary)))]
 pub(crate) async fn report_summary(
     State(state): State<AppState>,
     _user: ReportsView,
@@ -91,6 +93,8 @@ pub(crate) async fn report_summary(
     }))
 }
 
+#[utoipa::path(get, path = "/api/v1/runs/{id}/reports/summary", tag = "reports", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Run summary", body = RunReportSummary)))]
 pub(crate) async fn run_report_summary(
     State(state): State<AppState>,
     _user: ReportsView,
@@ -110,12 +114,15 @@ pub(crate) async fn run_report_summary(
     }))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct SearchQuery {
-    q: String,
-    project_id: Option<Uuid>,
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct SearchQuery {
+    pub q: String,
+    pub project_id: Option<Uuid>,
 }
 
+#[utoipa::path(get, path = "/api/v1/search", tag = "search", security(("bearer" = [])), params( ("q" = String, Query, description = "Search query"), ("project_id" = Option<Uuid>, Query, description = "Optional project filter") ),
+    responses((status = 200, description = "Results", body = SearchOut)))]
 pub(crate) async fn search(
     State(state): State<AppState>,
     _user: CasesView,
@@ -144,6 +151,8 @@ pub(crate) async fn search(
     }))
 }
 
+#[utoipa::path(post, path = "/api/v1/webhooks/{id}/ping", tag = "webhooks", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Ping dispatched")))]
 pub(crate) async fn ping_webhook_handler(
     State(state): State<AppState>,
     _user: IntegrationsManage,
@@ -152,21 +161,23 @@ pub(crate) async fn ping_webhook_handler(
     Ok(Json(ping_webhook(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateWebhook {
-    url: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateWebhook {
+    pub url: String,
     #[serde(default)]
-    secret: String,
+    pub secret: String,
     #[serde(default)]
-    events: Vec<String>,
+    pub events: Vec<String>,
     #[serde(default = "default_true")]
-    is_active: bool,
+    pub is_active: bool,
 }
 
 fn default_true() -> bool {
     true
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
+    responses((status = 200, description = "Webhooks", body = Vec<Webhook>)))]
 pub(crate) async fn list_webhooks(
     State(state): State<AppState>,
     _user: IntegrationsManage,
@@ -182,6 +193,8 @@ pub(crate) async fn list_webhooks(
     ))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateWebhook,
+    responses((status = 201, description = "Created", body = WebhookCreated)))]
 pub(crate) async fn create_webhook(
     State(state): State<AppState>,
     _user: IntegrationsManage,
@@ -201,6 +214,8 @@ pub(crate) async fn create_webhook(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
+#[utoipa::path(put, path = "/api/v1/webhooks/{id}", tag = "webhooks", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreateWebhook,
+    responses((status = 200, description = "Updated", body = IdUpdated)))]
 pub(crate) async fn update_webhook(
     State(state): State<AppState>,
     _user: IntegrationsManage,
@@ -223,6 +238,8 @@ pub(crate) async fn update_webhook(
     Ok(Json(IdUpdated { id, updated: true }))
 }
 
+#[utoipa::path(delete, path = "/api/v1/webhooks/{id}", tag = "webhooks", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_webhook(
     State(state): State<AppState>,
     _user: IntegrationsManage,

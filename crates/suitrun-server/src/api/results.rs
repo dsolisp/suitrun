@@ -197,6 +197,8 @@ struct TestRunProject {
     project_id: Uuid,
 }
 
+#[utoipa::path(post, path = "/api/v1/tests/{id}/results", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Test id")), request_body = CreateResult,
+    responses( (status = 201, description = "Result recorded", body = ResultRecord), (status = 400, description = "Invalid evidence", body = crate::error::ErrorBody) ))]
 pub(crate) async fn create_result(
     State(state): State<AppState>,
     user: ResultsEdit,
@@ -290,6 +292,8 @@ pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultR
     row.ok_or(AppError::NotFound)?.into_record()
 }
 
+#[utoipa::path(get, path = "/api/v1/results/{id}", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id")),
+    responses( (status = 200, description = "Result", body = ResultRecord), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn get_result(
     State(state): State<AppState>,
     _user: CasesView,
@@ -406,6 +410,8 @@ async fn resolve_test_id(
     Ok(None)
 }
 
+#[utoipa::path(post, path = "/api/v1/runs/{id}/results/bulk", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id")), request_body = BulkResults,
+    responses( (status = 200, description = "Bulk ingest summary", body = BulkIngestResponse), (status = 409, description = "Idempotency conflict", body = crate::error::ErrorBody) ))]
 pub(crate) async fn bulk_ingest_results(
     State(state): State<AppState>,
     user: ResultsEdit,
@@ -606,6 +612,8 @@ pub struct AttachmentCreated {
     pub sha256: String,
 }
 
+#[utoipa::path(post, path = "/api/v1/results/{id}/artifacts", tag = "artifacts", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id")),
+    responses( (status = 201, description = "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other) and file. Maximum file size is 64 MiB.", body = ResultArtifactRecord), (status = 400, description = "Invalid kind or empty file", body = crate::error::ErrorBody), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn upload_result_artifact(
     State(state): State<AppState>,
     user: ResultsEdit,
@@ -693,6 +701,8 @@ pub(crate) async fn upload_result_artifact(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
+#[utoipa::path(get, path = "/api/v1/results/{id}/artifacts", tag = "artifacts", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id")),
+    responses( (status = 200, description = "Artifacts for the result", body = Vec<ResultArtifactRecord>), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn list_result_artifacts(
     State(state): State<AppState>,
     _user: CasesView,
@@ -719,6 +729,8 @@ pub(crate) async fn list_result_artifacts(
     Ok(Json(rows))
 }
 
+#[utoipa::path(get, path = "/api/v1/results/{id}/artifacts/{artifact_id}", tag = "artifacts", security(("bearer" = [])), params( ("id" = Uuid, Path, description = "Result id"), ("artifact_id" = Uuid, Path, description = "Artifact id") ),
+    responses( (status = 200, description = "Artifact bytes"), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn download_result_artifact(
     State(state): State<AppState>,
     _user: CasesView,
@@ -747,6 +759,8 @@ pub(crate) async fn download_result_artifact(
     Ok(attachment_response(&filename, content_type, data))
 }
 
+#[utoipa::path(delete, path = "/api/v1/results/{id}/artifacts/{artifact_id}", tag = "artifacts", security(("bearer" = [])), params( ("id" = Uuid, Path, description = "Result id"), ("artifact_id" = Uuid, Path, description = "Artifact id") ),
+    responses( (status = 204, description = "Deleted"), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn delete_result_artifact(
     State(state): State<AppState>,
     _user: ResultsEdit,
@@ -771,6 +785,8 @@ pub(crate) async fn delete_result_artifact(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/api/v1/attachments", tag = "attachments", security(("bearer" = [])),
+    responses((status = 201, description = "Uploaded — multipart owner_type, owner_id, project_id, file", body = AttachmentCreated)))]
 pub(crate) async fn upload_attachment(
     State(state): State<AppState>,
     user: CasesEdit,
@@ -877,6 +893,8 @@ pub(crate) async fn upload_attachment(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/attachments/{id}", tag = "attachments", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Attachment bytes")))]
 pub(crate) async fn download_attachment(
     State(state): State<AppState>,
     _user: CasesView,
@@ -900,6 +918,8 @@ pub(crate) async fn download_attachment(
     Ok(attachment_response(&filename, content_type, data))
 }
 
+#[utoipa::path(delete, path = "/api/v1/attachments/{id}", tag = "attachments", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_attachment(
     State(state): State<AppState>,
     _user: CasesEdit,

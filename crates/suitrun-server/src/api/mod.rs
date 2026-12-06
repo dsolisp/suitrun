@@ -6,28 +6,34 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::{
-    AuthUser, LoginRequest, LoginResponse, create_api_token, list_api_tokens, login,
-    revoke_api_token,
+    create_api_token, list_api_tokens, login, revoke_api_token, AuthUser, LoginRequest,
+    LoginResponse,
 };
 use crate::error::AppResult;
 use crate::openapi::HealthResponse;
 use crate::state::AppState;
 
-mod admin;
-mod cases;
-mod plans;
+pub(crate) mod admin;
+pub(crate) mod cases;
+pub(crate) mod plans;
 mod prelude;
-mod projects;
-mod reports;
-mod results;
-mod runs;
+pub(crate) mod projects;
+pub(crate) mod reports;
+pub(crate) mod results;
+pub(crate) mod runs;
 mod storage;
 
-pub use cases::CaseStepInput;
+pub use cases::{Case, CaseCreated, CaseStepInput, CaseVersionCreated, CreateCase};
+pub use plans::{CreatePlan, Plan, PlanCreated};
+pub use projects::{CreateProject, Project, ProjectCreated};
+pub use reports::{SearchHit, SearchOut};
 pub use results::{
-    BulkResultItem, BulkResults, CreateResult, RawFailure, ResultArtifactRecord, ResultRecord,
+    AttachmentCreated, BulkResultItem, BulkResults, CreateResult, RawFailure, ResultArtifactRecord,
+    ResultRecord,
 };
-pub use runs::{ClusterDetail, ClusterMemberRecord, ClusterRecord};
+pub use runs::{
+    ClusterDetail, ClusterMemberRecord, ClusterRecord, CreateRun, Run, RunCreated, TestInRun,
+};
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Page<T> {
@@ -43,8 +49,9 @@ pub struct IdUpdated {
     pub updated: bool,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct ListQuery {
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct ListQuery {
     #[serde(default = "default_limit")]
     pub limit: i64,
     #[serde(default)]
@@ -111,7 +118,7 @@ pub fn router() -> Router<AppState> {
 pub fn serve_router() -> Router<AppState> {
     use std::sync::Arc;
     use tower_governor::{
-        GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
+        governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
     };
 
     let limiter = Arc::new(
@@ -126,6 +133,64 @@ pub fn serve_router() -> Router<AppState> {
         "/auth/login",
         post(auth_login).layer(GovernorLayer::new(limiter)),
     )
+}
+
+/// Path templates registered on the API router (without `/api/v1` prefix).
+/// Keep in sync with `.route(...)` calls in [`routes`].
+pub fn router_path_templates() -> &'static [&'static str] {
+    &[
+        "/health",
+        "/auth/login",
+        "/auth/me",
+        "/auth/tokens",
+        "/auth/tokens/{id}",
+        "/projects",
+        "/projects/{id}",
+        "/projects/{project_id}/folders",
+        "/folders/{id}",
+        "/projects/{project_id}/cases",
+        "/cases/{id}",
+        "/cases/{id}/versions",
+        "/cases/{id}/steps",
+        "/projects/{project_id}/shared-steps",
+        "/shared-steps/{id}",
+        "/projects/{project_id}/runs",
+        "/runs/{id}",
+        "/runs/{id}/events",
+        "/runs/{id}/tests",
+        "/runs/{id}/clusters",
+        "/clusters/{id}",
+        "/tests/{id}/results",
+        "/runs/{id}/results/bulk",
+        "/results/{id}",
+        "/results/{id}/artifacts",
+        "/results/{id}/artifacts/{artifact_id}",
+        "/projects/{project_id}/plans",
+        "/plans/{id}",
+        "/projects/{project_id}/configuration-groups",
+        "/configuration-groups/{group_id}/configurations",
+        "/projects/{project_id}/milestones",
+        "/milestones/{id}",
+        "/projects/{project_id}/requirements",
+        "/requirements/{id}",
+        "/requirements/{id}/cases",
+        "/attachments",
+        "/attachments/{id}",
+        "/projects/{project_id}/reports/summary",
+        "/runs/{id}/reports/summary",
+        "/search",
+        "/projects/{project_id}/webhooks",
+        "/webhooks/{id}",
+        "/webhooks/{id}/ping",
+        "/admin/users",
+        "/imports/testlink-xml",
+        "/imports/testrail-csv",
+        "/integrations/oidc",
+        "/docs/saml",
+        "/ai/draft-case",
+        "/mcp/tools",
+        "/mcp/call",
+    ]
 }
 
 fn routes() -> Router<AppState> {
@@ -277,20 +342,25 @@ fn result_evidence_router() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(results::MAX_ARTIFACT_BODY))
 }
 
-async fn health() -> Json<HealthResponse> {
+#[utoipa::path(get, path = "/api/v1/health", tag = "health", responses((status = 200, description = "OK", body = HealthResponse)))]
+pub(crate) async fn health() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok".into(),
         service: "suitrun".into(),
     })
 }
 
-async fn auth_login(
+#[utoipa::path(post, path = "/api/v1/auth/login", tag = "auth", request_body = LoginRequest,
+    responses( (status = 200, description = "Logged in", body = LoginResponse), (status = 401, description = "Unauthorized", body = crate::error::ErrorBody) ))]
+pub(crate) async fn auth_login(
     State(state): State<AppState>,
     Json(body): Json<LoginRequest>,
 ) -> AppResult<Json<LoginResponse>> {
     Ok(Json(login(&state, body).await?))
 }
 
-async fn auth_me(user: AuthUser) -> Json<AuthUser> {
+#[utoipa::path(get, path = "/api/v1/auth/me", tag = "auth", security(("bearer" = [])),
+    responses((status = 200, description = "Current user", body = AuthUser)))]
+pub(crate) async fn auth_me(user: AuthUser) -> Json<AuthUser> {
     Json(user)
 }

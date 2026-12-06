@@ -1,13 +1,13 @@
 use std::ops::Deref;
 
 use argon2::{
+    password_hash::{rand_core::OsRng, SaltString},
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
-    password_hash::{SaltString, rand_core::OsRng},
 };
 use axum::{
-    Json,
     extract::{FromRequestParts, Path, State},
-    http::{StatusCode, request::Parts},
+    http::{request::Parts, StatusCode},
+    Json,
 };
 use chrono::{Duration, Utc};
 use rand::RngCore;
@@ -294,6 +294,8 @@ impl FromRequestParts<AppState> for AuthUser {
     }
 }
 
+#[utoipa::path(post, path = "/api/v1/auth/tokens", tag = "auth", security(("bearer" = [])), request_body = CreateApiTokenRequest,
+    responses( (status = 201, description = "Token created (secret shown once)", body = CreateApiTokenResponse), (status = 400, description = "Bad request", body = crate::error::ErrorBody), (status = 403, description = "Forbidden", body = crate::error::ErrorBody) ))]
 pub async fn create_api_token(
     State(state): State<AppState>,
     user: AuthUser,
@@ -339,6 +341,8 @@ pub async fn create_api_token(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/auth/tokens", tag = "auth", security(("bearer" = [])),
+    responses((status = 200, description = "Own tokens", body = Vec<ApiTokenInfo>)))]
 pub async fn list_api_tokens(
     State(state): State<AppState>,
     user: AuthUser,
@@ -358,6 +362,8 @@ pub async fn list_api_tokens(
     Ok(Json(rows))
 }
 
+#[utoipa::path(delete, path = "/api/v1/auth/tokens/{id}", tag = "auth", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Token id")),
+    responses( (status = 204, description = "Revoked"), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub async fn revoke_api_token(
     State(state): State<AppState>,
     user: AuthUser,
