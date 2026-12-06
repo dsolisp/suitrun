@@ -1,12 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { statusCounts, useRunSummary, useRuns } from '@/api/queries'
 import type { ExecutionStatus } from '@/api/types'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
-import { useWorkspace } from '@/lib/useWorkspace'
+import { useProject } from '@/lib/project'
 
 const STATUSES: ExecutionStatus[] = [
   'passed',
@@ -18,16 +19,15 @@ const STATUSES: ExecutionStatus[] = [
 
 export function ReportsPage() {
   const { t } = useTranslation()
-  const { runs } = useWorkspace()
-  const [runId, setRunId] = useState(runs[0]?.id ?? '')
-  const run = useMemo(
-    () => runs.find((r) => r.id === runId) ?? runs[0],
-    [runId, runs],
-  )
-
-  const total = run
-    ? STATUSES.reduce((sum, s) => sum + run.stats[s], 0)
-    : 0
+  const { projectId } = useProject()
+  const { data, isLoading } = useRuns(projectId)
+  const runs = data?.items ?? []
+  const [pickedId, setPickedId] = useState('')
+  const run =
+    runs.find((r) => r.id === pickedId) ?? runs[0] ?? null
+  const summary = useRunSummary(run?.id ?? '')
+  const counts = statusCounts(summary.data?.by_status)
+  const total = STATUSES.reduce((sum, s) => sum + (counts[s] ?? 0), 0)
 
   return (
     <div className="space-y-4 p-4">
@@ -39,7 +39,7 @@ export function ReportsPage() {
             id="report-run"
             className="min-w-[240px]"
             value={run?.id ?? ''}
-            onChange={(e) => setRunId(e.target.value)}
+            onChange={(e) => setPickedId(e.target.value)}
           >
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
@@ -50,13 +50,15 @@ export function ReportsPage() {
         </div>
       </div>
 
-      {!run ? (
+      {isLoading ? (
+        <p className="text-sm text-fg-muted">{t('common.loading')}</p>
+      ) : !run ? (
         <p className="text-sm text-fg-muted">{t('common.empty')}</p>
       ) : (
         <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             {STATUSES.map((status) => {
-              const count = run.stats[status]
+              const count = counts[status] ?? 0
               const pct = total ? Math.round((count / total) * 100) : 0
               return (
                 <Link
@@ -86,7 +88,7 @@ export function ReportsPage() {
             </CardHeader>
             <CardContent className="space-y-2">
               {STATUSES.map((status) => {
-                const count = run.stats[status]
+                const count = counts[status] ?? 0
                 const pct = total ? (count / total) * 100 : 0
                 return (
                   <Link

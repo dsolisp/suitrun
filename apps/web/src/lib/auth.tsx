@@ -9,7 +9,13 @@ import {
 } from 'react'
 import type { Schemas } from '@suitrun/api-client'
 import { api } from '@/api/client'
-import type { User } from '@/api/types'
+
+type User = {
+  id: string
+  email: string
+  displayName: string
+  role?: string
+}
 
 type AuthContextValue = {
   user: User | null

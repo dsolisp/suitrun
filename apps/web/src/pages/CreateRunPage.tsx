@@ -1,33 +1,39 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { api, ApiError } from '@/api/client'
+import { ApiError } from '@/api/client'
+import {
+  useCases,
+  useCreateRun,
+  useMilestones,
+  usePlans,
+} from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
-import { workspace } from '@/lib/store'
-import { useWorkspace } from '@/lib/useWorkspace'
+import { useProject } from '@/lib/project'
 
 export function CreateRunPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const data = useWorkspace()
+  const { projectId } = useProject()
+  const casesQuery = useCases(projectId)
+  const plansQuery = usePlans(projectId)
+  const milestonesQuery = useMilestones(projectId)
+  const createRun = useCreateRun(projectId)
+
   const [step, setStep] = useState(1)
   const [name, setName] = useState('')
   const [planId, setPlanId] = useState('')
   const [milestoneId, setMilestoneId] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const planCases = useMemo(() => {
-    if (!planId) return data.cases.slice(0, 20)
-    const plan = data.plans.find((p) => p.id === planId)
-    if (!plan) return []
-    return data.cases.filter((c) => plan.caseIds.includes(c.id))
-  }, [planId, data.cases, data.plans])
+  const cases = casesQuery.data?.items ?? []
+  const plans = plansQuery.data?.items ?? []
+  const milestones = milestonesQuery.data?.items ?? []
 
   function toggle(id: string) {
     setSelected((prev) => {
@@ -39,7 +45,7 @@ export function CreateRunPage() {
   }
 
   function selectAll() {
-    setSelected(new Set(planCases.map((c) => c.id)))
+    setSelected(new Set(cases.map((c) => c.id)))
   }
 
   async function createAndGo() {
@@ -52,34 +58,24 @@ export function CreateRunPage() {
       setError(t('runs.casesRequired'))
       return
     }
-    setCreating(true)
-    const caseIds = [...selected]
     try {
-      try {
-        await api.createRun('p-1', {
-          name: name.trim(),
-          plan_id: planId || undefined,
-          milestone_id: milestoneId || undefined,
-          case_ids: caseIds,
-        })
-      } catch (err) {
-        if (!(err instanceof ApiError)) throw err
-      }
-      const run = workspace.createRun({
+      const run = await createRun.mutateAsync({
         name: name.trim(),
-        planId: planId || undefined,
-        milestoneId: milestoneId || undefined,
-        caseIds,
+        plan_id: planId || undefined,
+        milestone_id: milestoneId || undefined,
+        case_ids: [...selected],
       })
       void navigate({
         to: '/runs/$runId',
         params: { runId: run.id },
         search: { status: undefined },
       })
-    } catch {
+    } catch (err) {
+      if (!(err instanceof ApiError)) {
+        setError(t('runs.createFailed'))
+        return
+      }
       setError(t('runs.createFailed'))
-    } finally {
-      setCreating(false)
     }
   }
 
@@ -124,7 +120,7 @@ export function CreateRunPage() {
               onChange={(e) => setPlanId(e.target.value)}
             >
               <option value="">{t('runs.manualSelect')}</option>
-              {data.plans.map((plan) => (
+              {plans.map((plan) => (
                 <option key={plan.id} value={plan.id}>
                   {plan.name}
                 </option>
@@ -139,7 +135,7 @@ export function CreateRunPage() {
               onChange={(e) => setMilestoneId(e.target.value)}
             >
               <option value="">{t('common.none')}</option>
-              {data.milestones.map((ms) => (
+              {milestones.map((ms) => (
                 <option key={ms.id} value={ms.id}>
                   {ms.name}
                 </option>
@@ -159,14 +155,14 @@ export function CreateRunPage() {
           <div className="flex items-center justify-between">
             <Label>{t('runs.selectCases')}</Label>
             <Button variant="ghost" size="sm" onClick={selectAll}>
-              {t('runs.selectAll', { count: planCases.length })}
+              {t('runs.selectAll', { count: cases.length })}
             </Button>
           </div>
           <div className="max-h-80 overflow-auto rounded-md border border-border">
-            {planCases.length === 0 ? (
+            {cases.length === 0 ? (
               <p className="p-3 text-sm text-fg-muted">{t('common.empty')}</p>
             ) : (
-              planCases.map((c) => (
+              cases.map((c) => (
                 <label
                   key={c.id}
                   className="flex h-8 cursor-pointer items-center gap-2 border-b border-border px-2 last:border-b-0 hover:bg-border/30"
@@ -175,7 +171,9 @@ export function CreateRunPage() {
                     checked={selected.has(c.id)}
                     onChange={() => toggle(c.id)}
                   />
-                  <span className="font-mono text-xs text-accent">{c.key}</span>
+                  <span className="font-mono text-xs text-accent">
+                    {c.external_key}
+                  </span>
                   <span className="truncate">{c.title}</span>
                 </label>
               ))
@@ -206,15 +204,14 @@ export function CreateRunPage() {
             <div className="flex justify-between gap-4">
               <dt className="text-fg-muted">{t('nav.plans')}</dt>
               <dd>
-                {data.plans.find((p) => p.id === planId)?.name ??
+                {plans.find((p) => p.id === planId)?.name ??
                   t('runs.manualSelect')}
               </dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-fg-muted">{t('nav.milestones')}</dt>
               <dd>
-                {data.milestones.find((m) => m.id === milestoneId)?.name ??
-                  '—'}
+                {milestones.find((m) => m.id === milestoneId)?.name ?? '—'}
               </dd>
             </div>
             <div className="flex justify-between gap-4">
@@ -226,8 +223,11 @@ export function CreateRunPage() {
             <Button variant="outline" onClick={() => setStep(2)}>
               {t('common.back')}
             </Button>
-            <Button disabled={creating} onClick={() => void createAndGo()}>
-              {creating ? t('common.loading') : t('common.create')}
+            <Button
+              disabled={createRun.isPending}
+              onClick={() => void createAndGo()}
+            >
+              {createRun.isPending ? t('common.loading') : t('common.create')}
             </Button>
           </div>
         </div>

@@ -8,19 +8,22 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronDown, ChevronRight, Folder } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { MOCK_FOLDERS } from '@/api/mock'
-import type { Folder as FolderType, TestCase } from '@/api/types'
+import type { Schemas } from '@suitrun/api-client'
+import { useCases, useFolders } from '@/api/queries'
 import { Badge } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { useWorkspace } from '@/lib/useWorkspace'
+import { useProject } from '@/lib/project'
 import { cn } from '@/lib/utils'
 
+type CaseRow = Schemas['Case']
+type FolderRow = Schemas['Folder']
+
 const features = tableFeatures({})
-const helper = createColumnHelper<typeof features, TestCase>()
+const helper = createColumnHelper<typeof features, CaseRow>()
 const columns = helper.columns([
-  helper.accessor('key', {
+  helper.accessor('external_key', {
     header: 'Key',
     cell: (info) => (
       <span className="font-mono text-xs text-accent">{info.getValue()}</span>
@@ -33,18 +36,16 @@ const columns = helper.columns([
   helper.accessor('priority', {
     header: 'P',
   }),
-  helper.accessor('status', {
-    header: 'Status',
-    cell: (info) => <Badge>{info.getValue()}</Badge>,
-  }),
 ])
 
 function FolderTree({
   folders,
+  caseCounts,
   selectedId,
   onSelect,
 }: {
-  folders: FolderType[]
+  folders: FolderRow[]
+  caseCounts: Map<string, number>
   selectedId: string | null
   onSelect: (id: string | null) => void
 }) {
@@ -52,9 +53,9 @@ function FolderTree({
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(folders.map((f) => f.id)),
   )
-  const roots = folders.filter((f) => f.parentId === null)
+  const roots = folders.filter((f) => f.parent_id == null)
   const byParent = (parentId: string) =>
-    folders.filter((f) => f.parentId === parentId)
+    folders.filter((f) => f.parent_id === parentId)
 
   function toggleExpand(id: string) {
     setExpanded((prev) => {
@@ -65,7 +66,7 @@ function FolderTree({
     })
   }
 
-  function Node({ folder, depth }: { folder: FolderType; depth: number }) {
+  function Node({ folder, depth }: { folder: FolderRow; depth: number }) {
     const children = byParent(folder.id)
     const isOpen = expanded.has(folder.id)
     return (
@@ -101,7 +102,7 @@ function FolderTree({
             <Folder className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{folder.name}</span>
             <span className="ml-auto text-[11px] text-fg-muted">
-              {folder.caseCount}
+              {caseCounts.get(folder.id) ?? 0}
             </span>
           </button>
         </div>
@@ -134,39 +135,42 @@ function FolderTree({
 
 export function RepositoryPage() {
   const { t } = useTranslation()
-  const { cases } = useWorkspace()
+  const { projectId } = useProject()
+  const foldersQuery = useFolders(projectId)
+  const casesQuery = useCases(projectId)
   const [folderId, setFolderId] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [priority, setPriority] = useState('')
-  const [status, setStatus] = useState('')
   const parentRef = useRef<HTMLDivElement>(null)
 
+  const folders = foldersQuery.data?.items ?? []
+  const allCases = casesQuery.data?.items ?? []
+
+  const caseCounts = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const c of allCases) {
+      map.set(c.folder_id, (map.get(c.folder_id) ?? 0) + 1)
+    }
+    return map
+  }, [allCases])
+
   const data = useMemo(() => {
-    let rows = cases
+    let rows = allCases
     if (folderId) {
-      const folder = MOCK_FOLDERS.find((f) => f.id === folderId)
-      const descendantIds = new Set(
-        MOCK_FOLDERS.filter(
-          (f) =>
-            f.id === folderId ||
-            (folder && f.path.startsWith(`${folder.path}/`)),
-        ).map((f) => f.id),
-      )
-      rows = rows.filter((c) => descendantIds.has(c.folderId))
+      rows = rows.filter((c) => c.folder_id === folderId)
     }
     if (query.trim()) {
       const q = query.toLowerCase()
       rows = rows.filter(
         (c) =>
           c.title.toLowerCase().includes(q) ||
-          c.key.toLowerCase().includes(q),
+          c.external_key.toLowerCase().includes(q),
       )
     }
     if (priority) rows = rows.filter((c) => c.priority === priority)
-    if (status) rows = rows.filter((c) => c.status === status)
     return rows
-  }, [cases, folderId, query, priority, status])
+  }, [allCases, folderId, query, priority])
 
   const selected = data.find((c) => c.id === selectedId) ?? data[0] ?? null
 
@@ -185,6 +189,8 @@ export function RepositoryPage() {
     getItemKey: (index) => rows[index]!.id,
   })
 
+  const loading = foldersQuery.isLoading || casesQuery.isLoading
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-12 flex-wrap items-center justify-between gap-2 border-b border-border px-4">
@@ -197,22 +203,9 @@ export function RepositoryPage() {
             aria-label={t('repository.filterPriority')}
           >
             <option value="">{t('repository.anyPriority')}</option>
-            {['P0', 'P1', 'P2', 'P3'].map((p) => (
+            {['P0', 'P1', 'P2', 'P3', 'medium', 'high', 'low'].map((p) => (
               <option key={p} value={p}>
                 {p}
-              </option>
-            ))}
-          </Select>
-          <Select
-            className="h-8 w-[110px]"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-            aria-label={t('repository.filterStatus')}
-          >
-            <option value="">{t('repository.anyStatus')}</option>
-            {['draft', 'ready', 'deprecated'].map((s) => (
-              <option key={s} value={s}>
-                {s}
               </option>
             ))}
           </Select>
@@ -230,21 +223,23 @@ export function RepositoryPage() {
             {t('repository.folders')}
           </div>
           <FolderTree
-            folders={MOCK_FOLDERS}
+            folders={folders}
+            caseCounts={caseCounts}
             selectedId={folderId}
             onSelect={setFolderId}
           />
         </section>
 
         <section className="flex min-h-0 flex-col border-r border-border">
-          <div className="grid h-8 grid-cols-[100px_minmax(0,1fr)_48px_88px] items-center border-b border-border bg-bg px-2 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+          <div className="grid h-8 grid-cols-[100px_minmax(0,1fr)_48px] items-center border-b border-border bg-bg px-2 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
             <span>Key</span>
             <span>Title</span>
             <span>P</span>
-            <span>Status</span>
           </div>
           <div ref={parentRef} className="min-h-0 flex-1 overflow-auto">
-            {rows.length === 0 ? (
+            {loading ? (
+              <p className="p-3 text-sm text-fg-muted">{t('common.loading')}</p>
+            ) : rows.length === 0 ? (
               <p className="p-3 text-sm text-fg-muted">{t('common.empty')}</p>
             ) : (
               <div
@@ -262,7 +257,7 @@ export function RepositoryPage() {
                       key={row.id}
                       onClick={() => setSelectedId(row.original.id)}
                       className={cn(
-                        'absolute left-0 grid w-full grid-cols-[100px_minmax(0,1fr)_48px_88px] items-center border-b border-border px-2 text-left hover:bg-border/30',
+                        'absolute left-0 grid w-full grid-cols-[100px_minmax(0,1fr)_48px] items-center border-b border-border px-2 text-left hover:bg-border/30',
                         active && 'bg-accent/10',
                       )}
                       style={{
@@ -295,7 +290,7 @@ export function RepositoryPage() {
                   params={{ caseId: selected.id }}
                   className="font-mono text-xs text-accent hover:underline"
                 >
-                  {selected.key}
+                  {selected.external_key}
                 </Link>
                 <Link
                   to="/cases/$caseId"
@@ -307,16 +302,17 @@ export function RepositoryPage() {
               </div>
               <div className="flex flex-wrap gap-1">
                 <Badge>{selected.priority}</Badge>
-                <Badge>{selected.status}</Badge>
-                {selected.tags.map((tag) => (
+                {(selected.tags ?? []).map((tag) => (
                   <Badge key={tag}>{tag}</Badge>
                 ))}
               </div>
               <p className="line-clamp-3 text-xs text-fg-muted">
-                {selected.precondition}
+                {selected.preconditions || selected.summary}
               </p>
               <p className="text-xs text-fg-muted">
-                {t('repository.stepCount', { count: selected.steps.length })}
+                {t('repository.stepCount', {
+                  count: selected.steps?.length ?? 0,
+                })}
               </p>
               <div className="flex flex-wrap gap-2">
                 <Link

@@ -1,11 +1,16 @@
-import { useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import {
+  statusCounts,
+  useMilestones,
+  useProjectSummary,
+  useRequirements,
+  useRuns,
+} from '@/api/queries'
 import type { ExecutionStatus } from '@/api/types'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { useProject } from '@/lib/project'
-import { useWorkspace } from '@/lib/useWorkspace'
 
 const STATUSES: ExecutionStatus[] = [
   'passed',
@@ -17,38 +22,30 @@ const STATUSES: ExecutionStatus[] = [
 
 export function DashboardPage() {
   const { t } = useTranslation()
-  const { project } = useProject()
-  const data = useWorkspace()
+  const { project, projectId } = useProject()
+  const summary = useProjectSummary(projectId)
+  const runsQuery = useRuns(projectId)
+  const milestonesQuery = useMilestones(projectId)
+  const requirementsQuery = useRequirements(projectId)
 
-  const stats = useMemo(() => {
-    const openRuns = data.runs.filter((r) => r.status !== 'completed').length
-    const openMilestones = data.milestones.filter(
-      (m) => m.status === 'open',
-    ).length
-    const linked = new Set(
-      data.requirements.flatMap((r) => r.linkedCaseIds),
-    ).size
-    const coveragePct = data.cases.length
-      ? Math.round((linked / data.cases.length) * 100)
-      : 0
-    const latest = data.runs[0]
-    const breakdown = latest?.stats ?? {
-      passed: 0,
-      failed: 0,
-      blocked: 0,
-      retest: 0,
-      untested: 0,
-    }
-    return {
-      totalCases: data.cases.length,
-      openRuns,
-      openMilestones,
-      coveragePct,
-      recentRuns: data.runs.slice(0, 5),
-      breakdown,
-      latestRunId: latest?.id,
-    }
-  }, [data])
+  const runs = runsQuery.data?.items ?? []
+  const openRuns = runs.filter((r) => r.status !== 'closed').length
+  const openMilestones = (milestonesQuery.data?.items ?? []).filter(
+    (m) => !m.is_completed,
+  ).length
+  const caseCount = summary.data?.case_count ?? 0
+  const requirements = requirementsQuery.data?.items ?? []
+  const linked = new Set(requirements.flatMap((r) => r.case_ids ?? [])).size
+  const coveragePct = caseCount ? Math.round((linked / caseCount) * 100) : 0
+  const recentRuns = runs.slice(0, 5)
+  const latest = runs[0]
+  const breakdown = statusCounts(summary.data?.tests_by_status)
+
+  if (!project) {
+    return (
+      <div className="p-4 text-sm text-fg-muted">{t('common.loading')}</div>
+    )
+  }
 
   return (
     <div className="space-y-4 p-4">
@@ -65,7 +62,7 @@ export function DashboardPage() {
             <CardContent className="py-3">
               <div className="text-xs text-fg-muted">{t('dashboard.cases')}</div>
               <div className="mt-1 text-2xl font-semibold tracking-tight">
-                {stats.totalCases}
+                {caseCount}
               </div>
             </CardContent>
           </Card>
@@ -77,7 +74,7 @@ export function DashboardPage() {
                 {t('dashboard.openRuns')}
               </div>
               <div className="mt-1 text-2xl font-semibold tracking-tight">
-                {stats.openRuns}
+                {openRuns}
               </div>
             </CardContent>
           </Card>
@@ -89,7 +86,7 @@ export function DashboardPage() {
                 {t('dashboard.milestones')}
               </div>
               <div className="mt-1 text-2xl font-semibold tracking-tight">
-                {stats.openMilestones}
+                {openMilestones}
               </div>
             </CardContent>
           </Card>
@@ -101,7 +98,7 @@ export function DashboardPage() {
                 {t('dashboard.coverage')}
               </div>
               <div className="mt-1 text-2xl font-semibold tracking-tight">
-                {stats.coveragePct}%
+                {coveragePct}%
               </div>
             </CardContent>
           </Card>
@@ -114,12 +111,12 @@ export function DashboardPage() {
             <CardTitle>{t('dashboard.recentRuns')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-1 p-0">
-            {stats.recentRuns.length === 0 ? (
+            {recentRuns.length === 0 ? (
               <p className="px-4 py-3 text-sm text-fg-muted">
                 {t('common.empty')}
               </p>
             ) : (
-              stats.recentRuns.map((run) => (
+              recentRuns.map((run) => (
                 <Link
                   key={run.id}
                   to="/runs/$runId"
@@ -141,17 +138,17 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent className="space-y-2">
             {STATUSES.map((status) =>
-              stats.latestRunId ? (
+              latest ? (
                 <Link
                   key={status}
                   to="/runs/$runId"
-                  params={{ runId: stats.latestRunId }}
+                  params={{ runId: latest.id }}
                   search={{ status }}
                   className="flex h-8 items-center justify-between rounded-md px-1 hover:bg-border/30"
                 >
                   <StatusBadge status={status} />
                   <span className="font-mono text-sm">
-                    {stats.breakdown[status]}
+                    {breakdown[status] ?? 0}
                   </span>
                 </Link>
               ) : (

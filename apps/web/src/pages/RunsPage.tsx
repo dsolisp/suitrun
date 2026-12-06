@@ -1,9 +1,10 @@
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { StatusBadge } from '@/components/StatusBadge'
-import type { ExecutionStatus } from '@/api/types'
 import { buttonVariants } from '@/components/ui/button'
-import { useWorkspace } from '@/lib/useWorkspace'
+import { statusCounts, useRunSummary, useRuns } from '@/api/queries'
+import type { ExecutionStatus } from '@/api/types'
+import { useProject } from '@/lib/project'
 
 const STATUSES: ExecutionStatus[] = [
   'passed',
@@ -13,9 +14,62 @@ const STATUSES: ExecutionStatus[] = [
   'untested',
 ]
 
+function RunRow({
+  runId,
+  name,
+  status,
+}: {
+  runId: string
+  name: string
+  status: string
+}) {
+  const { t } = useTranslation()
+  const { data: summary } = useRunSummary(runId)
+  const counts = statusCounts(summary?.by_status)
+
+  return (
+    <div className="grid h-10 grid-cols-[minmax(0,1.4fr)_120px_1fr_100px] items-center border-b border-border px-3 last:border-b-0">
+      <Link
+        to="/runs/$runId"
+        params={{ runId }}
+        search={{ status: undefined }}
+        className="truncate font-medium hover:underline"
+      >
+        {name}
+      </Link>
+      <div className="text-xs text-fg-muted">{status}</div>
+      <div className="flex flex-wrap gap-1">
+        {STATUSES.map((s) => (
+          <Link
+            key={s}
+            to="/runs/$runId"
+            params={{ runId }}
+            search={{ status: s }}
+            className="inline-flex items-center gap-1 hover:opacity-80"
+            title={t('runs.filterByStatus', { status: s })}
+          >
+            <StatusBadge status={s} />
+            <span className="font-mono text-[11px]">{counts[s] ?? 0}</span>
+          </Link>
+        ))}
+      </div>
+      <Link
+        to="/runs/$runId"
+        params={{ runId }}
+        search={{ status: undefined }}
+        className="text-right text-xs text-accent hover:underline"
+      >
+        {t('runs.execute')}
+      </Link>
+    </div>
+  )
+}
+
 export function RunsPage() {
   const { t } = useTranslation()
-  const { runs } = useWorkspace()
+  const { projectId } = useProject()
+  const { data, isLoading, isError } = useRuns(projectId)
+  const runs = data?.items ?? []
 
   return (
     <div className="space-y-4 p-4">
@@ -26,7 +80,11 @@ export function RunsPage() {
         </Link>
       </div>
 
-      {runs.length === 0 ? (
+      {isLoading ? (
+        <p className="text-sm text-fg-muted">{t('common.loading')}</p>
+      ) : isError ? (
+        <p className="text-sm text-status-failed">{t('common.empty')}</p>
+      ) : runs.length === 0 ? (
         <p className="text-sm text-fg-muted">{t('common.empty')}</p>
       ) : (
         <div className="overflow-hidden rounded-lg border border-border">
@@ -37,43 +95,12 @@ export function RunsPage() {
             <span />
           </div>
           {runs.map((run) => (
-            <div
+            <RunRow
               key={run.id}
-              className="grid h-10 grid-cols-[minmax(0,1.4fr)_120px_1fr_100px] items-center border-b border-border px-3 last:border-b-0"
-            >
-              <Link
-                to="/runs/$runId"
-                params={{ runId: run.id }}
-                search={{ status: undefined }}
-                className="truncate font-medium hover:underline"
-              >
-                {run.name}
-              </Link>
-              <div className="text-xs text-fg-muted">{run.status}</div>
-              <div className="flex flex-wrap gap-1">
-                {STATUSES.map((s) => (
-                  <Link
-                    key={s}
-                    to="/runs/$runId"
-                    params={{ runId: run.id }}
-                    search={{ status: s }}
-                    className="inline-flex items-center gap-1 hover:opacity-80"
-                    title={t('runs.filterByStatus', { status: s })}
-                  >
-                    <StatusBadge status={s} />
-                    <span className="font-mono text-[11px]">{run.stats[s]}</span>
-                  </Link>
-                ))}
-              </div>
-              <Link
-                to="/runs/$runId"
-                params={{ runId: run.id }}
-                search={{ status: undefined }}
-                className="text-right text-xs text-accent hover:underline"
-              >
-                {t('runs.execute')}
-              </Link>
-            </div>
+              runId={run.id}
+              name={run.name}
+              status={run.status}
+            />
           ))}
         </div>
       )}
