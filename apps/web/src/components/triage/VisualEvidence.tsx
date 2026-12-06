@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import type { Schemas } from '@suitrun/api-client'
 import { api } from '@/api/client'
 import { useOverrideVisual } from '@/api/queries'
-import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
-import { ConfirmDialog } from '@/components/triage/ConfirmDialog'
+import { OverrideSelectDialog } from '@/components/triage/OverrideSelectDialog'
 
 type Artifact = Schemas['ClusterArtifactRef']
 type Visual = NonNullable<Schemas['ClusterMemberRecord']['visual']>
@@ -21,28 +19,30 @@ function ArtifactThumb({
   resultId: string
   artifact: Artifact
 }) {
-  const [url, setUrl] = useState<string | null>(null)
+  const q = useQuery({
+    queryKey: ['result-artifact-url', resultId, artifact.id],
+    queryFn: async () => {
+      const blob = await api.downloadResultArtifact(resultId, artifact.id)
+      return URL.createObjectURL(blob)
+    },
+  })
   useEffect(() => {
-    let revoked = false
-    let objectUrl: string | null = null
-    void api.downloadResultArtifact(resultId, artifact.id).then((blob) => {
-      if (revoked) return
-      objectUrl = URL.createObjectURL(blob)
-      setUrl(objectUrl)
-    })
+    const url = q.data
     return () => {
-      revoked = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      if (url) URL.revokeObjectURL(url)
     }
-  }, [resultId, artifact.id])
+  }, [q.data])
+
   return (
     <figure className="space-y-1">
       <figcaption className="font-mono text-[10px] text-fg-muted">
         {artifact.kind}
       </figcaption>
-      {url ? (
+      {q.isError ? (
+        <p className="text-xs text-fg-muted">failed</p>
+      ) : q.data ? (
         <img
-          src={url}
+          src={q.data}
           alt={artifact.kind}
           className="max-h-40 max-w-full border border-border object-contain"
         />
@@ -96,22 +96,24 @@ export function VisualEvidence({
       ) : (
         <p className="text-xs text-fg-muted">{t('triage.visualPending')}</p>
       )}
-      <Button
-        type="button"
-        variant="outline"
-        className="h-7 text-xs"
-        onClick={() => {
+      <OverrideSelectDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={t('triage.confirmVisualOverride')}
+        triggerLabel={t('triage.visualOverride')}
+        onOpen={() => {
           setVerdict(visual?.effective_verdict ?? 'regression')
           setReason('')
           setOpen(true)
         }}
-      >
-        {t('triage.visualOverride')}
-      </Button>
-      <ConfirmDialog
-        open={open}
-        onOpenChange={setOpen}
-        title={t('triage.confirmVisualOverride')}
+        selectId="visual-verdict"
+        selectLabel={t('triage.visualVerdict')}
+        options={VERDICTS}
+        value={verdict}
+        onValueChange={(v) => setVerdict(v as Verdict)}
+        reason={reason}
+        onReasonChange={setReason}
+        reasonLabel={t('triage.reasonOptional')}
         confirmLabel={t('common.save')}
         confirming={mutation.isPending}
         onConfirm={() =>
@@ -120,31 +122,7 @@ export function VisualEvidence({
             body: { verdict, rationale: reason },
           })
         }
-      >
-        <div className="space-y-1">
-          <Label htmlFor="visual-verdict">{t('triage.visualVerdict')}</Label>
-          <select
-            id="visual-verdict"
-            className="h-8 w-full rounded-md border border-border bg-bg px-2 text-sm"
-            value={verdict}
-            onChange={(e) => setVerdict(e.target.value as Verdict)}
-          >
-            {VERDICTS.map((v) => (
-              <option key={v} value={v}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="visual-reason">{t('triage.reasonOptional')}</Label>
-          <Textarea
-            id="visual-reason"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-          />
-        </div>
-      </ConfirmDialog>
+      />
     </div>
   )
 }

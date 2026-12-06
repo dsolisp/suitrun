@@ -520,7 +520,10 @@ pub(crate) fn parse_artifact_kind(raw: &str) -> AppResult<&'static str> {
         .map_err(|err| AppError::BadRequest(err.to_string()))
 }
 
-pub(crate) async fn result_project_id(state: &AppState, result_id: Uuid) -> AppResult<Uuid> {
+pub(crate) async fn result_project_id<'c, E>(executor: E, result_id: Uuid) -> AppResult<Uuid>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+{
     let project_id: Option<Uuid> = sqlx::query_scalar(
         r#"
         SELECT r.project_id
@@ -531,7 +534,7 @@ pub(crate) async fn result_project_id(state: &AppState, result_id: Uuid) -> AppR
         "#,
     )
     .bind(result_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(executor)
     .await?;
     project_id.ok_or(AppError::NotFound)
 }
@@ -560,7 +563,7 @@ pub(crate) async fn upload_result_artifact(
     Path(result_id): Path<Uuid>,
     mut multipart: Multipart,
 ) -> AppResult<(StatusCode, Json<ResultArtifactRecord>)> {
-    let project_id = result_project_id(&state, result_id).await?;
+    let project_id = result_project_id(&state.db, result_id).await?;
 
     let mut kind_raw: Option<String> = None;
     let mut filename = String::from("upload.bin");
@@ -639,16 +642,7 @@ pub(crate) async fn upload_result_artifact(
     .await?;
 
     if matches!(kind, "baseline" | "actual") {
-        let ready: bool = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT kind) = 2 FROM result_artifacts \
-             WHERE result_id = $1 AND kind IN ('baseline', 'actual')",
-        )
-        .bind(result_id)
-        .fetch_one(&state.db)
-        .await?;
-        if ready {
-            let _ = crate::jobs::enqueue_visual_triage(&state.db, result_id).await;
-        }
+        crate::jobs::enqueue_visual_triage_if_ready(&state.db, result_id).await?;
     }
 
     Ok((StatusCode::CREATED, Json(row)))
@@ -742,7 +736,7 @@ pub(crate) async fn download_result_artifact(
     else {
         return Err(AppError::NotFound);
     };
-    let data = read_stored(&state, &storage_key).await?;
+    let data = read_stored(&state.config.attachment_dir, &storage_key).await?;
     Ok(attachment_response(&filename, content_type, data))
 }
 
@@ -901,7 +895,7 @@ pub(crate) async fn download_attachment(
     else {
         return Err(AppError::NotFound);
     };
-    let data = read_stored(&state, &storage_key).await?;
+    let data = read_stored(&state.config.attachment_dir, &storage_key).await?;
     Ok(attachment_response(&filename, content_type, data))
 }
 

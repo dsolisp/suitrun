@@ -11,6 +11,8 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::api::results::result_project_id;
+use crate::api::storage::read_stored;
 use crate::audit;
 use crate::config::AiConfig;
 use crate::error::{AppError, AppResult};
@@ -30,7 +32,7 @@ Noise includes anti-aliasing, font hinting, animation flicker. \
 Regression is a real UI change. Never change test status.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, sqlx::Type)]
-#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[sqlx(type_name = "visual_verdict", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum VisualVerdict {
     NoChange,
@@ -38,7 +40,7 @@ pub enum VisualVerdict {
     Noise,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct VisualTriage {
     pub diff_ratio: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,8 +56,24 @@ pub struct VisualTriage {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum VlmVerdict {
+    Regression,
+    Noise,
+}
+
+impl From<VlmVerdict> for VisualVerdict {
+    fn from(v: VlmVerdict) -> Self {
+        match v {
+            VlmVerdict::Regression => Self::Regression,
+            VlmVerdict::Noise => Self::Noise,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct VlmOut {
-    verdict: VisualVerdict,
+    verdict: VlmVerdict,
     #[serde(default)]
     rationale: String,
 }
@@ -169,7 +187,7 @@ async fn load_pair(
     pool: &PgPool,
     attachment_dir: &Path,
     result_id: Uuid,
-) -> AppResult<(RgbaImage, RgbaImage, Uuid)> {
+) -> AppResult<(RgbaImage, RgbaImage)> {
     let rows: Vec<ArtifactRow> = sqlx::query_as(
         "SELECT kind, storage_key FROM result_artifacts \
          WHERE result_id = $1 AND kind IN ('baseline', 'actual')",
@@ -177,21 +195,10 @@ async fn load_pair(
     .bind(result_id)
     .fetch_all(pool)
     .await?;
-    let project_id: Uuid = sqlx::query_scalar(
-        "SELECT r.project_id FROM results res \
-         JOIN tests t ON t.id = res.test_id JOIN runs r ON r.id = t.run_id \
-         WHERE res.id = $1",
-    )
-    .bind(result_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
     let mut baseline = None;
     let mut actual = None;
     for row in rows {
-        let bytes = tokio::fs::read(attachment_dir.join(&row.storage_key))
-            .await
-            .map_err(|e| AppError::Anyhow(anyhow::anyhow!("read artifact: {e}")))?;
+        let bytes = read_stored(attachment_dir, &row.storage_key).await?;
         let img = decode_png(&bytes)?;
         match row.kind.as_str() {
             "baseline" => baseline = Some(img),
@@ -204,13 +211,13 @@ async fn load_pair(
             "baseline and actual artifacts required".into(),
         ));
     };
-    Ok((b, a, project_id))
+    Ok((b, a))
 }
 
-async fn upsert_model(
+/// Persist model (or pixel-only) fields and audit.
+async fn save_model(
     pool: &PgPool,
     result_id: Uuid,
-    project_id: Uuid,
     diff_ratio: f64,
     verdict: Option<VisualVerdict>,
     rationale: &str,
@@ -219,8 +226,8 @@ async fn upsert_model(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO result_visual_triage \
-         (result_id, project_id, diff_ratio, model_verdict, model_rationale, model, updated_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,now()) \
+         (result_id, diff_ratio, model_verdict, model_rationale, model, updated_at) \
+         VALUES ($1,$2,$3,$4,$5,now()) \
          ON CONFLICT (result_id) DO UPDATE SET \
            diff_ratio = EXCLUDED.diff_ratio, \
            model_verdict = EXCLUDED.model_verdict, \
@@ -229,13 +236,13 @@ async fn upsert_model(
            updated_at = now()",
     )
     .bind(result_id)
-    .bind(project_id)
     .bind(diff_ratio)
     .bind(verdict)
     .bind(rationale)
     .bind(model)
     .execute(&mut *tx)
     .await?;
+    let project_id = result_project_id(&mut *tx, result_id).await?;
     audit::insert_event(
         &mut *tx,
         None,
@@ -262,13 +269,12 @@ pub async fn triage_result(
     ai: &AiConfig,
     result_id: Uuid,
 ) -> AppResult<()> {
-    let (baseline, actual, project_id) = load_pair(pool, attachment_dir, result_id).await?;
+    let (baseline, actual) = load_pair(pool, attachment_dir, result_id).await?;
     let diff = pixel_diff(&baseline, &actual);
     let Some(bbox) = diff.bbox else {
-        upsert_model(
+        save_model(
             pool,
             result_id,
-            project_id,
             diff.ratio,
             Some(VisualVerdict::NoChange),
             "",
@@ -279,7 +285,7 @@ pub async fn triage_result(
     };
 
     if !ai.enabled {
-        upsert_model(pool, result_id, project_id, diff.ratio, None, "", None).await?;
+        save_model(pool, result_id, diff.ratio, None, "", None).await?;
         return Ok(());
     }
 
@@ -291,16 +297,11 @@ pub async fn triage_result(
         {"type": "image_url", "image_url": {"url": data_url_png(&act_png)}},
     ]);
     let (out, _): (VlmOut, Value) = chat_json(http, ai, VLM_SYSTEM, user).await?;
-    let verdict = match out.verdict {
-        VisualVerdict::Regression | VisualVerdict::Noise => out.verdict,
-        VisualVerdict::NoChange => VisualVerdict::Noise,
-    };
-    upsert_model(
+    save_model(
         pool,
         result_id,
-        project_id,
         diff.ratio,
-        Some(verdict),
+        Some(out.verdict.into()),
         &out.rationale,
         Some(&ai.model),
     )
@@ -308,6 +309,7 @@ pub async fn triage_result(
     Ok(())
 }
 
+/// Human override of an existing visual triage row. 404 if none.
 pub async fn override_verdict(
     pool: &PgPool,
     result_id: Uuid,
@@ -316,34 +318,23 @@ pub async fn override_verdict(
     rationale: &str,
 ) -> AppResult<()> {
     let mut tx = pool.begin().await?;
-    let project_id: Uuid = sqlx::query_scalar(
-        "SELECT r.project_id FROM results res \
-         JOIN tests t ON t.id = res.test_id JOIN runs r ON r.id = t.run_id \
-         WHERE res.id = $1",
+    let updated: Option<(Uuid,)> = sqlx::query_as(
+        "UPDATE result_visual_triage SET \
+           override_verdict = $2, override_rationale = $3, \
+           overridden_by = $4, overridden_at = now(), updated_at = now() \
+         WHERE result_id = $1 \
+         RETURNING result_id",
     )
     .bind(result_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    sqlx::query(
-        "INSERT INTO result_visual_triage \
-         (result_id, project_id, diff_ratio, override_verdict, override_rationale, \
-          overridden_by, overridden_at, updated_at) \
-         VALUES ($1,$2,0,$3,$4,$5,now(),now()) \
-         ON CONFLICT (result_id) DO UPDATE SET \
-           override_verdict = EXCLUDED.override_verdict, \
-           override_rationale = EXCLUDED.override_rationale, \
-           overridden_by = EXCLUDED.overridden_by, \
-           overridden_at = now(), \
-           updated_at = now()",
-    )
-    .bind(result_id)
-    .bind(project_id)
     .bind(verdict)
     .bind(rationale)
     .bind(actor_id)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+    if updated.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let project_id = result_project_id(&mut *tx, result_id).await?;
     audit::insert_event(
         &mut *tx,
         Some(actor_id),
@@ -358,34 +349,16 @@ pub async fn override_verdict(
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
-struct VisualRow {
-    diff_ratio: f64,
-    model_verdict: Option<VisualVerdict>,
-    model_rationale: String,
-    model: Option<String>,
-    override_verdict: Option<VisualVerdict>,
-    override_rationale: String,
-}
-
 pub async fn load_for_result(pool: &PgPool, result_id: Uuid) -> AppResult<Option<VisualTriage>> {
-    let row: Option<VisualRow> = sqlx::query_as(
+    Ok(sqlx::query_as(
         "SELECT diff_ratio, model_verdict, model_rationale, model, \
-                override_verdict, override_rationale \
+                override_verdict, override_rationale, \
+                COALESCE(override_verdict, model_verdict) AS effective_verdict \
          FROM result_visual_triage WHERE result_id = $1",
     )
     .bind(result_id)
     .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|r| VisualTriage {
-        diff_ratio: r.diff_ratio,
-        model_verdict: r.model_verdict,
-        model_rationale: r.model_rationale,
-        model: r.model,
-        override_verdict: r.override_verdict,
-        override_rationale: r.override_rationale,
-        effective_verdict: r.override_verdict.or(r.model_verdict),
-    }))
+    .await?)
 }
 
 #[cfg(test)]

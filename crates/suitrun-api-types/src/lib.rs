@@ -126,6 +126,16 @@ pub enum ArtifactKind {
 }
 
 impl ArtifactKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Screenshot,
+        Self::Trace,
+        Self::Video,
+        Self::Log,
+        Self::Other,
+        Self::Baseline,
+        Self::Actual,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Screenshot => "screenshot",
@@ -140,17 +150,22 @@ impl ArtifactKind {
 
     pub fn parse(raw: &str) -> Result<Self, ArtifactKindError> {
         let kind = raw.trim().to_ascii_lowercase();
-        match kind.as_str() {
-            "screenshot" => Ok(Self::Screenshot),
-            "trace" => Ok(Self::Trace),
-            "video" => Ok(Self::Video),
-            "log" => Ok(Self::Log),
-            "other" => Ok(Self::Other),
-            "baseline" => Ok(Self::Baseline),
-            "actual" => Ok(Self::Actual),
-            "" => Err(ArtifactKindError::Required),
-            _ => Err(ArtifactKindError::Unknown),
+        if kind.is_empty() {
+            return Err(ArtifactKindError::Required);
         }
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|k| k.as_str() == kind)
+            .ok_or(ArtifactKindError::Unknown)
+    }
+
+    fn kinds_csv() -> String {
+        Self::ALL
+            .iter()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -162,13 +177,10 @@ pub enum ArtifactKindError {
 
 impl std::fmt::Display for ArtifactKindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let list = ArtifactKind::kinds_csv();
         match self {
-            Self::Required => f.write_str(
-                "kind is required (screenshot, trace, video, log, other, baseline, or actual)",
-            ),
-            Self::Unknown => f.write_str(
-                "kind must be one of: screenshot, trace, video, log, other, baseline, actual",
-            ),
+            Self::Required => write!(f, "kind is required ({list})"),
+            Self::Unknown => write!(f, "kind must be one of: {list}"),
         }
     }
 }

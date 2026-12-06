@@ -212,13 +212,15 @@ async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
     }
 }
 
-/// Insert a `triage` job for `run_id` unless one is already `pending` or `running`.
-/// Returns the new id, or `None` when the active row already exists.
-pub async fn enqueue_triage<'c, E>(executor: E, run_id: Uuid) -> Result<Option<Uuid>, sqlx::Error>
+async fn enqueue_deduped<'c, E>(
+    executor: E,
+    kind: &str,
+    payload: Value,
+    dedupe_key: String,
+) -> Result<Option<Uuid>, sqlx::Error>
 where
     E: sqlx::Executor<'c, Database = sqlx::Postgres>,
 {
-    let payload = json!({ "run_id": run_id });
     sqlx::query_scalar(
         r#"
         INSERT INTO job_queue (kind, payload, dedupe_key)
@@ -227,15 +229,29 @@ where
         RETURNING id
         "#,
     )
-    .bind(KIND_TRIAGE)
+    .bind(kind)
     .bind(&payload)
-    .bind(run_id.to_string())
+    .bind(dedupe_key)
     .fetch_optional(executor)
     .await
 }
 
-/// Insert a `visual_triage` job for `result_id` unless one is already active.
-pub async fn enqueue_visual_triage<'c, E>(
+/// Insert a `triage` job for `run_id` unless one is already `pending` or `running`.
+pub async fn enqueue_triage<'c, E>(executor: E, run_id: Uuid) -> Result<Option<Uuid>, sqlx::Error>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+{
+    enqueue_deduped(
+        executor,
+        KIND_TRIAGE,
+        json!({ "run_id": run_id }),
+        run_id.to_string(),
+    )
+    .await
+}
+
+/// Enqueue `visual_triage` when both baseline and actual artifacts exist.
+pub async fn enqueue_visual_triage_if_ready<'c, E>(
     executor: E,
     result_id: Uuid,
 ) -> Result<Option<Uuid>, sqlx::Error>
@@ -246,7 +262,11 @@ where
     sqlx::query_scalar(
         r#"
         INSERT INTO job_queue (kind, payload, dedupe_key)
-        VALUES ($1, $2, $3)
+        SELECT $1, $2, $3
+        WHERE (
+            SELECT COUNT(DISTINCT kind) FROM result_artifacts
+            WHERE result_id = $4 AND kind IN ('baseline', 'actual')
+        ) = 2
         ON CONFLICT DO NOTHING
         RETURNING id
         "#,
@@ -254,6 +274,7 @@ where
     .bind(KIND_VISUAL_TRIAGE)
     .bind(&payload)
     .bind(result_id.to_string())
+    .bind(result_id)
     .fetch_optional(executor)
     .await
 }

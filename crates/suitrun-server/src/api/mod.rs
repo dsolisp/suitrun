@@ -21,7 +21,7 @@ pub(crate) mod projects;
 pub(crate) mod reports;
 pub(crate) mod results;
 pub(crate) mod runs;
-mod storage;
+pub(crate) mod storage;
 
 pub use cases::{Case, CaseCreated, CaseStepInput, CaseVersionCreated, CreateCase};
 pub use plans::{CreatePlan, Plan, PlanCreated};

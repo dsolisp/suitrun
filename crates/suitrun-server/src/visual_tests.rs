@@ -1,45 +1,17 @@
 //! Visual triage: pixel diff + mock VLM (no GPU).
 
-use std::io::Cursor;
-
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use image::{ImageFormat, Rgba, RgbaImage};
+use image::{Rgba, RgbaImage};
 use serde_json::json;
 use tower::ServiceExt;
 
 use crate::config::AiConfig;
 use crate::jobs::{self, WorkerClients};
-use crate::test_support::{auth, boot, mock_openai, seed_failed_run, send};
+use crate::test_support::{
+    auth, boot, mock_openai, multipart_artifact, seed_failed_run, send, solid_png,
+};
 use crate::visual;
-
-fn png_bytes(img: &RgbaImage) -> Vec<u8> {
-    let mut buf = Cursor::new(Vec::new());
-    img.write_to(&mut buf, ImageFormat::Png).unwrap();
-    buf.into_inner()
-}
-
-fn solid(w: u32, h: u32, c: [u8; 4]) -> Vec<u8> {
-    png_bytes(&RgbaImage::from_pixel(w, h, Rgba(c)))
-}
-
-fn multipart(kind: &str, filename: &str, data: &[u8]) -> (String, Vec<u8>) {
-    let boundary = "----suitrunvisual";
-    let mut body = Vec::new();
-    body.extend(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\n{kind}\r\n")
-            .into_bytes(),
-    );
-    body.extend(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: image/png\r\n\r\n"
-        )
-        .into_bytes(),
-    );
-    body.extend_from_slice(data);
-    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
-    (format!("multipart/form-data; boundary={boundary}"), body)
-}
 
 async fn upload_pair(
     app: &axum::Router,
@@ -49,7 +21,7 @@ async fn upload_pair(
     actual: &[u8],
 ) {
     for (kind, data) in [("baseline", baseline), ("actual", actual)] {
-        let (ct, body) = multipart(kind, &format!("{kind}.png"), data);
+        let (ct, body) = multipart_artifact(kind, &format!("{kind}.png"), "image/png", data);
         let res = app
             .clone()
             .oneshot(
@@ -81,10 +53,16 @@ async fn result_for_run(pool: &sqlx::PgPool, run_id: uuid::Uuid) -> uuid::Uuid {
 db_test!(
     visual_diff_vlm_override_and_status_unchanged,
     |pool, dir| {
-        let identical = solid(16, 16, [20, 30, 40, 255]);
+        let identical = solid_png(16, 16, [20, 30, 40, 255]);
         let mut changed_img = RgbaImage::from_pixel(16, 16, Rgba([20, 30, 40, 255]));
         changed_img.put_pixel(8, 8, Rgba([255, 0, 0, 255]));
-        let changed = png_bytes(&changed_img);
+        let changed = {
+            use image::ImageFormat;
+            use std::io::Cursor;
+            let mut buf = Cursor::new(Vec::new());
+            changed_img.write_to(&mut buf, ImageFormat::Png).unwrap();
+            buf.into_inner()
+        };
 
         // --- identical => no_change, zero adapter calls ---
         let (base_url, requests) =

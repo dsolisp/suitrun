@@ -13,6 +13,7 @@ use crate::api;
 use crate::auth;
 use crate::config::Config;
 use crate::state::AppState;
+use crate::test_support::multipart_artifact as multipart;
 
 fn test_config(dir: &Path) -> Config {
     Config {
@@ -64,24 +65,6 @@ fn authed(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<B
     } else {
         builder.body(Body::empty()).unwrap()
     }
-}
-
-fn multipart(kind: &str, filename: &str, content_type: &str, data: &[u8]) -> (String, Vec<u8>) {
-    let boundary = "----suitruntestboundary";
-    let mut body = Vec::new();
-    body.extend(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\n{kind}\r\n")
-            .into_bytes(),
-    );
-    body.extend(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
-        )
-        .into_bytes(),
-    );
-    body.extend_from_slice(data);
-    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
-    (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
 fn files_under(dir: &Path) -> Vec<PathBuf> {

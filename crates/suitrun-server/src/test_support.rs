@@ -34,6 +34,40 @@ pub fn cfg(dir: &Path, ai: AiConfig) -> Config {
     }
 }
 
+/// Multipart body with a `kind` field and a file part (result artifacts).
+pub fn multipart_artifact(
+    kind: &str,
+    filename: &str,
+    content_type: &str,
+    data: &[u8],
+) -> (String, Vec<u8>) {
+    let boundary = "----suitruntestboundary";
+    let mut body = Vec::new();
+    body.extend(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\n{kind}\r\n")
+            .into_bytes(),
+    );
+    body.extend(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+        )
+        .into_bytes(),
+    );
+    body.extend_from_slice(data);
+    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+/// Tiny solid PNG for visual tests.
+pub fn solid_png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    use image::{ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+    let img = RgbaImage::from_pixel(w, h, Rgba(rgba));
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, ImageFormat::Png).unwrap();
+    buf.into_inner()
+}
+
 pub async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
