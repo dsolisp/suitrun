@@ -585,6 +585,8 @@ export interface components {
       cases: components["schemas"]["CaseCreated"][];
       created: number;
     };
+    /** @enum {string} */
+    Label: "product_bug" | "automation_issue" | "environment" | "flaky";
     LinkCases: {
       case_ids: string[];
     };
@@ -630,13 +632,13 @@ export interface components {
       name: string;
     };
     OverrideClusterLabel: {
-      label: string;
+      label: components["schemas"]["Label"];
       rationale?: string;
     };
     OverrideClusterLabelResponse: {
       /** Format: uuid */
       cluster_id: string;
-      label: string;
+      label: components["schemas"]["Label"];
       /** Format: uuid */
       label_id: string;
     };

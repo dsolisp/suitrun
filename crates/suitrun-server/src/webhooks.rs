@@ -306,7 +306,6 @@ pub async fn deliver_job(ctx: JobContext) -> Result<(), JobError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::AiConfig;
 
     #[test]
     fn signature_is_stable() {
@@ -386,12 +385,7 @@ mod tests {
             .await
             .unwrap();
         let http = crate::state::http_client();
-        assert_eq!(
-            jobs::run_once(&pool, &http, &AiConfig::default(), 10)
-                .await
-                .unwrap(),
-            1
-        );
+        assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 1);
 
         let (job_status, attempts): (String, i32) = sqlx::query_as(
             "SELECT status, attempts FROM job_queue WHERE kind = 'webhook_delivery'",
@@ -407,11 +401,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(del_status, "failed");
-        assert_eq!(
-            jobs::run_once(&pool, &http, &AiConfig::default(), 10)
-                .await
-                .unwrap(),
-            0
-        );
+        assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 0);
     });
 }

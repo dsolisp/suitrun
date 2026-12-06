@@ -4815,6 +4815,15 @@
           }
         }
       },
+      "Label": {
+        "type": "string",
+        "enum": [
+          "product_bug",
+          "automation_issue",
+          "environment",
+          "flaky"
+        ]
+      },
       "LinkCases": {
         "type": "object",
         "required": [
@@ -4979,7 +4988,7 @@
         ],
         "properties": {
           "label": {
-            "type": "string"
+            "$ref": "#/components/schemas/Label"
           },
           "rationale": {
             "type": "string"
@@ -4999,7 +5008,7 @@
             "format": "uuid"
           },
           "label": {
-            "type": "string"
+            "$ref": "#/components/schemas/Label"
           },
           "label_id": {
             "type": "string",

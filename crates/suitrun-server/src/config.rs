@@ -30,42 +30,33 @@ impl Default for AiConfig {
 
 impl AiConfig {
     fn from_env() -> Self {
-        let mut base_url = Self::default().base_url;
-        if let Ok(url) = std::env::var("SUITRUN_AI_BASE_URL") {
-            let url = url.trim();
-            if !url.is_empty() {
-                base_url = url.trim_end_matches('/').to_string();
-            }
-        }
-        let mut model = Self::default().model;
-        if let Ok(m) = std::env::var("SUITRUN_AI_MODEL") {
-            let m = m.trim();
-            if !m.is_empty() {
-                model = m.to_string();
-            }
-        }
-        let timeout = std::env::var("SUITRUN_AI_TIMEOUT_SECS")
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u64>().ok())
-            .map(|secs| Duration::from_secs(secs.max(1)))
-            .unwrap_or_else(|| Self::default().timeout);
+        let defaults = Self::default();
         Self {
             enabled: env_flag("SUITRUN_AI_ENABLED"),
-            base_url,
-            model,
-            api_key: std::env::var("SUITRUN_AI_API_KEY")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            timeout,
+            base_url: env_nonempty("SUITRUN_AI_BASE_URL")
+                .map(|u| u.trim_end_matches('/').to_string())
+                .unwrap_or(defaults.base_url),
+            model: env_nonempty("SUITRUN_AI_MODEL").unwrap_or(defaults.model),
+            api_key: env_nonempty("SUITRUN_AI_API_KEY"),
+            timeout: env_nonempty("SUITRUN_AI_TIMEOUT_SECS")
+                .and_then(|raw| raw.parse::<u64>().ok())
+                .map(|secs| Duration::from_secs(secs.max(1)))
+                .unwrap_or(defaults.timeout),
             shadow: env_flag("SUITRUN_TRIAGE_SHADOW"),
         }
     }
 }
 
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn env_flag(name: &str) -> bool {
     matches!(
-        std::env::var(name).ok().as_deref().map(str::trim),
+        env_nonempty(name).as_deref(),
         Some("1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON")
     )
 }

@@ -161,7 +161,7 @@ async fn run_worker(config: Config, interval_secs: u64) -> anyhow::Result<()> {
     );
 
     loop {
-        if let Err(error) = jobs::run_once(&state.db, &state.http, &state.config.ai, 10).await {
+        if let Err(error) = jobs::run_once(&state.db, &state, 10).await {
             tracing::error!(error = %error, "worker iteration failed");
         }
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;

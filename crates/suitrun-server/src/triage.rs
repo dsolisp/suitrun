@@ -154,7 +154,7 @@ fn hash_canonical(canonical: &str) -> String {
     hex::encode(Sha256::digest(canonical.as_bytes()))[..SIG_LEN].to_string()
 }
 
-fn representative_text(raw: &RawFailure) -> String {
+pub(crate) fn representative_text(raw: &RawFailure) -> String {
     let mut parts = Vec::new();
     if let Some(t) = raw
         .failure_type
@@ -426,16 +426,15 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
         cluster_count += 1;
     }
 
-    sqlx::query(
-        r#"
-        INSERT INTO audit_events (actor_id, action, entity_type, entity_id, project_id, after)
-        VALUES (NULL, 'triage.clustered', 'run', $1, $2, $3)
-        "#,
+    crate::audit::insert_event(
+        &mut *tx,
+        None,
+        "triage.clustered",
+        "run",
+        run_id,
+        Some(project_id),
+        json!({ "run_id": run_id, "cluster_count": cluster_count }),
     )
-    .bind(run_id)
-    .bind(project_id)
-    .bind(json!({ "run_id": run_id, "cluster_count": cluster_count }))
-    .execute(&mut *tx)
     .await
     .map_err(|e| JobError::retry(format!("audit: {e}")))?;
 

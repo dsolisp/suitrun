@@ -376,7 +376,7 @@ pub struct ClusterDetail {
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct OverrideClusterLabel {
-    pub label: String,
+    pub label: crate::labeling::Label,
     #[serde(default)]
     pub rationale: String,
 }
@@ -385,48 +385,44 @@ pub struct OverrideClusterLabel {
 pub struct OverrideClusterLabelResponse {
     pub label_id: Uuid,
     pub cluster_id: Uuid,
-    pub label: String,
+    pub label: crate::labeling::Label,
 }
 
-/// Shared SELECT that resolves human override over non-shadow model labels.
+/// Winning label row: human > non-shadow model > shadow.
 const CLUSTER_SELECT: &str = r#"
     SELECT c.id, c.run_id, c.project_id, c.signature, c.size,
            c.representative_result_id, c.representative_text, c.flake_stats, c.created_at,
-           COALESCE(h.label, m.label) AS effective_label,
-           CASE
-             WHEN h.label IS NOT NULL THEN 'human'
-             WHEN m.label IS NOT NULL THEN 'model'
-             ELSE NULL
-           END AS label_source,
-           COALESCE(h.confidence, m.confidence) AS label_confidence,
-           COALESCE(h.suggested_action, m.suggested_action) AS suggested_action,
-           COALESCE(h.evidence, m.evidence) AS label_evidence,
-           COALESCE(h.rationale, m.rationale) AS label_rationale,
-           m.model AS label_model,
-           CASE
-             WHEN h.label IS NOT NULL OR m.label IS NOT NULL THEN 'labeled'
-             WHEN s.label IS NOT NULL THEN 'shadow'
-             ELSE 'pending'
-           END AS label_status
+           l.effective_label, l.label_source, l.label_confidence, l.suggested_action,
+           l.label_evidence, l.label_rationale, l.label_model,
+           COALESCE(l.label_status, 'pending') AS label_status
     FROM result_clusters c
     LEFT JOIN LATERAL (
-        SELECT label, confidence, suggested_action, evidence, rationale
+        SELECT
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN label END AS effective_label,
+          CASE WHEN source = 'human' THEN 'human'
+               WHEN source = 'model' AND NOT shadow THEN 'model' END AS label_source,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN confidence END AS label_confidence,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN suggested_action END AS suggested_action,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN evidence END AS label_evidence,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN rationale END AS label_rationale,
+          CASE WHEN source = 'model' AND NOT shadow THEN model END AS label_model,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow) THEN 'labeled'
+               WHEN source = 'model' AND shadow THEN 'shadow'
+               ELSE 'pending' END AS label_status
         FROM cluster_labels
-        WHERE cluster_id = c.id AND source = 'human'
-        ORDER BY created_at DESC LIMIT 1
-    ) h ON TRUE
-    LEFT JOIN LATERAL (
-        SELECT label, confidence, suggested_action, evidence, rationale, model
-        FROM cluster_labels
-        WHERE cluster_id = c.id AND source = 'model' AND NOT shadow
-        ORDER BY created_at DESC LIMIT 1
-    ) m ON TRUE
-    LEFT JOIN LATERAL (
-        SELECT label
-        FROM cluster_labels
-        WHERE cluster_id = c.id AND source = 'model' AND shadow
-        ORDER BY created_at DESC LIMIT 1
-    ) s ON TRUE
+        WHERE cluster_id = c.id
+        ORDER BY
+          CASE WHEN source = 'human' THEN 0
+               WHEN source = 'model' AND NOT shadow THEN 1
+               ELSE 2 END,
+          created_at DESC
+        LIMIT 1
+    ) l ON TRUE
 "#;
 
 #[utoipa::path(get, path = "/api/v1/runs/{id}/clusters", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id"), ListQuery),
@@ -445,57 +441,25 @@ pub(crate) async fn list_run_clusters(
     {
         return Err(AppError::NotFound);
     }
-    Ok(Json(
-        list_scoped_page(
-            &state.db,
-            r#"
-            SELECT c.id, c.run_id, c.project_id, c.signature, c.size,
-                   c.representative_result_id, c.representative_text, c.flake_stats, c.created_at,
-                   COALESCE(h.label, m.label) AS effective_label,
-                   CASE
-                     WHEN h.label IS NOT NULL THEN 'human'
-                     WHEN m.label IS NOT NULL THEN 'model'
-                     ELSE NULL
-                   END AS label_source,
-                   COALESCE(h.confidence, m.confidence) AS label_confidence,
-                   COALESCE(h.suggested_action, m.suggested_action) AS suggested_action,
-                   COALESCE(h.evidence, m.evidence) AS label_evidence,
-                   COALESCE(h.rationale, m.rationale) AS label_rationale,
-                   m.model AS label_model,
-                   CASE
-                     WHEN h.label IS NOT NULL OR m.label IS NOT NULL THEN 'labeled'
-                     WHEN s.label IS NOT NULL THEN 'shadow'
-                     ELSE 'pending'
-                   END AS label_status
-            FROM result_clusters c
-            LEFT JOIN LATERAL (
-                SELECT label, confidence, suggested_action, evidence, rationale
-                FROM cluster_labels
-                WHERE cluster_id = c.id AND source = 'human'
-                ORDER BY created_at DESC LIMIT 1
-            ) h ON TRUE
-            LEFT JOIN LATERAL (
-                SELECT label, confidence, suggested_action, evidence, rationale, model
-                FROM cluster_labels
-                WHERE cluster_id = c.id AND source = 'model' AND NOT shadow
-                ORDER BY created_at DESC LIMIT 1
-            ) m ON TRUE
-            LEFT JOIN LATERAL (
-                SELECT label
-                FROM cluster_labels
-                WHERE cluster_id = c.id AND source = 'model' AND shadow
-                ORDER BY created_at DESC LIMIT 1
-            ) s ON TRUE
-            WHERE c.run_id = $1
-            ORDER BY c.size DESC, c.signature
-            LIMIT $2 OFFSET $3
-            "#,
-            "SELECT count(*) FROM result_clusters WHERE run_id = $1",
-            run_id,
-            q,
-        )
-        .await?,
+    let (limit, offset) = q.bounds();
+    let items = sqlx::query_as::<_, ClusterRecord>(&format!(
+        "{CLUSTER_SELECT} WHERE c.run_id = $1 ORDER BY c.size DESC, c.signature LIMIT $2 OFFSET $3"
     ))
+    .bind(run_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
+        .bind(run_id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(Json(Page {
+        items,
+        total,
+        limit,
+        offset,
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/clusters/{id}", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Cluster id")),
@@ -550,13 +514,11 @@ pub(crate) async fn override_cluster_label(
     Path(id): Path<Uuid>,
     Json(body): Json<OverrideClusterLabel>,
 ) -> AppResult<Json<OverrideClusterLabelResponse>> {
-    match labeling::override_label(&state.db, id, user.id, &body.label, &body.rationale).await {
-        Ok((label_id, _)) => Ok(Json(OverrideClusterLabelResponse {
-            label_id,
-            cluster_id: id,
-            label: body.label,
-        })),
-        Err(msg) if msg == "not_found" => Err(AppError::NotFound),
-        Err(msg) => Err(AppError::BadRequest(msg)),
-    }
+    let label_id =
+        labeling::override_label(&state.db, id, user.id, body.label, &body.rationale).await?;
+    Ok(Json(OverrideClusterLabelResponse {
+        label_id,
+        cluster_id: id,
+        label: body.label,
+    }))
 }

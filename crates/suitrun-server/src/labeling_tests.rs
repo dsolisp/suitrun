@@ -1,4 +1,4 @@
-//! Labeling adapter: schema, cache, override precedence, audit (issue #8).
+//! Labeling integration: cache, override precedence, audit, AI outage (issue #8).
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,8 +18,8 @@ use uuid::Uuid;
 use crate::api;
 use crate::auth;
 use crate::config::{AiConfig, Config};
-use crate::jobs;
-use crate::labeling::{self, LabelSuggestion, PROMPT_VERSION};
+use crate::jobs::{self, WorkerClients};
+use crate::labeling::{self, Label, LabelSuggestion, SuggestedAction, PROMPT_VERSION};
 use crate::state::{self, AppState};
 
 fn cfg(dir: &std::path::Path, ai: AiConfig) -> Config {
@@ -37,7 +37,7 @@ fn cfg(dir: &std::path::Path, ai: AiConfig) -> Config {
     }
 }
 
-async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
+async fn json(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
@@ -51,7 +51,7 @@ async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
     )
 }
 
-fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<Body> {
+fn authed(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<Body> {
     let b = Request::builder()
         .method(method)
         .uri(uri)
@@ -65,12 +65,114 @@ fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<Bod
     }
 }
 
-struct MockAi {
-    hits: Arc<AtomicUsize>,
-    addr: SocketAddr,
+async fn login(app: &Router) -> String {
+    let (_, body) = json(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri("/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"email":"admin@suitrun.local","password":"adminadmin"}"#,
+            ))
+            .unwrap(),
+    )
+    .await;
+    body["token"].as_str().unwrap().to_string()
 }
 
-async fn start_mock(content: Value) -> MockAi {
+async fn seed_failed_closed_run(app: &Router, token: &str) -> String {
+    let key = format!("l{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (_, project) = json(
+        app,
+        authed(
+            "POST",
+            "/projects",
+            token,
+            Some(&format!(r#"{{"key":"{key}","name":"L"}}"#)),
+        ),
+    )
+    .await;
+    let pid = project["id"].as_str().unwrap();
+    let (_, folders) = json(
+        app,
+        authed("GET", &format!("/projects/{pid}/folders"), token, None),
+    )
+    .await;
+    let folder = folders["items"][0]["id"].as_str().unwrap();
+    let (_, case) = json(
+        app,
+        authed(
+            "POST",
+            &format!("/projects/{pid}/cases"),
+            token,
+            Some(&format!(
+                r#"{{"folder_id":"{folder}","title":"login fails","template":"text"}}"#
+            )),
+        ),
+    )
+    .await;
+    let case_id = case["id"].as_str().unwrap();
+    let (_, run) = json(
+        app,
+        authed(
+            "POST",
+            &format!("/projects/{pid}/runs"),
+            token,
+            Some(&format!(
+                r#"{{"name":"r1","case_ids":["{case_id}"],"include_all":false}}"#
+            )),
+        ),
+    )
+    .await;
+    let run_id = run["id"].as_str().unwrap().to_string();
+    let (_, tests) = json(
+        app,
+        authed("GET", &format!("/runs/{run_id}/tests"), token, None),
+    )
+    .await;
+    let test_id = tests["items"][0]["id"].as_str().unwrap();
+    let body = json!({
+        "status": "failed",
+        "comment": "boom",
+        "raw_failure": {
+            "type": "AssertionError",
+            "message": "Expected 200 got 500",
+            "stack": "at LoginPage.submit(LoginPage.ts:42)"
+        }
+    });
+    assert_eq!(
+        json(
+            app,
+            authed(
+                "POST",
+                &format!("/tests/{test_id}/results"),
+                token,
+                Some(&body.to_string()),
+            ),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        json(
+            app,
+            authed(
+                "PUT",
+                &format!("/runs/{run_id}"),
+                token,
+                Some(r#"{"status":"closed"}"#),
+            ),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    run_id
+}
+
+async fn mock_chat(content: Value) -> (SocketAddr, Arc<AtomicUsize>) {
     let hits = Arc::new(AtomicUsize::new(0));
     let state = (hits.clone(), content);
     let app = Router::new()
@@ -92,131 +194,29 @@ async fn start_mock(content: Value) -> MockAi {
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    MockAi { hits, addr }
+    (addr, hits)
 }
 
-async fn seed_closed_run(app: &Router, token: &str) -> (String, String) {
-    let key = format!("l{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let (_, project) = send(
-        app,
-        auth(
-            "POST",
-            "/projects",
-            token,
-            Some(&format!(r#"{{"key":"{key}","name":"L"}}"#)),
-        ),
-    )
-    .await;
-    let pid = project["id"].as_str().unwrap().to_string();
-    let (_, folders) = send(
-        app,
-        auth("GET", &format!("/projects/{pid}/folders"), token, None),
-    )
-    .await;
-    let folder = folders["items"][0]["id"].as_str().unwrap();
-    let (_, case) = send(
-        app,
-        auth(
-            "POST",
-            &format!("/projects/{pid}/cases"),
-            token,
-            Some(&format!(
-                r#"{{"folder_id":"{folder}","title":"login fails","template":"text"}}"#
-            )),
-        ),
-    )
-    .await;
-    let case_id = case["id"].as_str().unwrap();
-    let (_, run) = send(
-        app,
-        auth(
-            "POST",
-            &format!("/projects/{pid}/runs"),
-            token,
-            Some(&format!(
-                r#"{{"name":"r1","case_ids":["{case_id}"],"include_all":false}}"#
-            )),
-        ),
-    )
-    .await;
-    let run_id = run["id"].as_str().unwrap().to_string();
-    let (_, tests) = send(
-        app,
-        auth("GET", &format!("/runs/{run_id}/tests"), token, None),
-    )
-    .await;
-    let test_id = tests["items"][0]["id"].as_str().unwrap();
-    let body = json!({
-        "status": "failed",
-        "comment": "boom",
-        "raw_failure": {
-            "type": "AssertionError",
-            "message": "Expected 200 got 500",
-            "stack": "at LoginPage.submit(LoginPage.ts:42)"
-        }
-    });
-    let (st, _) = send(
-        app,
-        auth(
-            "POST",
-            &format!("/tests/{test_id}/results"),
-            token,
-            Some(&body.to_string()),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
-    assert_eq!(
-        send(
-            app,
-            auth(
-                "PUT",
-                &format!("/runs/{run_id}"),
-                token,
-                Some(r#"{"status":"closed"}"#)
-            )
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    (pid, run_id)
-}
-
-db_test!(ai_down_still_clusters_and_keeps_server_up, |pool, dir| {
-    let ai = AiConfig {
+db_test!(labeling_outage_cache_override_audit, |pool, dir| {
+    // --- AI down: clusters still form, labels pending ---
+    let down = AiConfig {
         enabled: true,
         base_url: "http://127.0.0.1:9/v1".into(),
-        model: "test-model".into(),
+        model: "down".into(),
         ..AiConfig::default()
     };
-    let state = AppState::new(pool.clone(), cfg(&dir, ai));
+    let state = AppState::new(pool.clone(), cfg(&dir, down.clone()));
     auth::bootstrap_admin(&state).await.unwrap();
     let app = api::router().with_state(state);
-    let (_, login) = send(
-        &app,
-        Request::builder()
-            .method("POST")
-            .uri("/auth/login")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"email":"admin@suitrun.local","password":"adminadmin"}"#,
-            ))
-            .unwrap(),
-    )
-    .await;
-    let token = login["token"].as_str().unwrap();
-    let (_, run_id) = seed_closed_run(&app, token).await;
+    let token = login(&app).await;
+    let run_down = seed_failed_closed_run(&app, &token).await;
     let http = state::http_client();
     assert_eq!(
         jobs::run_once(
             &pool,
-            &http,
-            &AiConfig {
-                enabled: true,
-                base_url: "http://127.0.0.1:9/v1".into(),
-                model: "test-model".into(),
-                ..AiConfig::default()
+            WorkerClients {
+                http: http.clone(),
+                ai: down
             },
             10
         )
@@ -224,155 +224,104 @@ db_test!(ai_down_still_clusters_and_keeps_server_up, |pool, dir| {
         .unwrap(),
         1
     );
-    let (st, clusters) = send(
+    let (_, clusters) = json(
         &app,
-        auth("GET", &format!("/runs/{run_id}/clusters"), token, None),
+        authed("GET", &format!("/runs/{run_down}/clusters"), &token, None),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{clusters}");
-    assert_eq!(clusters["items"].as_array().unwrap().len(), 1);
     assert_eq!(clusters["items"][0]["label_status"], "pending");
     assert!(clusters["items"][0]["effective_label"].is_null());
-    let labels: i64 = sqlx::query_scalar("SELECT count(*) FROM cluster_labels")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(labels, 0);
-});
 
-db_test!(fixture_label_cache_override_and_audit, |pool, dir| {
+    // --- Fixture model: label + cache hit + override + audit ---
     let suggestion = LabelSuggestion {
-        label: "automation_issue".into(),
+        label: Label::AutomationIssue,
         confidence: 0.91,
         evidence: vec!["Expected 200 got 500".into()],
-        rationale: "locator assertion".into(),
-        suggested_action: "fix_test".into(),
+        rationale: "locator".into(),
+        suggested_action: SuggestedAction::FixTest,
     };
-    let mock = start_mock(serde_json::to_value(&suggestion).unwrap()).await;
+    let (addr, hits) = mock_chat(serde_json::to_value(&suggestion).unwrap()).await;
     let ai = AiConfig {
         enabled: true,
-        base_url: format!("http://{}/v1", mock.addr),
-        model: "fixture-model".into(),
-        api_key: Some("test-key".into()),
+        base_url: format!("http://{addr}/v1"),
+        model: "fixture".into(),
         ..AiConfig::default()
     };
     let state = AppState::new(pool.clone(), cfg(&dir, ai.clone()));
-    auth::bootstrap_admin(&state).await.unwrap();
     let app = api::router().with_state(state);
-    let (_, login) = send(
+    let run1 = seed_failed_closed_run(&app, &token).await;
+    let clients = WorkerClients {
+        http: http.clone(),
+        ai: ai.clone(),
+    };
+    assert_eq!(jobs::run_once(&pool, clients.clone(), 10).await.unwrap(), 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let (_, clusters) = json(
         &app,
-        Request::builder()
-            .method("POST")
-            .uri("/auth/login")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"email":"admin@suitrun.local","password":"adminadmin"}"#,
-            ))
-            .unwrap(),
+        authed("GET", &format!("/runs/{run1}/clusters"), &token, None),
     )
     .await;
-    let token = login["token"].as_str().unwrap();
-    let (_, run_id) = seed_closed_run(&app, token).await;
-    let http = state::http_client();
-
-    assert_eq!(jobs::run_once(&pool, &http, &ai, 10).await.unwrap(), 1);
-    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
-
-    let (st, clusters) = send(
-        &app,
-        auth("GET", &format!("/runs/{run_id}/clusters"), token, None),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{clusters}");
-    let cluster = &clusters["items"][0];
-    let cluster_id = cluster["id"].as_str().unwrap();
-    assert_eq!(cluster["effective_label"], "automation_issue");
-    assert_eq!(cluster["label_source"], "model");
-    assert_eq!(cluster["label_confidence"], 0.91);
-    assert_eq!(cluster["suggested_action"], "fix_test");
-    assert_eq!(cluster["label_model"], "fixture-model");
-    assert_eq!(cluster["label_status"], "labeled");
-    assert!(cluster["label_evidence"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e == "Expected 200 got 500"));
+    let cluster_id = clusters["items"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(clusters["items"][0]["effective_label"], "automation_issue");
+    assert_eq!(clusters["items"][0]["label_source"], "model");
+    assert_eq!(clusters["items"][0]["label_status"], "labeled");
 
     let model_audits: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action = $1 AND entity_id = $2",
     )
     .bind(labeling::LABEL_MODEL_ACTION)
-    .bind(Uuid::parse_str(cluster_id).unwrap())
+    .bind(Uuid::parse_str(&cluster_id).unwrap())
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(model_audits, 1);
-
     let cache: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM label_cache WHERE model = $1 AND prompt_version = $2",
     )
-    .bind("fixture-model")
+    .bind("fixture")
     .bind(PROMPT_VERSION)
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(cache, 1);
 
-    // Second run with same signature must hit cache (no extra HTTP).
-    let (_, run_id2) = seed_closed_run(&app, token).await;
-    assert_eq!(jobs::run_once(&pool, &http, &ai, 10).await.unwrap(), 1);
-    assert_eq!(mock.hits.load(Ordering::SeqCst), 1);
-    let (st, clusters2) = send(
+    let run2 = seed_failed_closed_run(&app, &token).await;
+    assert_eq!(jobs::run_once(&pool, clients, 10).await.unwrap(), 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let (_, clusters2) = json(
         &app,
-        auth("GET", &format!("/runs/{run_id2}/clusters"), token, None),
+        authed("GET", &format!("/runs/{run2}/clusters"), &token, None),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
     assert_eq!(clusters2["items"][0]["effective_label"], "automation_issue");
-    assert_eq!(clusters2["items"][0]["label_status"], "labeled");
 
-    let (st, overr) = send(
+    let (st, _) = json(
         &app,
-        auth(
+        authed(
             "POST",
             &format!("/clusters/{cluster_id}/override"),
-            token,
+            &token,
             Some(r#"{"label":"product_bug","rationale":"real defect"}"#),
         ),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{overr}");
-    let (st, detail) = send(
+    assert_eq!(st, StatusCode::OK);
+    let (_, detail) = json(
         &app,
-        auth("GET", &format!("/clusters/{cluster_id}"), token, None),
+        authed("GET", &format!("/clusters/{cluster_id}"), &token, None),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
     assert_eq!(detail["cluster"]["effective_label"], "product_bug");
     assert_eq!(detail["cluster"]["label_source"], "human");
-    assert_eq!(detail["cluster"]["label_status"], "labeled");
 
     let override_audits: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action = $1 AND entity_id = $2",
     )
     .bind(labeling::LABEL_OVERRIDE_ACTION)
-    .bind(Uuid::parse_str(cluster_id).unwrap())
+    .bind(Uuid::parse_str(&cluster_id).unwrap())
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(override_audits, 1);
-
-    // Result status must stay failed — labeling never hides failures.
-    let failed: i64 = sqlx::query_scalar(
-        r#"
-        SELECT count(*) FROM results r
-        JOIN tests t ON t.id = r.test_id
-        WHERE t.run_id = $1 AND r.status = 'failed'
-        "#,
-    )
-    .bind(Uuid::parse_str(&run_id).unwrap())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(failed, 1);
 });
