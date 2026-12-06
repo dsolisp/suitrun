@@ -189,7 +189,12 @@ db_test!(
             StatusCode::OK
         );
         let http = state::http_client();
-        assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 1);
+        assert_eq!(
+            jobs::run_once(&pool, &jobs::WorkerClients::for_tests(http.clone()), 10)
+                .await
+                .unwrap(),
+            1
+        );
 
         let (st, clusters) = send(
             &app,
@@ -229,7 +234,9 @@ db_test!(
                 .unwrap()
                 .is_some()
         );
-        jobs::run_once(&pool, &http, 10).await.unwrap();
+        jobs::run_once(&pool, &jobs::WorkerClients::for_tests(http.clone()), 10)
+            .await
+            .unwrap();
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
             .bind(Uuid::parse_str(run_id).unwrap())
             .fetch_one(&pool)

@@ -58,28 +58,26 @@ pub struct ClaimedJob {
     pub attempts: i32,
 }
 
-/// HTTP + AI settings shared by every handler. Tests can pass `&reqwest::Client`
-/// (AI stays disabled via [`Default`]).
+/// HTTP + AI settings shared by every handler.
 #[derive(Debug, Clone)]
 pub struct WorkerClients {
     pub http: reqwest::Client,
     pub ai: AiConfig,
 }
 
-impl From<&reqwest::Client> for WorkerClients {
-    fn from(http: &reqwest::Client) -> Self {
-        Self {
-            http: http.clone(),
-            ai: AiConfig::default(),
-        }
-    }
-}
-
-impl From<&AppState> for WorkerClients {
-    fn from(state: &AppState) -> Self {
+impl WorkerClients {
+    pub fn from_state(state: &AppState) -> Self {
         Self {
             http: state.http.clone(),
             ai: state.config.ai.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn for_tests(http: reqwest::Client) -> Self {
+        Self {
+            http,
+            ai: AiConfig::default(),
         }
     }
 }
@@ -250,15 +248,11 @@ where
 
 /// Reclaim stale locks, claim due jobs, and run their handlers.
 /// Returns how many jobs were claimed on this pass.
-///
-/// `clients` accepts [`WorkerClients`], `&AppState`, or `&reqwest::Client`
-/// (AI off).
 pub async fn run_once(
     pool: &PgPool,
-    clients: impl Into<WorkerClients>,
+    clients: &WorkerClients,
     limit: i64,
 ) -> Result<usize, sqlx::Error> {
-    let clients = clients.into();
     let reclaimed = reclaim_stale_jobs(pool, STALE_LOCK).await?;
     if reclaimed > 0 {
         tracing::warn!(reclaimed, "settled stale running jobs");
@@ -267,7 +261,7 @@ pub async fn run_once(
     let claimed = claim_pending_jobs(pool, limit).await?;
     let count = claimed.len();
     for job in claimed {
-        if let Err(error) = settle_job(pool, &clients, job).await {
+        if let Err(error) = settle_job(pool, clients, job).await {
             tracing::error!(error = %error, "failed to record job outcome");
         }
     }
@@ -448,6 +442,7 @@ pub async fn reclaim_stale_jobs(pool: &PgPool, older_than: Duration) -> Result<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::Router;
@@ -458,6 +453,12 @@ mod tests {
     use crate::auth;
     use crate::config::Config;
     use crate::state::{self, AppState};
+
+    async fn once(pool: &PgPool, http: &reqwest::Client) -> usize {
+        run_once(pool, &WorkerClients::for_tests(http.clone()), 10)
+            .await
+            .unwrap()
+    }
 
     async fn insert_job(
         pool: &PgPool,
@@ -606,7 +607,7 @@ mod tests {
         );
 
         let http = state::http_client();
-        let n = run_once(&pool, &http, 10).await.unwrap();
+        let n = once(&pool, &http).await;
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
@@ -615,7 +616,7 @@ mod tests {
         assert!(last_error.contains("unknown job kind"));
         assert!(last_error.contains("mystery"));
 
-        let again = run_once(&pool, &http, 10).await.unwrap();
+        let again = once(&pool, &http).await;
         assert_eq!(again, 0);
     });
 
@@ -671,7 +672,7 @@ mod tests {
         let job_id = enqueue_triage(&pool, run_id).await.unwrap().unwrap();
 
         let http = state::http_client();
-        let n = run_once(&pool, &http, 10).await.unwrap();
+        let n = once(&pool, &http).await;
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, job_id).await;
         assert_eq!(status, "done");
@@ -691,7 +692,7 @@ mod tests {
         .unwrap();
         assert_eq!(audits, 1);
 
-        let again = run_once(&pool, &http, 10).await.unwrap();
+        let again = once(&pool, &http).await;
         assert_eq!(again, 0);
     });
 
@@ -720,7 +721,7 @@ mod tests {
         .await;
 
         let http = state::http_client();
-        let n = run_once(&pool, &http, 10).await.unwrap();
+        let n = once(&pool, &http).await;
         assert_eq!(n, 3);
 
         let (status, attempts, last_error) = job_row(&pool, missing).await;
@@ -739,7 +740,7 @@ mod tests {
         make_due(&pool, missing).await;
         make_due(&pool, malformed).await;
         make_due(&pool, missing_run).await;
-        let again = run_once(&pool, &http, 10).await.unwrap();
+        let again = once(&pool, &http).await;
         assert_eq!(again, 0, "permanent failures must not be claimed again");
     });
 
@@ -757,7 +758,7 @@ mod tests {
         let http = state::http_client();
 
         for attempt in 1..MAX_ATTEMPTS {
-            let n = run_once(&pool, &http, 10).await.unwrap();
+            let n = once(&pool, &http).await;
             assert_eq!(n, 1, "attempt {attempt} should claim the job");
             let (status, attempts, last_error) = job_row(&pool, id).await;
             assert_eq!(status, "pending");
@@ -770,7 +771,7 @@ mod tests {
                 "attempt {attempt} delay {delay}s, expected about {expected}s"
             );
 
-            let skipped = run_once(&pool, &http, 10).await.unwrap();
+            let skipped = once(&pool, &http).await;
             assert_eq!(
                 skipped, 0,
                 "a backed-off job must not be claimed immediately"
@@ -778,7 +779,7 @@ mod tests {
             make_due(&pool, id).await;
         }
 
-        let n = run_once(&pool, &http, 10).await.unwrap();
+        let n = once(&pool, &http).await;
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
@@ -788,7 +789,7 @@ mod tests {
         assert!(last_error.contains("stopped after 5 attempts"));
 
         make_due(&pool, id).await;
-        let again = run_once(&pool, &http, 10).await.unwrap();
+        let again = once(&pool, &http).await;
         assert_eq!(again, 0);
         let (status, attempts, _) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
@@ -808,7 +809,7 @@ mod tests {
         .await;
         let http = state::http_client();
 
-        let n = run_once(&pool, &http, 10).await.unwrap();
+        let n = once(&pool, &http).await;
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "pending");
@@ -816,13 +817,13 @@ mod tests {
         assert_eq!(last_error.as_deref(), Some("transient 1"));
 
         make_due(&pool, id).await;
-        run_once(&pool, &http, 10).await.unwrap();
+        once(&pool, &http).await;
         let (status, attempts, _) = job_row(&pool, id).await;
         assert_eq!(status, "pending");
         assert_eq!(attempts, 2);
 
         make_due(&pool, id).await;
-        run_once(&pool, &http, 10).await.unwrap();
+        once(&pool, &http).await;
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "done");
         assert_eq!(attempts, 3);
