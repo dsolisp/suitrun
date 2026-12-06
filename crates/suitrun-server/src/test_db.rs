@@ -13,17 +13,9 @@ pub struct TestDb {
 }
 
 impl TestDb {
-    /// Connect using `DATABASE_URL`, create an isolated database, apply migrations.
-    /// Returns `None` when `DATABASE_URL` is unset so unit tests still run offline.
-    pub async fn try_new() -> Option<Self> {
-        let admin_url = match std::env::var("DATABASE_URL") {
-            Ok(url) if !url.trim().is_empty() => url,
-            _ => return None,
-        };
-        Some(Self::connect(admin_url).await)
-    }
-
-    async fn connect(admin_url: String) -> Self {
+    pub async fn new() -> Self {
+        let admin_url = std::env::var("DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://suitrun:suitrun@127.0.0.1:5432/suitrun".into());
         let name = format!("suitrun_it_{}", Uuid::new_v4().simple());
         assert!(
             name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
@@ -35,7 +27,7 @@ impl TestDb {
             .acquire_timeout(Duration::from_secs(10))
             .connect(&admin_url)
             .await
-            .expect("connect to admin database; set DATABASE_URL to a Postgres role that can CREATE DATABASE");
+            .expect("connect to admin database; set DATABASE_URL to a superuser Postgres");
 
         sqlx::query(&format!("CREATE DATABASE \"{name}\""))
             .execute(&admin)
@@ -98,22 +90,12 @@ fn url_with_database(url: &str, database: &str) -> String {
     format!("{}{}{}", &base[..=slash], database, query)
 }
 
-/// Runs a Postgres-backed test when `DATABASE_URL` is set; otherwise skips.
-///
-/// CI sets `DATABASE_URL` on the `rust` job. Locally:
-/// `DATABASE_URL=postgres://suitrun:suitrun@127.0.0.1:5432/suitrun cargo test -p suitrun`
 macro_rules! db_test {
     ($name:ident, |$pool:ident, $dir:ident| $body:expr) => {
         #[tokio::test]
         async fn $name() {
             use futures::FutureExt;
-            let Some(db) = $crate::test_db::TestDb::try_new().await else {
-                eprintln!(
-                    "skipping {}: set DATABASE_URL to run Postgres integration tests",
-                    stringify!($name)
-                );
-                return;
-            };
+            let db = $crate::test_db::TestDb::new().await;
             let $pool = db.pool.clone();
             let $dir = db.attachment_dir.clone();
             let result = std::panic::AssertUnwindSafe(async move { $body })

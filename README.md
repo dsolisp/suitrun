@@ -135,20 +135,11 @@ cargo run -p suitrun -- worker
 
 # UI (proxies /api → :8080)
 cd apps/web && npm install && npm run dev
-```
 
-### API integration tests
-
-HTTP tests boot the axum router against a real Postgres 16 and apply sqlx migrations into an isolated database per test. They skip when `DATABASE_URL` is unset.
-
-```bash
-# same URL as .env.example / docker compose
+# HTTP API tests against Postgres (`#[sqlx::test]`; CI sets DATABASE_URL)
 export DATABASE_URL=postgres://suitrun:suitrun@127.0.0.1:5432/suitrun
-cargo run -p suitrun -- migrate   # optional smoke on the base DB
-cargo test -p suitrun -- --nocapture
+cargo test -p suitrun --test api -- --nocapture
 ```
-
-The role in `DATABASE_URL` must be allowed to `CREATE DATABASE` (the Compose `suitrun` user is). CI sets this env on the `rust` job and starts Postgres 16 as a service container.
 
 `docker compose up` starts Postgres, the API (`app`), and the worker. The worker command is `suitrun worker`. Both processes apply migrations.
 

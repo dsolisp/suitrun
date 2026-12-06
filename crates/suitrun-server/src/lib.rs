@@ -14,6 +14,4 @@ pub mod state;
 pub mod webhooks;
 
 #[cfg(test)]
-mod api_integration_tests;
-#[cfg(test)]
 mod evidence_tests;

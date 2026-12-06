@@ -22,17 +22,14 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      # Integration tests (api_integration_tests, evidence_tests, jobs) create
-      # isolated DBs from this URL; the role must be able to CREATE DATABASE.
       DATABASE_URL: postgres://suitrun:suitrun@localhost:5432/suitrun
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p suitrun -p suitrun-cli
-      # Migrate the service DB first, then run unit + Postgres HTTP integration tests.
-      - run: cargo run -p suitrun -- migrate
       - run: cargo test -p suitrun -p suitrun-cli -- --nocapture
+      - run: cargo run -p suitrun -- migrate
       - name: OpenAPI drift check
         run: |
           cargo run -p suitrun -- openapi --out /tmp/openapi.json
