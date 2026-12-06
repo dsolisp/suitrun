@@ -220,6 +220,8 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/runs/{id}/clusters",
         "/clusters/{id}",
         "/clusters/{id}/override",
+        "/clusters/{id}/defects",
+        "/clusters/{id}/quarantine",
         "/tests/{id}/results",
         "/runs/{id}/results/bulk",
         "/results/{id}",
@@ -317,6 +319,11 @@ fn routes() -> Router<AppState> {
         .route(
             "/clusters/{id}/override",
             post(runs::override_cluster_label),
+        )
+        .route("/clusters/{id}/defects", post(runs::create_cluster_defect))
+        .route(
+            "/clusters/{id}/quarantine",
+            post(runs::suggest_cluster_quarantine),
         )
         .route("/tests/{id}/results", post(results::create_result))
         .route(

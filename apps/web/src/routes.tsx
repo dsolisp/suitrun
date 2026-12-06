@@ -43,6 +43,9 @@ const CreateRunPage = lazy(() =>
 const ExecutionPage = lazy(() =>
   import('@/pages/ExecutionPage').then((m) => ({ default: m.ExecutionPage })),
 )
+const TriagePage = lazy(() =>
+  import('@/pages/TriagePage').then((m) => ({ default: m.TriagePage })),
+)
 const PlansPage = lazy(() =>
   import('@/pages/PlansPage').then((m) => ({ default: m.PlansPage })),
 )
@@ -159,6 +162,12 @@ const executionRoute = createRoute({
   component: ExecutionPage,
 })
 
+const triageRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/runs/$runId/triage',
+  component: TriagePage,
+})
+
 const plansRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/plans',
@@ -217,6 +226,7 @@ const routeTree = rootRoute.addChildren([
     runsRoute,
     createRunRoute,
     executionRoute,
+    triageRoute,
     plansRoute,
     planDetailRoute,
     milestonesRoute,

@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::extract::State as AxumState;
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -179,4 +180,76 @@ db_test!(labeling_outage_cache_override_audit, |pool, dir| {
         .unwrap(),
         2
     );
+});
+
+db_test!(triage_defect_quarantine_and_detail, |pool, dir| {
+    let (_state, app, token) = boot(pool.clone(), &dir, Default::default()).await;
+    let run = seed_failed_run(&app, &token).await;
+    triage::triage_run(&pool, run).await.unwrap();
+    let cluster_id: Uuid = sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let (st, defect) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/clusters/{cluster_id}/defects"),
+            &token,
+            Some(r#"{"url":"https://bugs.example/1","title":"login 500"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{defect}");
+    assert_eq!(defect["url"], "https://bugs.example/1");
+
+    let (st, again) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/clusters/{cluster_id}/defects"),
+            &token,
+            Some(r#"{"url":"https://bugs.example/2"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{again}");
+
+    let (st, q) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/clusters/{cluster_id}/quarantine"),
+            &token,
+            Some(r#"{"reason":"flake candidate"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{q}");
+
+    let (st, detail) = send(
+        &app,
+        auth("GET", &format!("/clusters/{cluster_id}"), &token, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{detail}");
+    assert!(detail["members"].as_array().unwrap()[0]["external_key"]
+        .as_str()
+        .is_some());
+    assert!(detail["members"].as_array().unwrap()[0]["raw_failure"].is_object());
+    assert_eq!(detail["defect"]["url"], "https://bugs.example/1");
+    assert_eq!(detail["quarantine"]["reason"], "flake candidate");
+
+    let failed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM results r
+         JOIN result_cluster_members m ON m.result_id = r.id
+         WHERE m.cluster_id = $1 AND r.status = 'failed'",
+    )
+    .bind(cluster_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(failed >= 1, "quarantine must not clear failures");
 });

@@ -47,8 +47,14 @@ export interface paths {
   "/api/v1/clusters/{id}": {
     get: operations["get_cluster"];
   };
+  "/api/v1/clusters/{id}/defects": {
+    post: operations["create_cluster_defect"];
+  };
   "/api/v1/clusters/{id}/override": {
     post: operations["override_cluster_label"];
+  };
+  "/api/v1/clusters/{id}/quarantine": {
+    post: operations["suggest_cluster_quarantine"];
   };
   "/api/v1/configuration-groups/{group_id}/configurations": {
     get: operations["list_configurations"];
@@ -350,15 +356,42 @@ export interface components {
       /** Format: int32 */
       version: number;
     };
+    ClusterArtifactRef: {
+      filename: string;
+      /** Format: uuid */
+      id: string;
+      kind: string;
+      /** Format: uuid */
+      result_id: string;
+    };
+    ClusterDefect: {
+      /** Format: uuid */
+      cluster_id: string;
+      /** Format: date-time */
+      created_at: string;
+      external_id: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      result_id: string;
+      title: string;
+      tracker: string;
+      url: string;
+    };
     ClusterDetail: {
+      artifacts: components["schemas"]["ClusterArtifactRef"][];
       cluster: components["schemas"]["ClusterRecord"];
+      defect?: null | components["schemas"]["ClusterDefect"];
       members: components["schemas"]["ClusterMemberRecord"][];
+      quarantine?: null | components["schemas"]["QuarantineSuggestion"];
     };
     ClusterMemberRecord: {
       /** Format: int32 */
       attempt?: number | null;
       case_title: string;
       error_signature?: string | null;
+      external_key: string;
+      raw_failure?: unknown;
       /** Format: uuid */
       result_id: string;
       status: string;
@@ -446,6 +479,12 @@ export interface components {
       preconditions?: string;
       steps?: components["schemas"]["CaseStepInput"][];
       summary?: string;
+    };
+    CreateClusterDefect: {
+      external_id?: string;
+      title?: string;
+      tracker?: string;
+      url: string;
     };
     CreateFolder: {
       name: string;
@@ -1064,6 +1103,15 @@ export interface components {
       run_count: number;
       tests_by_status: unknown;
     };
+    QuarantineSuggestion: {
+      /** Format: uuid */
+      cluster_id: string;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: uuid */
+      id: string;
+      reason: string;
+    };
     /** @description Failure payload as reported by the runner, separate from the human `comment`. */
     RawFailure: {
       message?: string | null;
@@ -1202,6 +1250,9 @@ export interface components {
       name: string;
       /** Format: uuid */
       project_id: string;
+    };
+    SuggestQuarantine: {
+      reason?: string;
     };
     TestInRun: {
       /** Format: uuid */
@@ -1596,6 +1647,39 @@ export interface operations {
       };
     };
   };
+  create_cluster_defect: {
+    parameters: {
+      path: {
+        /** @description Cluster id */
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateClusterDefect"];
+      };
+    };
+    responses: {
+      /** @description Defect recorded */
+      201: {
+        content: {
+          "application/json": components["schemas"]["ClusterDefect"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Defect already exists */
+      409: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
   override_cluster_label: {
     parameters: {
       path: {
@@ -1619,6 +1703,33 @@ export interface operations {
       400: {
         content: {
           "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  suggest_cluster_quarantine: {
+    parameters: {
+      path: {
+        /** @description Cluster id */
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SuggestQuarantine"];
+      };
+    };
+    responses: {
+      /** @description Quarantine suggestion recorded */
+      201: {
+        content: {
+          "application/json": components["schemas"]["QuarantineSuggestion"];
         };
       };
       /** @description Not found */

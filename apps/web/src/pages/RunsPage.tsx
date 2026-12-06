@@ -28,7 +28,7 @@ function RunRow({
   const counts = statusCounts(summary?.by_status)
 
   return (
-    <div className="grid h-10 grid-cols-[minmax(0,1.4fr)_120px_1fr_100px] items-center border-b border-border px-3 last:border-b-0">
+    <div className="grid h-10 grid-cols-[minmax(0,1.4fr)_120px_1fr_140px] items-center border-b border-border px-3 last:border-b-0">
       <Link
         to="/runs/$runId"
         params={{ runId }}
@@ -53,14 +53,23 @@ function RunRow({
           </Link>
         ))}
       </div>
-      <Link
-        to="/runs/$runId"
-        params={{ runId }}
-        search={{ status: undefined }}
-        className="text-right text-xs text-accent hover:underline"
-      >
-        {t('runs.execute')}
-      </Link>
+      <div className="flex justify-end gap-3 text-xs">
+        <Link
+          to="/runs/$runId/triage"
+          params={{ runId }}
+          className="text-accent hover:underline"
+        >
+          {t('triage.open')}
+        </Link>
+        <Link
+          to="/runs/$runId"
+          params={{ runId }}
+          search={{ status: undefined }}
+          className="text-accent hover:underline"
+        >
+          {t('runs.execute')}
+        </Link>
+      </div>
     </div>
   )
 }
@@ -88,7 +97,7 @@ export function RunsPage() {
         <p className="text-sm text-fg-muted">{t('common.empty')}</p>
       ) : (
         <div className="overflow-hidden rounded-lg border border-border">
-          <div className="grid h-8 grid-cols-[minmax(0,1.4fr)_120px_1fr_100px] items-center border-b border-border bg-bg px-3 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+          <div className="grid h-8 grid-cols-[minmax(0,1.4fr)_120px_1fr_140px] items-center border-b border-border bg-bg px-3 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
             <span>{t('runs.runName')}</span>
             <span>Status</span>
             <span>{t('runs.results')}</span>

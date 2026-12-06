@@ -722,6 +722,73 @@
         ]
       }
     },
+    "/api/v1/clusters/{id}/defects": {
+      "post": {
+        "tags": [
+          "triage"
+        ],
+        "operationId": "create_cluster_defect",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cluster id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateClusterDefect"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Defect recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterDefect"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Defect already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/clusters/{id}/override": {
       "post": {
         "tags": [
@@ -767,6 +834,63 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/clusters/{id}/quarantine": {
+      "post": {
+        "tags": [
+          "triage"
+        ],
+        "operationId": "suggest_cluster_quarantine",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cluster id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestQuarantine"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Quarantine suggestion recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuarantineSuggestion"
                 }
               }
             }
@@ -4029,21 +4153,116 @@
           }
         }
       },
+      "ClusterArtifactRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "result_id",
+          "kind",
+          "filename"
+        ],
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ClusterDefect": {
+        "type": "object",
+        "required": [
+          "id",
+          "cluster_id",
+          "result_id",
+          "tracker",
+          "external_id",
+          "url",
+          "title",
+          "created_at"
+        ],
+        "properties": {
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "result_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tracker": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "ClusterDetail": {
         "type": "object",
         "required": [
           "cluster",
-          "members"
+          "members",
+          "artifacts"
         ],
         "properties": {
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClusterArtifactRef"
+            }
+          },
           "cluster": {
             "$ref": "#/components/schemas/ClusterRecord"
+          },
+          "defect": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClusterDefect"
+              }
+            ]
           },
           "members": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ClusterMemberRecord"
             }
+          },
+          "quarantine": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/QuarantineSuggestion"
+              }
+            ]
           }
         }
       },
@@ -4053,6 +4272,7 @@
           "result_id",
           "test_id",
           "case_title",
+          "external_key",
           "status"
         ],
         "properties": {
@@ -4072,6 +4292,10 @@
               "null"
             ]
           },
+          "external_key": {
+            "type": "string"
+          },
+          "raw_failure": {},
           "result_id": {
             "type": "string",
             "format": "uuid"
@@ -4353,6 +4577,26 @@
             }
           },
           "summary": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateClusterDefect": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "external_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tracker": {
+            "type": "string"
+          },
+          "url": {
             "type": "string"
           }
         }
@@ -6405,6 +6649,32 @@
           "tests_by_status": {}
         }
       },
+      "QuarantineSuggestion": {
+        "type": "object",
+        "required": [
+          "id",
+          "cluster_id",
+          "reason",
+          "created_at"
+        ],
+        "properties": {
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "RawFailure": {
         "type": "object",
         "description": "Failure payload as reported by the runner, separate from the human `comment`.",
@@ -6863,6 +7133,14 @@
           "project_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "SuggestQuarantine": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
           }
         }
       },

@@ -122,6 +122,50 @@ export const api = {
       }),
     ),
 
+  listRunClusters: (runId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/runs/{id}/clusters', {
+        params: { path: { id: runId }, query },
+      }),
+    ),
+
+  getCluster: (id: string) =>
+    unwrap(
+      client.GET('/api/v1/clusters/{id}', {
+        params: { path: { id } },
+      }),
+    ),
+
+  overrideClusterLabel: (
+    id: string,
+    body: Schemas['OverrideClusterLabel'],
+  ) =>
+    unwrap(
+      client.POST('/api/v1/clusters/{id}/override', {
+        params: { path: { id } },
+        body,
+      }),
+    ),
+
+  createClusterDefect: (id: string, body: Schemas['CreateClusterDefect']) =>
+    unwrap(
+      client.POST('/api/v1/clusters/{id}/defects', {
+        params: { path: { id } },
+        body,
+      }),
+    ),
+
+  suggestClusterQuarantine: (
+    id: string,
+    body: Schemas['SuggestQuarantine'],
+  ) =>
+    unwrap(
+      client.POST('/api/v1/clusters/{id}/quarantine', {
+        params: { path: { id } },
+        body,
+      }),
+    ),
+
   projectReportSummary: (projectId: string) =>
     unwrap(
       client.GET('/api/v1/projects/{project_id}/reports/summary', {

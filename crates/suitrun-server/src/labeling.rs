@@ -14,6 +14,8 @@ use crate::triage;
 pub const PROMPT_VERSION: &str = "v1";
 pub const LABEL_MODEL_ACTION: &str = "triage.label.model";
 pub const LABEL_OVERRIDE_ACTION: &str = "triage.label.override";
+pub const DEFECT_CREATE_ACTION: &str = "triage.defect.create";
+pub const QUARANTINE_SUGGEST_ACTION: &str = "triage.quarantine.suggest";
 
 const SYSTEM: &str = "Label the failure cluster. JSON only: label \
 (product_bug|automation_issue|environment|flaky), confidence 0-1, evidence quotes from the text, \
