@@ -1,3 +1,4 @@
+#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesView, RunsManage};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -14,91 +15,46 @@ use crate::webhooks::spawn_deliver_event;
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateRun {
     name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    build_label: String,
+    #[serde(default)] description: String,
+    #[serde(default)] build_label: String,
     plan_id: Option<Uuid>,
     milestone_id: Option<Uuid>,
-    #[serde(default)]
-    case_ids: Vec<Uuid>,
-    #[serde(default)]
-    folder_id: Option<Uuid>,
-    #[serde(default)]
-    include_all: bool,
+    #[serde(default)] case_ids: Vec<Uuid>,
+    #[serde(default)] folder_id: Option<Uuid>,
+    #[serde(default)] include_all: bool,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct RunListItem {
-    pub id: Uuid,
-    pub name: String,
-    pub status: String,
-    pub build_label: String,
-    pub plan_id: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub project_id: Uuid,
-}
-
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Run {
-    pub id: Uuid,
-    pub project_id: Uuid,
-    pub name: String,
-    pub description: String,
-    pub build_label: String,
-    pub status: String,
-    pub plan_id: Option<Uuid>,
+    pub id: Uuid, pub project_id: Uuid, pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub description: Option<String>,
+    pub build_label: String, pub status: String, pub plan_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
-    pub test_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")] #[sqlx(skip)] pub test_count: Option<i64>,
 }
 
-#[derive(Debug, sqlx::FromRow)]
-struct RunRow {
-    id: Uuid,
-    project_id: Uuid,
-    name: String,
-    description: String,
-    build_label: String,
-    status: String,
-    plan_id: Option<Uuid>,
-    created_at: DateTime<Utc>,
-}
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RunCreated { pub id: Uuid, pub name: String, pub project_id: Uuid, pub test_count: usize, }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct RunCreated {
-    pub id: Uuid,
-    pub name: String,
-    pub project_id: Uuid,
-    pub test_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct TestInRun {
-    pub id: Uuid,
-    pub case_id: Uuid,
-    pub external_key: String,
-    pub latest_status: String,
-    pub assignee_id: Option<Uuid>,
-    pub position: i32,
-    pub run_id: Uuid,
+    pub id: Uuid, pub case_id: Uuid, pub external_key: String, pub latest_status: String,
+    pub assignee_id: Option<Uuid>, pub position: i32, pub run_id: Uuid,
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct CaseVersionRef {
-    id: Uuid,
-    current_version: i32,
-}
+struct CaseVersionRef { id: Uuid, current_version: i32, }
 
 pub(crate) async fn runs_list(
     state: &AppState,
     project_id: Uuid,
     q: ListQuery,
-) -> AppResult<Page<RunListItem>> {
+) -> AppResult<Page<Run>> {
     let limit = clamp_limit(q.limit);
     let offset = q.offset.max(0);
-    let items = sqlx::query_as::<_, RunListItem>(
+    let items = sqlx::query_as::<_, Run>(
         r#"
-            SELECT id, name, status, build_label, plan_id, created_at, project_id
+            SELECT id, project_id, name, NULL::text AS description, build_label, status, plan_id, created_at
             FROM runs WHERE project_id = $1
             ORDER BY created_at DESC
             LIMIT $2 OFFSET $3
@@ -126,7 +82,7 @@ pub(crate) async fn list_runs(
     _user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
-) -> AppResult<Json<Page<RunListItem>>> {
+) -> AppResult<Json<Page<Run>>> {
     Ok(Json(runs_list(&state, project_id, q).await?))
 }
 
@@ -243,33 +199,19 @@ pub(crate) async fn create_run(
 }
 
 async fn run_get(state: &AppState, id: Uuid) -> AppResult<Run> {
-    let row: Option<RunRow> = sqlx::query_as(
-        r#"
-            SELECT id, project_id, name, description, build_label, status, plan_id, created_at
-            FROM runs WHERE id = $1
-            "#,
+    let mut row: Run = fetch_one(
+        &state.db,
+        r#"SELECT id, project_id, name, description, build_label, status, plan_id, created_at FROM runs WHERE id = $1"#,
+        id,
     )
-    .bind(id)
-    .fetch_optional(&state.db)
     .await?;
-    let Some(row) = row else {
-        return Err(AppError::NotFound);
-    };
-    let test_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tests WHERE run_id = $1")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok(Run {
-        id: row.id,
-        project_id: row.project_id,
-        name: row.name,
-        description: row.description,
-        build_label: row.build_label,
-        status: row.status,
-        plan_id: row.plan_id,
-        created_at: row.created_at,
-        test_count,
-    })
+    row.test_count = Some(
+        sqlx::query_scalar("SELECT COUNT(*) FROM tests WHERE run_id = $1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?,
+    );
+    Ok(row)
 }
 
 pub(crate) async fn get_run(
@@ -326,9 +268,6 @@ pub(crate) async fn update_run(
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    // `run.updated` also fires on every result ingest, which is not "run complete".
-    // The close request is the trigger. A second close while the job is still
-    // pending or running inserts nothing.
     let enqueued = if status == Some("closed") {
         jobs::enqueue_triage(&mut *tx, id).await?
     } else {
@@ -404,33 +343,20 @@ pub(crate) async fn list_tests(
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterRecord {
-    pub id: Uuid,
-    pub run_id: Uuid,
-    pub project_id: Uuid,
-    pub signature: String,
-    pub size: i32,
-    pub representative_result_id: Option<Uuid>,
-    pub representative_text: String,
-    /// Data-only flake summary. Never gates CI.
-    pub flake_stats: serde_json::Value,
+    pub id: Uuid, pub run_id: Uuid, pub project_id: Uuid, pub signature: String, pub size: i32,
+    pub representative_result_id: Option<Uuid>, pub representative_text: String,
+    /// Data-only flake summary. Never gates CI. pub flake_stats: serde_json::Value,
     pub created_at: chrono::DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterMemberRecord {
-    pub result_id: Uuid,
-    pub test_id: Uuid,
-    pub case_title: String,
-    pub status: String,
-    pub attempt: Option<i32>,
-    pub error_signature: Option<String>,
+    pub result_id: Uuid, pub test_id: Uuid, pub case_title: String, pub status: String,
+    pub attempt: Option<i32>, pub error_signature: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct ClusterDetail {
-    pub cluster: ClusterRecord,
-    pub members: Vec<ClusterMemberRecord>,
-}
+pub struct ClusterDetail { pub cluster: ClusterRecord, pub members: Vec<ClusterMemberRecord>, }
 
 pub(crate) async fn list_run_clusters(
     State(state): State<AppState>,

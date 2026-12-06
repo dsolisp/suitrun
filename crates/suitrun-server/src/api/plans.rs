@@ -1,3 +1,4 @@
+#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesView, ProjectManage, RequirementsManage, RunsManage};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -5,147 +6,61 @@ use chrono::{DateTime, NaiveDate, Utc};
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreatePlan {
     name: String,
-    #[serde(default)]
-    description: String,
+    #[serde(default)] description: String,
     milestone_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct PlanListItem {
-    pub id: Uuid,
-    pub name: String,
-    pub description: String,
-    pub milestone_id: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Plan {
-    pub id: Uuid,
-    pub project_id: Uuid,
-    pub name: String,
-    pub description: String,
-    pub milestone_id: Option<Uuid>,
+    pub id: Uuid, #[serde(skip_serializing_if = "Option::is_none")] pub project_id: Option<Uuid>,
+    pub name: String, pub description: String, pub milestone_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub created_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct PlanCreated {
-    pub id: Uuid,
-    pub name: String,
-    pub project_id: Uuid,
-}
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct PlanCreated { pub id: Uuid, pub name: String, pub project_id: Uuid, }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct ConfigGroup {
-    pub id: Uuid,
-    pub name: String,
-    pub project_id: Uuid,
-}
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ConfigGroup { pub id: Uuid, pub name: String, pub project_id: Uuid, }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ConfigGroupCreated {
-    pub id: Uuid,
-    pub name: String,
-}
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ConfigGroupCreated { pub id: Uuid, pub name: String, }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct Configuration {
-    pub id: Uuid,
-    pub name: String,
-    pub group_id: Uuid,
-}
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct Configuration { pub id: Uuid, pub name: String, pub group_id: Uuid, }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ConfigurationCreated {
-    pub id: Uuid,
-    pub name: String,
-    pub group_id: Uuid,
-}
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ConfigurationCreated { pub id: Uuid, pub name: String, pub group_id: Uuid, }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct MilestoneListItem {
-    pub id: Uuid,
-    pub name: String,
-    pub description: String,
-    pub parent_id: Option<Uuid>,
-    pub is_completed: bool,
-    pub start_on: Option<NaiveDate>,
-    pub due_on: Option<NaiveDate>,
-}
-
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Milestone {
-    pub id: Uuid,
-    pub project_id: Uuid,
-    pub name: String,
-    pub description: String,
-    pub is_completed: bool,
+    pub id: Uuid, #[serde(skip_serializing_if = "Option::is_none")] pub project_id: Option<Uuid>,
+    pub name: String, pub description: String, pub is_completed: bool, pub parent_id: Option<Uuid>,
+    pub start_on: Option<NaiveDate>, pub due_on: Option<NaiveDate>,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct MilestoneCreated {
-    pub id: Uuid,
-    pub name: String,
-    pub project_id: Uuid,
-}
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct MilestoneCreated { pub id: Uuid, pub name: String, pub project_id: Uuid, }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct RequirementListItem {
-    pub id: Uuid,
-    pub external_key: String,
-    pub title: String,
-    pub description: String,
-    pub parent_id: Option<Uuid>,
-}
-
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Requirement {
-    pub id: Uuid,
-    pub project_id: Uuid,
-    pub external_key: String,
-    pub title: String,
-    pub description: String,
-    pub case_ids: Vec<Uuid>,
+    pub id: Uuid, #[serde(skip_serializing_if = "Option::is_none")] pub project_id: Option<Uuid>,
+    pub external_key: String, pub title: String, pub description: String, pub parent_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub case_ids: Option<Vec<Uuid>>,
 }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct RequirementCreated {
-    pub id: Uuid,
-    pub external_key: String,
-    pub title: String,
-}
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct RequirementCreated { pub id: Uuid, pub external_key: String, pub title: String, }
 
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct LinkedCount {
-    pub linked: usize,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct RequirementRow {
-    id: Uuid,
-    project_id: Uuid,
-    external_key: String,
-    title: String,
-    description: String,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct CaseId {
-    case_id: Uuid,
-}
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LinkedCount { pub linked: usize, }
 
 pub(crate) async fn list_plans(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<PlanListItem>>> {
-    let rows = sqlx::query_as::<_, PlanListItem>(
-        r#"SELECT id, name, description, milestone_id, created_at FROM plans WHERE project_id = $1 ORDER BY created_at DESC"#,
-    )
-    .bind(project_id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+) -> AppResult<Json<Vec<Plan>>> {
+    Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, name, description, milestone_id, created_at FROM plans WHERE project_id = $1 ORDER BY created_at DESC"#, project_id).await?))
 }
 
 pub(crate) async fn create_plan(
@@ -154,8 +69,8 @@ pub(crate) async fn create_plan(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreatePlan>,
 ) -> AppResult<(StatusCode, Json<PlanCreated>)> {
-    let id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO plans (project_id, milestone_id, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id"#,
+    let row = sqlx::query_as(
+        r#"INSERT INTO plans (project_id, milestone_id, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, name, project_id"#,
     )
     .bind(project_id)
     .bind(body.milestone_id)
@@ -164,24 +79,16 @@ pub(crate) async fn create_plan(
     .bind(user.id)
     .fetch_one(&state.db)
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(PlanCreated {
-            id,
-            name: body.name,
-            project_id,
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 async fn load_plan(state: &AppState, id: Uuid) -> AppResult<Plan> {
-    sqlx::query_as::<_, Plan>(
-        r#"SELECT id, project_id, name, description, milestone_id FROM plans WHERE id = $1"#,
+    fetch_one(
+        &state.db,
+        r#"SELECT id, project_id, name, description, milestone_id, NULL::timestamptz AS created_at FROM plans WHERE id = $1"#,
+        id,
     )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::NotFound)
+    .await
 }
 
 pub(crate) async fn get_plan(
@@ -198,19 +105,18 @@ pub(crate) async fn update_plan(
     Path(id): Path<Uuid>,
     Json(body): Json<CreatePlan>,
 ) -> AppResult<Json<Plan>> {
-    let n = sqlx::query(
-        r#"UPDATE plans SET name = $2, description = $3, milestone_id = $4 WHERE id = $1"#,
-    )
-    .bind(id)
-    .bind(&body.name)
-    .bind(&body.description)
-    .bind(body.milestone_id)
-    .execute(&state.db)
-    .await?
-    .rows_affected();
-    if n == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_affected(
+        sqlx::query(
+            r#"UPDATE plans SET name = $2, description = $3, milestone_id = $4 WHERE id = $1"#,
+        )
+        .bind(id)
+        .bind(&body.name)
+        .bind(&body.description)
+        .bind(body.milestone_id)
+        .execute(&state.db)
+        .await?
+        .rows_affected(),
+    )?;
     Ok(Json(load_plan(&state, id).await?))
 }
 
@@ -224,13 +130,7 @@ pub(crate) async fn list_config_groups(
     _user: CasesView,
     Path(project_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<ConfigGroup>>> {
-    let rows = sqlx::query_as::<_, ConfigGroup>(
-        r#"SELECT id, name, project_id FROM configuration_groups WHERE project_id = $1 ORDER BY name"#,
-    )
-    .bind(project_id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+    Ok(Json(list_scoped(&state.db, r#"SELECT id, name, project_id FROM configuration_groups WHERE project_id = $1 ORDER BY name"#, project_id).await?))
 }
 
 pub(crate) async fn create_config_group(
@@ -239,20 +139,14 @@ pub(crate) async fn create_config_group(
     Path(project_id): Path<Uuid>,
     Json(body): Json<NamedBody>,
 ) -> AppResult<(StatusCode, Json<ConfigGroupCreated>)> {
-    let id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO configuration_groups (project_id, name) VALUES ($1, $2) RETURNING id"#,
+    let row = sqlx::query_as(
+        r#"INSERT INTO configuration_groups (project_id, name) VALUES ($1, $2) RETURNING id, name"#,
     )
     .bind(project_id)
     .bind(&body.name)
     .fetch_one(&state.db)
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(ConfigGroupCreated {
-            id,
-            name: body.name,
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 pub(crate) async fn list_configurations(
@@ -260,13 +154,14 @@ pub(crate) async fn list_configurations(
     _user: CasesView,
     Path(group_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<Configuration>>> {
-    let rows = sqlx::query_as::<_, Configuration>(
-        r#"SELECT id, name, group_id FROM configurations WHERE group_id = $1 ORDER BY name"#,
-    )
-    .bind(group_id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+    Ok(Json(
+        list_scoped(
+            &state.db,
+            r#"SELECT id, name, group_id FROM configurations WHERE group_id = $1 ORDER BY name"#,
+            group_id,
+        )
+        .await?,
+    ))
 }
 
 pub(crate) async fn create_configuration(
@@ -275,28 +170,20 @@ pub(crate) async fn create_configuration(
     Path(group_id): Path<Uuid>,
     Json(body): Json<NamedBody>,
 ) -> AppResult<(StatusCode, Json<ConfigurationCreated>)> {
-    let id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO configurations (group_id, name) VALUES ($1, $2) RETURNING id"#,
+    let row = sqlx::query_as(
+        r#"INSERT INTO configurations (group_id, name) VALUES ($1, $2) RETURNING id, name, group_id"#,
     )
     .bind(group_id)
     .bind(&body.name)
     .fetch_one(&state.db)
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(ConfigurationCreated {
-            id,
-            name: body.name,
-            group_id,
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateMilestone {
     name: String,
-    #[serde(default)]
-    description: String,
+    #[serde(default)] description: String,
     parent_id: Option<Uuid>,
     start_on: Option<NaiveDate>,
     due_on: Option<NaiveDate>,
@@ -306,17 +193,8 @@ pub(crate) async fn list_milestones(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<MilestoneListItem>>> {
-    let rows = sqlx::query_as::<_, MilestoneListItem>(
-        r#"
-            SELECT id, name, description, parent_id, is_completed, start_on, due_on
-            FROM milestones WHERE project_id = $1 ORDER BY due_on NULLS LAST, name
-            "#,
-    )
-    .bind(project_id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+) -> AppResult<Json<Vec<Milestone>>> {
+    Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, name, description, is_completed, parent_id, start_on, due_on FROM milestones WHERE project_id = $1 ORDER BY due_on NULLS LAST, name"#, project_id).await?))
 }
 
 pub(crate) async fn create_milestone(
@@ -325,11 +203,8 @@ pub(crate) async fn create_milestone(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateMilestone>,
 ) -> AppResult<(StatusCode, Json<MilestoneCreated>)> {
-    let id: Uuid = sqlx::query_scalar(
-        r#"
-        INSERT INTO milestones (project_id, parent_id, name, description, start_on, due_on)
-        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
-        "#,
+    let row = sqlx::query_as(
+        r#"INSERT INTO milestones (project_id, parent_id, name, description, start_on, due_on) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, project_id"#,
     )
     .bind(project_id)
     .bind(body.parent_id)
@@ -339,24 +214,16 @@ pub(crate) async fn create_milestone(
     .bind(body.due_on)
     .fetch_one(&state.db)
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(MilestoneCreated {
-            id,
-            name: body.name,
-            project_id,
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 async fn load_milestone(state: &AppState, id: Uuid) -> AppResult<Milestone> {
-    sqlx::query_as::<_, Milestone>(
-        r#"SELECT id, project_id, name, description, is_completed FROM milestones WHERE id = $1"#,
+    fetch_one(
+        &state.db,
+        r#"SELECT id, project_id, name, description, is_completed, parent_id, start_on, due_on FROM milestones WHERE id = $1"#,
+        id,
     )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::NotFound)
+    .await
 }
 
 pub(crate) async fn get_milestone(
@@ -382,29 +249,18 @@ pub(crate) async fn update_milestone(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateMilestone>,
 ) -> AppResult<Json<Milestone>> {
-    let n = sqlx::query(
-        r#"
-        UPDATE milestones SET
-          name = COALESCE($2, name),
-          description = COALESCE($3, description),
-          is_completed = COALESCE($4, is_completed),
-          start_on = COALESCE($5, start_on),
-          due_on = COALESCE($6, due_on)
-        WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .bind(body.name.as_deref())
-    .bind(body.description.as_deref())
-    .bind(body.is_completed)
-    .bind(body.start_on)
-    .bind(body.due_on)
-    .execute(&state.db)
-    .await?
-    .rows_affected();
-    if n == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_affected(
+        sqlx::query(r#"UPDATE milestones SET name = COALESCE($2, name), description = COALESCE($3, description), is_completed = COALESCE($4, is_completed), start_on = COALESCE($5, start_on), due_on = COALESCE($6, due_on) WHERE id = $1"#)
+            .bind(id)
+            .bind(body.name.as_deref())
+            .bind(body.description.as_deref())
+            .bind(body.is_completed)
+            .bind(body.start_on)
+            .bind(body.due_on)
+            .execute(&state.db)
+            .await?
+            .rows_affected(),
+    )?;
     Ok(Json(load_milestone(&state, id).await?))
 }
 
@@ -412,8 +268,7 @@ pub(crate) async fn update_milestone(
 pub(crate) struct CreateRequirement {
     external_key: String,
     title: String,
-    #[serde(default)]
-    description: String,
+    #[serde(default)] description: String,
     parent_id: Option<Uuid>,
 }
 
@@ -421,14 +276,8 @@ pub(crate) async fn list_requirements(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<RequirementListItem>>> {
-    let rows = sqlx::query_as::<_, RequirementListItem>(
-        r#"SELECT id, external_key, title, description, parent_id FROM requirements WHERE project_id = $1 ORDER BY external_key"#,
-    )
-    .bind(project_id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+) -> AppResult<Json<Vec<Requirement>>> {
+    Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, external_key, title, description, parent_id, NULL::uuid[] AS case_ids FROM requirements WHERE project_id = $1 ORDER BY external_key"#, project_id).await?))
 }
 
 pub(crate) async fn create_requirement(
@@ -437,11 +286,8 @@ pub(crate) async fn create_requirement(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateRequirement>,
 ) -> AppResult<(StatusCode, Json<RequirementCreated>)> {
-    let id: Uuid = sqlx::query_scalar(
-        r#"
-        INSERT INTO requirements (project_id, parent_id, external_key, title, description)
-        VALUES ($1, $2, $3, $4, $5) RETURNING id
-        "#,
+    let row = sqlx::query_as(
+        r#"INSERT INTO requirements (project_id, parent_id, external_key, title, description) VALUES ($1, $2, $3, $4, $5) RETURNING id, external_key, title"#,
     )
     .bind(project_id)
     .bind(body.parent_id)
@@ -450,41 +296,16 @@ pub(crate) async fn create_requirement(
     .bind(&body.description)
     .fetch_one(&state.db)
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(RequirementCreated {
-            id,
-            external_key: body.external_key,
-            title: body.title,
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 async fn load_requirement(state: &AppState, id: Uuid) -> AppResult<Requirement> {
-    let row = sqlx::query_as::<_, RequirementRow>(
-        r#"SELECT id, project_id, external_key, title, description FROM requirements WHERE id = $1"#,
+    fetch_one(
+        &state.db,
+        r#"SELECT r.id, r.project_id, r.external_key, r.title, r.description, r.parent_id, COALESCE((SELECT array_agg(case_id) FROM requirement_cases WHERE requirement_id = r.id), ARRAY[]::uuid[]) AS case_ids FROM requirements r WHERE r.id = $1"#,
+        id,
     )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    let case_ids: Vec<Uuid> = sqlx::query_as::<_, CaseId>(
-        "SELECT case_id FROM requirement_cases WHERE requirement_id = $1",
-    )
-    .bind(id)
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(|c| c.case_id)
-    .collect();
-    Ok(Requirement {
-        id: row.id,
-        project_id: row.project_id,
-        external_key: row.external_key,
-        title: row.title,
-        description: row.description,
-        case_ids,
-    })
+    .await
 }
 
 pub(crate) async fn get_requirement(
@@ -501,20 +322,17 @@ pub(crate) async fn update_requirement(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateRequirement>,
 ) -> AppResult<Json<Requirement>> {
-    let n = sqlx::query(
-        r#"UPDATE requirements SET external_key = $2, title = $3, description = $4, parent_id = $5 WHERE id = $1"#,
-    )
-    .bind(id)
-    .bind(&body.external_key)
-    .bind(&body.title)
-    .bind(&body.description)
-    .bind(body.parent_id)
-    .execute(&state.db)
-    .await?
-    .rows_affected();
-    if n == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_affected(
+        sqlx::query(r#"UPDATE requirements SET external_key = $2, title = $3, description = $4, parent_id = $5 WHERE id = $1"#)
+            .bind(id)
+            .bind(&body.external_key)
+            .bind(&body.title)
+            .bind(&body.description)
+            .bind(body.parent_id)
+            .execute(&state.db)
+            .await?
+            .rows_affected(),
+    )?;
     Ok(Json(load_requirement(&state, id).await?))
 }
 
@@ -523,15 +341,7 @@ pub(crate) async fn delete_requirement(
     _user: RequirementsManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let n = sqlx::query("DELETE FROM requirements WHERE id = $1")
-        .bind(id)
-        .execute(&state.db)
-        .await?
-        .rows_affected();
-    if n == 0 {
-        return Err(AppError::NotFound);
-    }
-    Ok(StatusCode::NO_CONTENT)
+    delete_id(&state.db, "DELETE FROM requirements WHERE id = $1", id).await
 }
 
 #[derive(Debug, Deserialize)]

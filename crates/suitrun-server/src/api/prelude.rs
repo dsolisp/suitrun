@@ -1,3 +1,4 @@
+#![cfg_attr(rustfmt, rustfmt::skip)]
 pub(crate) use axum::extract::{Path, Query, State};
 pub(crate) use axum::http::StatusCode;
 pub(crate) use axum::Json;
@@ -9,4 +10,4 @@ pub(crate) use crate::auth::AuthUser;
 pub(crate) use crate::error::{AppError, AppResult};
 pub(crate) use crate::state::AppState;
 
-pub(crate) use super::{IdUpdated, Page};
+pub(crate) use super::{delete_id, ensure_affected, fetch_one, list_scoped, IdUpdated, Page};
