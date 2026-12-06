@@ -3,7 +3,7 @@ use crate::auth::{CasesEdit, CasesView, UsersManage};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::cases::{insert_case, CaseStepInput, CreateCase};
+use super::cases::CaseCreated;
 use crate::imports::{parse_testlink_xml, parse_testrail_csv};
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -17,6 +17,7 @@ pub struct ImportBody {
 #[serde(untagged)]
 pub enum ImportCaseItem {
     Ok(super::cases::CaseCreated),
+    #[allow(dead_code)] // public import response schema; bulk import is all-or-nothing
     Err { error: String, title: String },
 }
 
@@ -60,40 +61,122 @@ pub(crate) async fn import_cases_into_project(
     folder_id: Uuid,
     cases: Vec<crate::imports::ImportedCase>,
 ) -> AppResult<Json<ImportResult>> {
-    let mut created = 0usize;
-    let mut imported = Vec::new();
-    for c in cases {
-        let create = CreateCase {
-            folder_id,
-            title: c.title.clone(),
-            priority: "medium".into(),
-            case_type: "functional".into(),
-            tags: vec!["imported".into()],
-            summary: c.summary.clone(),
-            preconditions: c.preconditions.clone(),
-            steps: c
-                .steps
-                .iter()
-                .map(|(a, e)| CaseStepInput {
-                    action: a.clone(),
-                    expected: e.clone(),
-                    shared_step_id: None,
-                })
-                .collect(),
-        };
-        match insert_case(state, user.id, project_id, &create).await {
-            Ok(v) => {
-                created += 1;
-                imported.push(ImportCaseItem::Ok(v));
-            }
-            Err(e) => imported.push(ImportCaseItem::Err {
-                error: e.to_string(),
-                title: c.title,
-            }),
+    if cases.is_empty() {
+        return Ok(Json(ImportResult {
+            created: 0,
+            cases: Vec::new(),
+        }));
+    }
+
+    let n =
+        i64::try_from(cases.len()).map_err(|_| AppError::BadRequest("too many cases".into()))?;
+    let mut tx = state.db.begin().await?;
+    let project_key: String =
+        sqlx::query_scalar("SELECT key FROM projects WHERE id = $1 FOR UPDATE")
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let end_counter: i64 = sqlx::query_scalar(
+        r#"UPDATE projects SET case_counter = case_counter + $2, updated_at = now() WHERE id = $1 RETURNING case_counter"#,
+    )
+    .bind(project_id)
+    .bind(n)
+    .fetch_one(&mut *tx)
+    .await?;
+    let start = end_counter - n + 1;
+
+    let case_ids: Vec<Uuid> = (0..cases.len()).map(|_| Uuid::new_v4()).collect();
+    let version_ids: Vec<Uuid> = (0..cases.len()).map(|_| Uuid::new_v4()).collect();
+    let external_keys: Vec<String> = (0..cases.len())
+        .map(|i| format!("{project_key}-{}", start + i as i64))
+        .collect();
+    let titles: Vec<&str> = cases.iter().map(|c| c.title.as_str()).collect();
+    let summaries: Vec<&str> = cases.iter().map(|c| c.summary.as_str()).collect();
+    let preconditions: Vec<&str> = cases.iter().map(|c| c.preconditions.as_str()).collect();
+
+    sqlx::query(
+        r#"
+        INSERT INTO cases (
+            id, project_id, folder_id, external_key, title, priority, case_type, tags, created_by
+        )
+        SELECT u.id, $1, $2, u.external_key, u.title, 'medium', 'functional', ARRAY['imported']::text[], $3
+        FROM UNNEST($4::uuid[], $5::text[], $6::text[]) AS u(id, external_key, title)
+        "#,
+    )
+    .bind(project_id)
+    .bind(folder_id)
+    .bind(user.id)
+    .bind(&case_ids)
+    .bind(&external_keys)
+    .bind(&titles)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO case_versions (id, case_id, version, summary, preconditions, created_by)
+        SELECT u.id, u.case_id, 1, u.summary, u.preconditions, $1
+        FROM UNNEST($2::uuid[], $3::uuid[], $4::text[], $5::text[])
+          AS u(id, case_id, summary, preconditions)
+        "#,
+    )
+    .bind(user.id)
+    .bind(&version_ids)
+    .bind(&case_ids)
+    .bind(&summaries)
+    .bind(&preconditions)
+    .execute(&mut *tx)
+    .await?;
+
+    let mut step_version_ids = Vec::new();
+    let mut step_positions = Vec::new();
+    let mut step_actions = Vec::new();
+    let mut step_expecteds = Vec::new();
+    for (i, c) in cases.iter().enumerate() {
+        for (pos, (action, expected)) in c.steps.iter().enumerate() {
+            step_version_ids.push(version_ids[i]);
+            step_positions.push(pos as i32);
+            step_actions.push(action.as_str());
+            step_expecteds.push(expected.as_str());
         }
     }
+    if !step_version_ids.is_empty() {
+        sqlx::query(
+            r#"
+            INSERT INTO case_steps (case_version_id, position, action, expected)
+            SELECT u.case_version_id, u.position, u.action, u.expected
+            FROM UNNEST($1::uuid[], $2::int[], $3::text[], $4::text[])
+              AS u(case_version_id, position, action, expected)
+            "#,
+        )
+        .bind(&step_version_ids)
+        .bind(&step_positions)
+        .bind(&step_actions)
+        .bind(&step_expecteds)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    let imported = case_ids
+        .iter()
+        .zip(external_keys.iter())
+        .zip(titles.iter())
+        .map(|((id, external_key), title)| {
+            ImportCaseItem::Ok(CaseCreated {
+                id: *id,
+                external_key: external_key.clone(),
+                title: (*title).to_string(),
+                project_id,
+                current_version: 1,
+            })
+        })
+        .collect();
+
     Ok(Json(ImportResult {
-        created,
+        created: cases.len(),
         cases: imported,
     }))
 }
