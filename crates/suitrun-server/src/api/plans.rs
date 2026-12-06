@@ -418,7 +418,7 @@ pub(crate) async fn create_requirement(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-async fn load_requirement(state: &AppState, id: Uuid) -> AppResult<Requirement> {
+pub(crate) async fn load_requirement(state: &AppState, id: Uuid) -> AppResult<Requirement> {
     fetch_one(
         &state.db,
         r#"SELECT r.id, r.project_id, r.external_key, r.title, r.description, r.parent_id, COALESCE((SELECT array_agg(case_id) FROM requirement_cases WHERE requirement_id = r.id), ARRAY[]::uuid[]) AS case_ids FROM requirements r WHERE r.id = $1"#,

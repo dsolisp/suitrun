@@ -1,10 +1,14 @@
 //! Shared HTTP helpers for crate integration tests.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
+use axum::extract::State as AxumState;
 use axum::http::{Request, StatusCode};
-use axum::Router;
+use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::{Json, Router};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -56,6 +60,37 @@ pub fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request
     } else {
         b.body(Body::empty()).unwrap()
     }
+}
+
+#[derive(Clone)]
+struct MockOpenAi {
+    requests: Arc<Mutex<Vec<Value>>>,
+    body: Value,
+}
+
+/// OpenAI-compatible chat/completions mock. Returns base URL ending in `/v1`.
+pub async fn mock_openai(body: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let state = MockOpenAi {
+        requests: requests.clone(),
+        body,
+    };
+    let app = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(
+                |AxumState(state): AxumState<MockOpenAi>, Json(req): Json<Value>| async move {
+                    state.requests.lock().unwrap().push(req);
+                    Json(json!({"choices":[{"message":{"content": state.body.to_string()}}]}))
+                        .into_response()
+                },
+            ),
+        )
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}/v1"), requests)
 }
 
 pub async fn boot(pool: sqlx::PgPool, dir: &Path, ai: AiConfig) -> (AppState, Router, String) {

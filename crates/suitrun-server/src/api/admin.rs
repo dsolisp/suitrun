@@ -236,23 +236,53 @@ pub struct AiDraftRequest {
     pub title: String,
     #[serde(default)]
     pub context: String,
+    #[serde(default)]
+    pub requirement_id: Option<Uuid>,
+    #[serde(default)]
+    pub similar_cases: Vec<crate::labeling::AiDraftSimilarCase>,
 }
 
-#[utoipa::path(post, path = "/api/v1/ai/draft-case", tag = "ai", security(("bearer" = [])), request_body = AiDraftRequest,
-    responses((status = 200, description = "Draft case JSON stub")))]
+#[utoipa::path(
+    post,
+    path = "/api/v1/ai/draft-case",
+    tag = "ai",
+    security(("bearer" = [])),
+    request_body = AiDraftRequest,
+    responses(
+        (status = 200, description = "Model-generated draft case", body = crate::labeling::DraftCase),
+        (status = 404, description = "Requirement not found", body = crate::error::ErrorBody),
+        (status = 503, description = "AI adapter not configured or model call failed", body = crate::error::ErrorBody),
+    )
+)]
 pub(crate) async fn ai_draft_case(
+    State(state): State<AppState>,
     _user: CasesEdit,
     Json(body): Json<AiDraftRequest>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(json!({
-        "title": body.title,
-        "summary": format!("Draft generated for '{}'. {}", body.title, body.context),
-        "preconditions": "User is authenticated with appropriate permissions.",
-        "steps": [
-            { "action": format!("Prepare environment for: {}", body.title), "expected": "Environment is ready" },
-            { "action": format!("Execute primary flow for: {}", body.title), "expected": "Flow completes without errors" },
-            { "action": "Verify side effects and cleanup", "expected": "System state matches expectations" }
-        ],
-        "source": "stub"
-    })))
+) -> AppResult<Json<crate::labeling::DraftCase>> {
+    if !state.config.ai.enabled {
+        return Err(AppError::Unavailable(
+            "AI adapter is not configured; set SUITRUN_AI_ENABLED=true".into(),
+        ));
+    }
+    let requirement = match body.requirement_id {
+        Some(id) => {
+            let r = super::plans::load_requirement(&state, id).await?;
+            Some(if r.description.trim().is_empty() {
+                r.title
+            } else {
+                format!("{}\n{}", r.title, r.description)
+            })
+        }
+        None => None,
+    };
+    let draft = crate::labeling::draft_case(
+        &state.http,
+        &state.config.ai,
+        &body.title,
+        &body.context,
+        requirement.as_deref(),
+        &body.similar_cases,
+    )
+    .await?;
+    Ok(Json(draft))
 }
