@@ -44,6 +44,17 @@ enum Commands {
         #[command(subcommand)]
         command: CasesCmd,
     },
+    /// Shadow-mode PR test selection (report only; never skips tests)
+    Recommend {
+        #[arg(long)]
+        project_id: Uuid,
+        /// Changed file path (repeatable). Also reads newline paths from stdin when piped.
+        #[arg(long = "file", short = 'f')]
+        files: Vec<String>,
+        /// Optional completed run for shadow recall (history from this run onward is excluded).
+        #[arg(long)]
+        run_id: Option<Uuid>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -184,7 +195,53 @@ async fn main() -> Result<()> {
         Commands::Cases {
             command: CasesCmd::ImportTestrailCsv { project_id, file },
         } => import_testrail_csv(&client, project_id, &file).await?,
+        Commands::Recommend {
+            project_id,
+            files,
+            run_id,
+        } => recommend(&client, project_id, files, run_id).await?,
     }
+    Ok(())
+}
+
+async fn recommend(
+    client: &ApiClient,
+    project_id: Uuid,
+    mut files: Vec<String>,
+    run_id: Option<Uuid>,
+) -> Result<()> {
+    use std::io::{IsTerminal, Read};
+    if !std::io::stdin().is_terminal() {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        for line in buf.lines() {
+            let t = line.trim();
+            if !t.is_empty() {
+                files.push(t.to_owned());
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        bail!("provide --file paths and/or pipe `git diff --name-only` on stdin");
+    }
+    let body = serde_json::json!({
+        "changed_files": files,
+        "run_id": run_id,
+    });
+    let (status, text) = client
+        .post_json_text(
+            &format!("/api/v1/projects/{project_id}/recommend"),
+            &body,
+            &[],
+        )
+        .await
+        .context("POST /projects/.../recommend")?;
+    if !status.is_success() {
+        bail!("recommend failed ({status}): {text}");
+    }
+    println!("{text}");
     Ok(())
 }
 

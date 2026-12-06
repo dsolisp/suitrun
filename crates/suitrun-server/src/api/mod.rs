@@ -258,6 +258,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/integrations/oidc",
         "/docs/saml",
         "/ai/draft-case",
+        "/projects/{project_id}/recommend",
     ]
 }
 
@@ -401,6 +402,10 @@ fn routes() -> Router<AppState> {
         .route("/integrations/oidc", get(admin::oidc_status))
         .route("/docs/saml", get(admin::saml_docs))
         .route("/ai/draft-case", post(admin::ai_draft_case))
+        .route(
+            "/projects/{project_id}/recommend",
+            post(cases::recommend_cases),
+        )
 }
 
 fn result_evidence_router() -> Router<AppState> {

@@ -2076,6 +2076,52 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/recommend": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "operationId": "recommend_cases",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecommendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Shadow-mode ranked cases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendResult"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/reports/summary": {
       "get": {
         "tags": [
@@ -4056,6 +4102,26 @@
           "project_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CaseRef": {
+        "type": "object",
+        "required": [
+          "case_id",
+          "external_key",
+          "title"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "external_key": {
+            "type": "string"
           },
           "title": {
             "type": "string"
@@ -6865,6 +6931,116 @@
             "description": "Exception or assertion type, for example `AssertionError`."
           }
         }
+      },
+      "ReasonCode": {
+        "type": "string",
+        "enum": [
+          "path_token",
+          "requirement_link",
+          "failure_history"
+        ]
+      },
+      "Recall": {
+        "type": "object",
+        "required": [
+          "hit",
+          "total",
+          "missed"
+        ],
+        "properties": {
+          "hit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CaseRef"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "RecommendRequest": {
+        "type": "object",
+        "required": [
+          "changed_files"
+        ],
+        "properties": {
+          "changed_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "RecommendResult": {
+        "type": "object",
+        "required": [
+          "recommendations",
+          "risk_notes"
+        ],
+        "properties": {
+          "recall": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Recall"
+              }
+            ]
+          },
+          "recommendations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Recommendation"
+            }
+          },
+          "risk_notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Recommendation": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CaseRef"
+          },
+          {
+            "type": "object",
+            "required": [
+              "score",
+              "reasons"
+            ],
+            "properties": {
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ReasonCode"
+                }
+              },
+              "score": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        ]
       },
       "Requirement": {
         "type": "object",

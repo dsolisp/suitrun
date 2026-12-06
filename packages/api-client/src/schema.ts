@@ -116,6 +116,9 @@ export interface paths {
     get: operations["list_plans"];
     post: operations["create_plan"];
   };
+  "/api/v1/projects/{project_id}/recommend": {
+    post: operations["recommend_cases"];
+  };
   "/api/v1/projects/{project_id}/reports/summary": {
     get: operations["report_summary"];
   };
@@ -321,6 +324,12 @@ export interface components {
       id: string;
       /** Format: uuid */
       project_id: string;
+      title: string;
+    };
+    CaseRef: {
+      /** Format: uuid */
+      case_id: string;
+      external_key: string;
       title: string;
     };
     CaseStep: {
@@ -1140,6 +1149,27 @@ export interface components {
       stdout?: string | null;
       /** @description Exception or assertion type, for example `AssertionError`. */
       type?: string | null;
+    };
+    /** @enum {string} */
+    ReasonCode: "path_token" | "requirement_link" | "failure_history";
+    Recall: {
+      hit: number;
+      missed: components["schemas"]["CaseRef"][];
+      total: number;
+    };
+    RecommendRequest: {
+      changed_files: string[];
+      /** Format: uuid */
+      run_id?: string | null;
+    };
+    RecommendResult: {
+      recall?: null | components["schemas"]["Recall"];
+      recommendations: components["schemas"]["Recommendation"][];
+      risk_notes: string[];
+    };
+    Recommendation: components["schemas"]["CaseRef"] & {
+      reasons: components["schemas"]["ReasonCode"][];
+      score: number;
     };
     Requirement: {
       case_ids?: string[] | null;
@@ -2250,6 +2280,26 @@ export interface operations {
       201: {
         content: {
           "application/json": components["schemas"]["PlanCreated"];
+        };
+      };
+    };
+  };
+  recommend_cases: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RecommendRequest"];
+      };
+    };
+    responses: {
+      /** @description Shadow-mode ranked cases */
+      200: {
+        content: {
+          "application/json": components["schemas"]["RecommendResult"];
         };
       };
     };
