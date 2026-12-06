@@ -1,5 +1,5 @@
 use super::prelude::*;
-use crate::auth::{CasesView, RunsManage};
+use crate::auth::{CasesEdit, CasesView, RunsManage};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::jobs;
+use crate::labeling;
 use crate::state::RunEvent;
 use crate::webhooks::enqueue_event_best_effort;
 
@@ -345,6 +346,16 @@ pub struct ClusterRecord {
     /// Data-only flake summary. Never gates CI.
     pub flake_stats: serde_json::Value,
     pub created_at: chrono::DateTime<Utc>,
+    /// Human override if present, else non-shadow model label.
+    pub effective_label: Option<String>,
+    pub label_source: Option<String>,
+    pub label_confidence: Option<f64>,
+    pub suggested_action: Option<String>,
+    pub label_evidence: Option<serde_json::Value>,
+    pub label_rationale: Option<String>,
+    pub label_model: Option<String>,
+    /// `labeled`, `pending`, or `shadow` (model-only prediction hidden from default).
+    pub label_status: String,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -362,6 +373,61 @@ pub struct ClusterDetail {
     pub cluster: ClusterRecord,
     pub members: Vec<ClusterMemberRecord>,
 }
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct OverrideClusterLabel {
+    pub label: String,
+    #[serde(default)]
+    pub rationale: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct OverrideClusterLabelResponse {
+    pub label_id: Uuid,
+    pub cluster_id: Uuid,
+    pub label: String,
+}
+
+/// Shared SELECT that resolves human override over non-shadow model labels.
+const CLUSTER_SELECT: &str = r#"
+    SELECT c.id, c.run_id, c.project_id, c.signature, c.size,
+           c.representative_result_id, c.representative_text, c.flake_stats, c.created_at,
+           COALESCE(h.label, m.label) AS effective_label,
+           CASE
+             WHEN h.label IS NOT NULL THEN 'human'
+             WHEN m.label IS NOT NULL THEN 'model'
+             ELSE NULL
+           END AS label_source,
+           COALESCE(h.confidence, m.confidence) AS label_confidence,
+           COALESCE(h.suggested_action, m.suggested_action) AS suggested_action,
+           COALESCE(h.evidence, m.evidence) AS label_evidence,
+           COALESCE(h.rationale, m.rationale) AS label_rationale,
+           m.model AS label_model,
+           CASE
+             WHEN h.label IS NOT NULL OR m.label IS NOT NULL THEN 'labeled'
+             WHEN s.label IS NOT NULL THEN 'shadow'
+             ELSE 'pending'
+           END AS label_status
+    FROM result_clusters c
+    LEFT JOIN LATERAL (
+        SELECT label, confidence, suggested_action, evidence, rationale
+        FROM cluster_labels
+        WHERE cluster_id = c.id AND source = 'human'
+        ORDER BY created_at DESC LIMIT 1
+    ) h ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT label, confidence, suggested_action, evidence, rationale, model
+        FROM cluster_labels
+        WHERE cluster_id = c.id AND source = 'model' AND NOT shadow
+        ORDER BY created_at DESC LIMIT 1
+    ) m ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT label
+        FROM cluster_labels
+        WHERE cluster_id = c.id AND source = 'model' AND shadow
+        ORDER BY created_at DESC LIMIT 1
+    ) s ON TRUE
+"#;
 
 #[utoipa::path(get, path = "/api/v1/runs/{id}/clusters", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id"), ListQuery),
     responses( (status = 200, description = "Clusters for the run", body = Page<ClusterRecord>), (status = 404, description = "Run not found", body = crate::error::ErrorBody) ))]
@@ -383,10 +449,45 @@ pub(crate) async fn list_run_clusters(
         list_scoped_page(
             &state.db,
             r#"
-            SELECT id, run_id, project_id, signature, size, representative_result_id,
-                   representative_text, flake_stats, created_at
-            FROM result_clusters WHERE run_id = $1
-            ORDER BY size DESC, signature
+            SELECT c.id, c.run_id, c.project_id, c.signature, c.size,
+                   c.representative_result_id, c.representative_text, c.flake_stats, c.created_at,
+                   COALESCE(h.label, m.label) AS effective_label,
+                   CASE
+                     WHEN h.label IS NOT NULL THEN 'human'
+                     WHEN m.label IS NOT NULL THEN 'model'
+                     ELSE NULL
+                   END AS label_source,
+                   COALESCE(h.confidence, m.confidence) AS label_confidence,
+                   COALESCE(h.suggested_action, m.suggested_action) AS suggested_action,
+                   COALESCE(h.evidence, m.evidence) AS label_evidence,
+                   COALESCE(h.rationale, m.rationale) AS label_rationale,
+                   m.model AS label_model,
+                   CASE
+                     WHEN h.label IS NOT NULL OR m.label IS NOT NULL THEN 'labeled'
+                     WHEN s.label IS NOT NULL THEN 'shadow'
+                     ELSE 'pending'
+                   END AS label_status
+            FROM result_clusters c
+            LEFT JOIN LATERAL (
+                SELECT label, confidence, suggested_action, evidence, rationale
+                FROM cluster_labels
+                WHERE cluster_id = c.id AND source = 'human'
+                ORDER BY created_at DESC LIMIT 1
+            ) h ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT label, confidence, suggested_action, evidence, rationale, model
+                FROM cluster_labels
+                WHERE cluster_id = c.id AND source = 'model' AND NOT shadow
+                ORDER BY created_at DESC LIMIT 1
+            ) m ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT label
+                FROM cluster_labels
+                WHERE cluster_id = c.id AND source = 'model' AND shadow
+                ORDER BY created_at DESC LIMIT 1
+            ) s ON TRUE
+            WHERE c.run_id = $1
+            ORDER BY c.size DESC, c.signature
             LIMIT $2 OFFSET $3
             "#,
             "SELECT count(*) FROM result_clusters WHERE run_id = $1",
@@ -404,16 +505,11 @@ pub(crate) async fn get_cluster(
     _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ClusterDetail>> {
-    let Some(cluster) = sqlx::query_as::<_, ClusterRecord>(
-        r#"
-        SELECT id, run_id, project_id, signature, size, representative_result_id,
-               representative_text, flake_stats, created_at
-        FROM result_clusters WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?
+    let Some(cluster) =
+        sqlx::query_as::<_, ClusterRecord>(&format!("{CLUSTER_SELECT} WHERE c.id = $1"))
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?
     else {
         return Err(AppError::NotFound);
     };
@@ -433,4 +529,34 @@ pub(crate) async fn get_cluster(
     .fetch_all(&state.db)
     .await?;
     Ok(Json(ClusterDetail { cluster, members }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/clusters/{id}/override",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Cluster id")),
+    request_body = OverrideClusterLabel,
+    responses(
+        (status = 200, description = "Override stored", body = OverrideClusterLabelResponse),
+        (status = 400, description = "Invalid label", body = crate::error::ErrorBody),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn override_cluster_label(
+    State(state): State<AppState>,
+    user: CasesEdit,
+    Path(id): Path<Uuid>,
+    Json(body): Json<OverrideClusterLabel>,
+) -> AppResult<Json<OverrideClusterLabelResponse>> {
+    match labeling::override_label(&state.db, id, user.id, &body.label, &body.rationale).await {
+        Ok((label_id, _)) => Ok(Json(OverrideClusterLabelResponse {
+            label_id,
+            cluster_id: id,
+            label: body.label,
+        })),
+        Err(msg) if msg == "not_found" => Err(AppError::NotFound),
+        Err(msg) => Err(AppError::BadRequest(msg)),
+    }
 }

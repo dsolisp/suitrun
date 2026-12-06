@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::auth;
-use crate::config::Config;
+use crate::config::{AiConfig, Config};
 use crate::jobs;
 use crate::state::{self, AppState};
 
@@ -25,6 +25,7 @@ fn cfg(dir: &std::path::Path) -> Config {
         oidc_client_id: None,
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
+        ai: Default::default(),
     }
 }
 
@@ -188,7 +189,12 @@ db_test!(
             StatusCode::OK
         );
         let http = state::http_client();
-        assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 1);
+        assert_eq!(
+            jobs::run_once(&pool, &http, &AiConfig::default(), 10)
+                .await
+                .unwrap(),
+            1
+        );
 
         let (st, clusters) = send(
             &app,
@@ -197,6 +203,7 @@ db_test!(
         .await;
         assert_eq!(st, StatusCode::OK, "{clusters}");
         let arr = clusters["items"].as_array().unwrap();
+        assert!(arr.iter().all(|c| c["label_status"] == "pending"));
         let shared = arr.iter().find(|c| c["size"] == 2).expect("shared");
         let (st, detail) = send(
             &app,
@@ -227,7 +234,9 @@ db_test!(
                 .unwrap()
                 .is_some()
         );
-        jobs::run_once(&pool, &http, 10).await.unwrap();
+        jobs::run_once(&pool, &http, &AiConfig::default(), 10)
+            .await
+            .unwrap();
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
             .bind(Uuid::parse_str(run_id).unwrap())
             .fetch_one(&pool)

@@ -25,6 +25,7 @@ fn test_config(dir: &Path) -> Config {
         oidc_client_id: None,
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
+        ai: Default::default(),
     }
 }
 
@@ -204,6 +205,7 @@ db_test!(result_evidence_round_trip, |pool, dir| {
             20260101000005,
             20260101000006,
             20260101000007,
+            20260101000008,
         ]
     );
 
