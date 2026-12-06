@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#docs">Docs</a> ·
@@ -42,19 +43,40 @@ Open [http://localhost:8080](http://localhost:8080).
 
 `docker compose` sets `SUITRUN_ENV=dev` so the local password works. Outside `dev`/`test`, `suitrun serve` refuses a default/missing admin password or JWT secret — set both before production. Step-by-step: [`docs/getting-started.md`](docs/getting-started.md).
 
+## How it works
+
+1. **Write cases** in the repository (folders, steps, stable `external_key` for CI matching).
+2. **Open a run** and execute in the UI, or push results from CI with `suitrun-cli` (JUnit / Playwright, including screenshots and traces).
+3. **Close the run.** A background worker clusters failures and stores flake stats. Nothing is skipped or quarantined automatically.
+4. **Triage** the clusters (see [screenshot](#screenshots)): optional local LLM suggests labels; a human overrides. Defect / quarantine entries are suggestions only.
+5. **Visual check** when a result has `baseline` + `actual` images: pixel diff first, optional VLM on crops; result status stays unchanged.
+6. **Agents and PRs** can query Suitrun over MCP or get a report-only case ranking for a changed-file list.
+
+```mermaid
+flowchart LR
+  cases[Cases] --> run[Run]
+  run --> ingest[UI or CI ingest]
+  ingest --> close[Close run]
+  close --> triage[Cluster + flake]
+  triage --> labels[Optional LLM / human override]
+  triage --> visual[Baseline vs actual]
+```
+
+Commands and env vars live in the [guides](#docs), not here.
+
 ## Features
 
-- **Repository** — versioned cases, steps (`action` / `expected`), folders, attachments
-- **Runs** — create a run, execute manually (SSE live updates), close when done
-- **Planning** — plans, milestones, requirements with case links
-- **CI ingest** — JUnit XML and Playwright JSON via CLI; artifacts; dry-run / strict / idempotency
-- **Failure triage** — clustering, flake rate, LLM labels with human override, defect / quarantine suggestions
-- **Evaluation** — gold-set metrics in CI; shadow mode for model labels
-- **Visual triage** — baseline/actual pixel diff + optional local VLM
-- **MCP** — Streamable HTTP tools for Cursor / Claude (`cases.view`)
-- **AI draft-case** — OpenAI-compatible draft; human saves the case
-- **PR test selection** — shadow ranking of cases for a changed-file list (report only)
-- **Integrations** — scoped API tokens, HMAC webhooks, TestLink / TestRail importers
+- **Repository** — Keep the case catalog versioned with steps, folders, and attachments so manual and automated work share one source of truth. [Getting started](docs/getting-started.md)
+- **Runs** — Bundle the cases you will execute, walk them in the UI with live updates, and close when the cycle is done so triage can start. [Getting started](docs/getting-started.md)
+- **Planning** — Group cases into plans and milestones, and link requirements, so coverage and release scope stay visible next to execution.
+- **CI ingest** — Import JUnit or Playwright JSON with `suitrun-cli`, attach artifacts, and match rows to cases by key or title without a separate TMS sync. [CI integration](docs/ci-integration.md) · [Import formats](docs/import-formats.md)
+- **Failure triage** — After close, Suitrun groups the same failure signature into clusters and records flake rates so you review once per pattern instead of every red row. Labels, defect links, and quarantine notes are human-driven suggestions; they never change result status. [Triage](docs/triage.md)
+- **Optional local LLM labels** — With AI enabled (Ollama by default), the worker can suggest a label per cluster. Model output is optional, auditable, and overridable; it does not pass/fail tests. [Local AI](docs/local-ai.md) · [Evaluation / shadow mode](docs/triage-evaluation.md)
+- **Visual triage** — Upload baseline and actual screenshots on a result. Suitrun diffs pixels first and can ask a local vision model on the crop; verdicts are assistive only. [Visual triage](docs/visual-triage.md)
+- **MCP for agents** — Expose read-only project, case, run, and cluster tools over Streamable HTTP so Cursor or Claude can look up Suitrun without a second process. [MCP](docs/mcp.md)
+- **AI draft-case** — Ask the same OpenAI-compatible endpoint for a draft title, summary, and steps; the API never writes a case until a human saves it. [Draft case](docs/draft-case.md)
+- **PR test selection** — Rank cases for a list of changed files (report only). It never skips or fails CI jobs. [PR test selection](docs/pr-test-selection.md)
+- **Integrations** — Scoped API tokens, HMAC webhooks, and TestLink / TestRail importers for wiring Suitrun into the rest of the toolchain. [CI integration](docs/ci-integration.md) · [Import formats](docs/import-formats.md)
 
 ## Screenshots
 
