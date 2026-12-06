@@ -5,15 +5,14 @@
 <h1 align="center">Suitrun</h1>
 
 <p align="center">
-  Open-source test management that treats the <strong>run</strong> as the unit of work.<br/>
-  Cases, plans, requirements, and CI results live in one API-first stack.
+  Self-hosted test management for QA teams: manual runs and CI results share one case catalog, with failure triage on top.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#what-it-does">What it does</a> ·
-  <a href="#api--ci">API &amp; CI</a> ·
-  <a href="#architecture">Architecture</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#docs">Docs</a> ·
   <a href="#license">License</a>
 </p>
@@ -25,10 +24,6 @@
 </p>
 
 ---
-
-Suitrun is a TMS you can host yourself. Manual execution and automated pipelines share the same case catalog, scoped tokens, and result ingest path. No vendor lock-in on the schema; the HTTP surface is the contract.
-
-Built for mid-size QA teams that outgrew spreadsheets and refuse to rent another SaaS just to store pass/fail.
 
 ## Quick start
 
@@ -44,136 +39,72 @@ Open [http://localhost:8080](http://localhost:8080).
 | Swagger | [http://localhost:8080/docs](http://localhost:8080/docs) |
 | Health | `GET /api/v1/health` |
 
-`docker compose` sets `SUITRUN_ENV=dev` so the local password works. Outside `dev`/`test`, `suitrun serve` refuses a default/missing admin password or JWT secret — set both before production.
+`docker compose` sets `SUITRUN_ENV=dev` so the local password works. Outside `dev`/`test`, `suitrun serve` refuses a default/missing admin password or JWT secret — set both before production. Step-by-step: [`docs/getting-started.md`](docs/getting-started.md).
 
-## What it does
+## How it works
 
-- **Repository** — versioned cases, steps (action / expected), attachments on case or step.
-- **Execution** — create a run, walk tests, record status + evidence; SSE for live updates.
-- **Planning** — plans, milestones, requirements with basic traceability.
-- **CI ingest** — JUnit XML via CLI; bulk results with `external_key` → title matching, dry-run, and `Idempotency-Key`.
-- **Integrations** — scoped API tokens, HMAC webhooks (`result.created` / `run.updated`), TestLink/TestRail importers, optional MCP tools.
+1. **Write cases** in the repository (folders, steps, stable `external_key` for CI matching).
+2. **Open a run** and execute in the UI, or push results from CI with `suitrun-cli` (JUnit / Playwright, including screenshots and traces).
+3. **Close the run.** A background worker clusters failures and stores flake stats. Nothing is skipped or quarantined automatically.
+4. **Triage** the clusters (see [screenshot](#screenshots)): optional local LLM suggests labels; a human overrides. Defect / quarantine entries are suggestions only.
+5. **Visual check** when a result has `baseline` + `actual` images: pixel diff first, optional VLM on crops; result status stays unchanged.
+6. **Agents and PRs** can query Suitrun over MCP or get a report-only case ranking for a changed-file list.
 
-| Milestone | Shipped |
-|-----------|---------|
-| M0 | Monorepo, Docker, migrations, SPA shell, OpenAPI |
-| M1 | Auth, cases/versions/steps, runs, attachments, roles, JUnit CLI |
-| M2 | Plans, milestones, reports, importers, webhooks |
-| M3 | Requirements, OIDC/SAML docs, SSE, MCP, optional AI draft |
-| API harden | Scoped tokens, bulk matching + idempotency, TS client, CI cookbook |
+## Features
 
-## API & CI
+- **Repository** — Keep the case catalog versioned with steps, folders, and attachments so manual and automated work share one source of truth. [Getting started](docs/getting-started.md)
+- **Runs** — Bundle the cases you will execute, walk them in the UI with live updates, and close when the cycle is done so triage can start. [Getting started](docs/getting-started.md)
+- **Planning** — Group cases into plans and milestones, and link requirements, so coverage and release scope stay visible next to execution.
+- **CI ingest** — Import JUnit or Playwright JSON with `suitrun-cli`, attach artifacts, and match rows to cases by key or title without a separate TMS sync. [CI integration](docs/ci-integration.md) · [Import formats](docs/import-formats.md)
+- **Failure triage** — After close, Suitrun groups the same failure signature into clusters and records flake rates so you review once per pattern instead of every red row. Labels, defect links, and quarantine notes are human-driven suggestions; they never change result status. [Triage](docs/triage.md)
+- **Optional local LLM labels** — With AI enabled (Ollama by default), the worker can suggest a label per cluster. Model output is optional, auditable, and overridable; it does not pass/fail tests. [Local AI](docs/local-ai.md) · [Evaluation / shadow mode](docs/triage-evaluation.md)
+- **Visual triage** — Upload baseline and actual screenshots on a result. Suitrun diffs pixels first and can ask a local vision model on the crop; verdicts are assistive only. [Visual triage](docs/visual-triage.md)
+- **MCP for agents** — Expose read-only project, case, run, and cluster tools over Streamable HTTP so Cursor or Claude can look up Suitrun without a second process. [MCP](docs/mcp.md)
+- **AI draft-case** — Ask the same OpenAI-compatible endpoint for a draft title, summary, and steps; the API never writes a case until a human saves it. [Draft case](docs/draft-case.md)
+- **PR test selection** — Rank cases for a list of changed files (report only). It never skips or fails CI jobs. [PR test selection](docs/pr-test-selection.md)
+- **Integrations** — Scoped API tokens, HMAC webhooks, and TestLink / TestRail importers for wiring Suitrun into the rest of the toolchain. [CI integration](docs/ci-integration.md) · [Import formats](docs/import-formats.md)
 
-Mint a token that can write results and nothing else:
+## Screenshots
 
-```bash
-cargo run -p suitrun-cli -- auth create-token \
-  --url http://localhost:8080 \
-  --token "$SESSION" \
-  --name github-actions \
-  --scopes results.write,runs.write,cases.read
-```
+| Dashboard | Repository |
+|:---------:|:----------:|
+| ![Dashboard](docs/assets/screenshots/dashboard.webp) | ![Repository](docs/assets/screenshots/repository.webp) |
 
-Push a JUnit file into a run:
+| Run execution | Triage |
+|:-------------:|:------:|
+| ![Execution](docs/assets/screenshots/execution.webp) | ![Triage](docs/assets/screenshots/triage.webp) |
 
-```bash
-cargo run -p suitrun-cli -- results import-junit \
-  --url http://localhost:8080 \
-  --token "$SUITRUN_TOKEN" \
-  --run-id "$RUN_ID" \
-  --file results.xml \
-  --strict
-```
-
-`--dry-run` lists unmatched cases without writing. `--strict` exits non-zero if anything did not match. `results import-playwright` reads a Playwright JSON report, and both importers send commit, branch, env, attempt, and `raw_failure` when the report or the CI environment has them. See [`docs/import-formats.md`](docs/import-formats.md).
-
-OpenAPI lives in [`openapi/openapi.json`](openapi/openapi.json). Regenerate:
-
-```bash
-cargo run -p suitrun -- openapi --out openapi/openapi.json
-npm run openapi:generate   # refreshes packages/api-client
-```
-
-TypeScript client: [`packages/api-client`](packages/api-client). CI walkthrough: [`docs/ci-integration.md`](docs/ci-integration.md). Example workflow: [`.github/workflows/suitrun-results-example.yml`](.github/workflows/suitrun-results-example.yml).
-
-## Architecture
-
-```
-┌─────────────┐     Bearer / scopes      ┌──────────────────┐
-│  CI / CLI   │ ───────────────────────► │  suitrun-server  │
-│  frameworks │     bulk results         │  axum + Postgres │
-└─────────────┘                          └────────┬─────────┘
-                                                  │
-┌─────────────┐     /api/v1 + SPA        ┌────────▼─────────┐
-│  apps/web   │ ◄───────────────────────►│  attachments FS  │
-│  Vite React │                          │  webhooks HMAC   │
-└─────────────┘                          └──────────────────┘
-```
-
-| Path | Role |
-|------|------|
-| `crates/suitrun-server` | HTTP API, auth, migrations, OpenAPI, webhook delivery |
-| `crates/suitrun-cli` | Token minting, JUnit and Playwright result import, artifact upload |
-| `apps/web` | Operator UI |
-| `packages/api-client` | Generated fetch client from OpenAPI |
-| `openapi/` | Committed spec (CI drift-checked) |
-
-## Local development
-
-**Need:** Rust 1.85+, Node 22+, Postgres 16+.
-
-```bash
-# DB
-createdb suitrun   # or: docker compose up db -d
-cp .env.example .env
-cargo run -p suitrun -- migrate
-cargo run -p suitrun -- serve
-
-# Background jobs (separate process). Default poll is 5 seconds.
-cargo run -p suitrun -- worker
-# cargo run -p suitrun -- worker --interval-secs 2
-
-# UI (proxies /api → :8080)
-cd apps/web && npm install && npm run dev
-
-# HTTP API tests against Postgres (`#[sqlx::test]`; CI sets DATABASE_URL)
-export DATABASE_URL=postgres://suitrun:suitrun@127.0.0.1:5432/suitrun
-cargo test -p suitrun --test api -- --nocapture
-```
-
-`docker compose up` starts Postgres, the API (`app`), and the worker. The worker command is `suitrun worker`. Both processes apply migrations.
-
-Closing a run enqueues one `triage` job:
-
-```bash
-curl -sS -X PUT "$SUITRUN_URL/api/v1/runs/$RUN_ID" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"status":"closed"}'
-```
-
-A second close while that job is `pending` or `running` does not insert another row. The `triage` handler normalizes failure stacks, writes `error_signature`, upserts clusters, and stores flake stats (data only). With `SUITRUN_AI_ENABLED=true` it also requests structured LLM labels through an OpenAI-compatible endpoint (Ollama by default; see `docs/ai-and-mcp.md`). Model failures leave clusters unlabeled and never change result status. Read clusters with `GET /api/v1/runs/{id}/clusters` and `GET /api/v1/clusters/{id}`; override with `POST /api/v1/clusters/{id}/override`. Unknown kinds are marked `failed`. A retryable handler error is stored on `last_error` and the job is claimed again after 2s, 4s, 8s, then 16s. The fifth failure is terminal.
-
-## Backup
-
-```bash
-pg_dump "$DATABASE_URL" > suitrun-$(date +%F).sql
-tar czf attachments.tgz -C "$SUITRUN_ATTACHMENT_DIR" .
-```
-
-Restore notes: [`docs/backup-restore.md`](docs/backup-restore.md).
+| Visual evidence | API docs |
+|:---------------:|:--------:|
+| ![Visual](docs/assets/screenshots/visual-evidence.webp) | ![Swagger](docs/assets/screenshots/swagger.webp) |
 
 ## Docs
 
-| Doc | Topic |
-|-----|--------|
-| [CI integration](docs/ci-integration.md) | Tokens, runs, JUnit, GHA |
+| Guide | Topic |
+|-------|--------|
+| [Getting started](docs/getting-started.md) | First project, cases, run |
+| [CI integration](docs/ci-integration.md) | Tokens, JUnit / Playwright, artifacts |
 | [Import formats](docs/import-formats.md) | JUnit mapping, dry-run / strict |
+| [Triage](docs/triage.md) | Clusters, labels, override, flake |
+| [Local AI](docs/local-ai.md) | Ollama, models, `SUITRUN_AI_*` |
+| [MCP](docs/mcp.md) | Cursor / Claude, tool list |
+| [Draft case](docs/draft-case.md) | `POST /ai/draft-case` |
+| [PR test selection](docs/pr-test-selection.md) | Shadow recommend |
+| [Visual triage](docs/visual-triage.md) | Baseline / actual + VLM |
+| [Triage evaluation](docs/triage-evaluation.md) | Gold set + shadow mode |
 | [SAML / OIDC](docs/saml-oidc.md) | IdP wiring |
-| [AI & MCP](docs/ai-and-mcp.md) | Optional draft + tools |
 | [Backup / restore](docs/backup-restore.md) | Postgres + attachments |
 
-Brand assets: [`docs/assets/`](docs/assets/) (`logo.svg`, `logo-wordmark.svg`).
+OpenAPI: [`openapi/openapi.json`](openapi/openapi.json). TypeScript client: [`packages/api-client`](packages/api-client). Example workflow: [`.github/workflows/suitrun-results-example.yml`](.github/workflows/suitrun-results-example.yml).
+
+Local development (Rust 1.85+, Node 22+, Postgres 16+):
+
+```bash
+cp .env.example .env
+cargo run -p suitrun -- migrate && cargo run -p suitrun -- serve
+cargo run -p suitrun -- worker
+cd apps/web && npm install && npm run dev
+```
 
 ## License
 

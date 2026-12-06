@@ -66,5 +66,5 @@ CI jobs that must stay green: `rust`, `web`, `api-client`.
 
 ## Pointers
 
-- AI roadmap: [`docs/ai/triage-mvp-spec.md`](docs/ai/triage-mvp-spec.md) (index: [`docs/ai/README.md`](docs/ai/README.md)).
+- Operator docs: [`README.md`](README.md) → [`docs/`](docs/).
 - Known debt: open refactor/perf/fix issues **#21–#35**. Prefer those over inventing new structure.

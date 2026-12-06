@@ -17,7 +17,7 @@ Recommended IdPs: Keycloak, Authentik, Auth0, Okta.
 
 ## SAML / LDAP (via external IdP)
 
-Suitrun does **not** implement a native SAML or LDAP stack in M3. Use an IdP bridge:
+Suitrun does **not** implement a native SAML or LDAP stack. Use an IdP bridge:
 
 1. Deploy [Keycloak](https://www.keycloak.org/) or [Authentik](https://goauthentik.io/).
 2. Connect SAML or LDAP upstream identity sources to the IdP.

@@ -4,7 +4,7 @@
 
 `POST /api/v1/imports/testlink-xml` with multipart field `file` and form field `project_id`.
 
-Parses suite/case oriented TestLink XML exports into Suitrun folders and cases (best-effort). Executions and builds are not imported in M2.
+Parses suite/case oriented TestLink XML exports into Suitrun folders and cases (best-effort). Executions and builds are not imported.
 
 ## TestRail CSV
 

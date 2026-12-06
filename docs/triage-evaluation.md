@@ -1,10 +1,10 @@
 # Triage evaluation (gold set + shadow mode)
 
-Measure clustering and label quality against human-labeled failures before trusting model output. Spec: [`ai/triage-mvp-spec.md`](ai/triage-mvp-spec.md) §16.
+Measure clustering and label quality against human-labeled failures before trusting model output.
 
 ## Gold set format
 
-Committed under [`testdata/triage-gold/`](../testdata/triage-gold/) as JSONL (one object per line). No secrets or customer PII.
+Small synthetic example under [`testdata/triage-gold/`](../testdata/triage-gold/) as JSONL (one object per line). No secrets or customer PII.
 
 | Field | Required | Notes |
 |-------|----------|-------|
@@ -17,7 +17,7 @@ Committed under [`testdata/triage-gold/`](../testdata/triage-gold/) as JSONL (on
 | `mock_label` | yes | Deterministic stand-in for a model prediction (CI; no live LLM) |
 | `notes` | no | Why the human chose the label |
 
-Initial batch: `gold.jsonl` (15 synthetic items). Grow it from real pipelines by redacting tokens (auth headers, hostnames, emails, customer ids), keeping failure shape, and assigning `cluster_key` + `label` + `mock_label`.
+Grow a private set from real pipelines by redacting tokens (auth headers, hostnames, emails, customer ids), keeping failure shape, and assigning `cluster_key` + `label` + `mock_label`. Do not commit customer data.
 
 ## Run the eval
 
@@ -27,13 +27,13 @@ Pure Rust metrics (cluster purity, signature collision rate, label accuracy over
 cargo test -p suitrun triage_gold_eval -- --nocapture
 ```
 
-The existing CI `rust` job runs `cargo test`, so this assertion ships with the default pipeline. The test fails if clustering regressions split or merge `cluster_key` buckets; it prints metric lines when run with `--nocapture`.
+The CI `rust` job runs `cargo test`, so this assertion ships with the default pipeline. The test fails if clustering regressions split or merge `cluster_key` buckets; it prints metric lines with `--nocapture`.
 
 False-quarantine rate: share of human `product_bug` items whose `mock_label` is `flaky`.
 
 ## Shadow mode
 
-Already wired through `AiConfig.shadow` / `SUITRUN_TRIAGE_SHADOW` (see [`ai-and-mcp.md`](ai-and-mcp.md)).
+`AiConfig.shadow` / `SUITRUN_TRIAGE_SHADOW` ([local-ai.md](local-ai.md)):
 
 | Setting | Effect |
 |---------|--------|
@@ -45,4 +45,4 @@ Shadow predictions:
 - Are **not** the `effective_label` (human override wins; else non-shadow model; else unlabeled)
 - Do **not** change result status, create defects, or create quarantine rows
 
-Compare shadow vs human later by reading `cluster_labels` (`source=model` + `shadow` vs `source=human`). No separate dashboard.
+Compare shadow vs human later by reading `cluster_labels` (`source=model` + `shadow` vs `source=human`).
