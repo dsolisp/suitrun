@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use sqlx::PgPool;
 use tokio::sync::broadcast;
@@ -11,6 +12,7 @@ pub struct AppState {
     pub db: PgPool,
     pub config: Arc<Config>,
     pub run_events: broadcast::Sender<RunEvent>,
+    pub http: reqwest::Client,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -20,6 +22,14 @@ pub struct RunEvent {
     pub payload: serde_json::Value,
 }
 
+/// Shared HTTP client for webhook delivery (timeouts required; issue #33).
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(3))
+        .build()
+        .expect("reqwest client")
+}
 
 impl AppState {
     pub fn new(db: PgPool, config: Config) -> Self {
@@ -28,6 +38,7 @@ impl AppState {
             db,
             config: Arc::new(config),
             run_events,
+            http: http_client(),
         }
     }
 }

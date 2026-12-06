@@ -152,7 +152,7 @@ async fn run_worker(config: Config, interval_secs: u64) -> anyhow::Result<()> {
         .run(&pool)
         .await
         .context("migration failed")?;
-    let handlers = jobs::JobHandlers::production();
+    let state = AppState::new(pool, config);
     tracing::info!(
         interval_secs,
         max_attempts = jobs::MAX_ATTEMPTS,
@@ -161,7 +161,7 @@ async fn run_worker(config: Config, interval_secs: u64) -> anyhow::Result<()> {
     );
 
     loop {
-        if let Err(error) = jobs::run_once(&pool, &handlers, 10).await {
+        if let Err(error) = jobs::run_once(&state.db, &state.http, 10).await {
             tracing::error!(error = %error, "worker iteration failed");
         }
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;

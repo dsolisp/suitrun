@@ -635,24 +635,27 @@ db_test!(attachment_upload_rejects_path_traversal_filenames, |pool, dir| {
 
         let after = files_under(&dir);
         assert_eq!(after.len(), before.len() + 1, "{raw_name}");
-        let stored = after
-            .iter()
-            .find(|p| !before.contains(p))
-            .expect("new file");
+        assert!(!outside.exists(), "{raw_name} wrote outside attachment_dir");
+
+        let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+        let storage_key: String =
+            sqlx::query_scalar("SELECT storage_key FROM attachments WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let stored = dir.join(&storage_key);
         assert!(
             stored.starts_with(&dir),
             "{raw_name} escaped attachment dir: {}",
             stored.display()
         );
         assert!(
-            !stored.to_string_lossy().contains(".."),
-            "{raw_name} kept traversal in path: {}",
-            stored.display()
+            !storage_key.contains(".."),
+            "{raw_name} kept traversal in storage_key: {storage_key}"
         );
-        assert_eq!(std::fs::read(stored).unwrap(), b"owned");
-        assert!(!outside.exists(), "{raw_name} wrote outside attachment_dir");
+        assert_eq!(std::fs::read(&stored).unwrap(), b"owned");
 
-        let id = created["id"].as_str().unwrap();
         let download = app
             .clone()
             .oneshot(authed("GET", &format!("/attachments/{id}"), &token, None))

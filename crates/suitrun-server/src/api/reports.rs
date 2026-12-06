@@ -1,6 +1,6 @@
 use super::prelude::*;
 use crate::auth::{CasesView, IntegrationsManage, ReportsView};
-use crate::webhooks::ping_webhook;
+use crate::webhooks::{ping_webhook, validate_webhook_url};
 use chrono::{DateTime, Utc};
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -272,6 +272,7 @@ pub(crate) async fn create_webhook(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateWebhook>,
 ) -> AppResult<(StatusCode, Json<WebhookCreated>)> {
+    validate_webhook_url(&body.url)?;
     let row = sqlx::query_as(
         r#"INSERT INTO webhooks (project_id, url, secret, events, is_active) VALUES ($1, $2, $3, $4, $5) RETURNING id, url, events"#,
     )
@@ -293,6 +294,7 @@ pub(crate) async fn update_webhook(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateWebhook>,
 ) -> AppResult<Json<IdUpdated>> {
+    validate_webhook_url(&body.url)?;
     ensure_affected(
         sqlx::query(
             r#"UPDATE webhooks SET url = $2, secret = $3, events = $4, is_active = $5 WHERE id = $1"#,

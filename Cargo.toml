@@ -44,5 +44,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 utoipa = { version = "5", features = ["chrono", "uuid", "axum_extras"] }
 utoipa-swagger-ui = { version = "9", features = ["axum"] }
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
+url = "2"
 quick-xml = { version = "0.37", features = ["serialize"] }
 csv = "1"

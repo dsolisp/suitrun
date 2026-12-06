@@ -8,7 +8,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::jobs;
 use crate::state::RunEvent;
-use crate::webhooks::spawn_deliver_event;
+use crate::webhooks::enqueue_event_best_effort;
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct CreateRun {
@@ -269,7 +269,7 @@ pub(crate) async fn update_run(
             kind: "run.updated".into(),
             payload: payload.clone(),
         });
-        spawn_deliver_event(state.clone(), project_id, "run.updated", payload);
+        enqueue_event_best_effort(&state.db, project_id, "run.updated", payload).await;
     }
     Ok(Json(run_get(&state, id).await?))
 }
