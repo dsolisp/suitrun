@@ -1,5 +1,5 @@
 use super::prelude::*;
-use crate::auth::{CasesEdit, CasesView, UsersManage};
+use crate::auth::{CasesEdit, UsersManage};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
@@ -255,82 +255,4 @@ pub(crate) async fn ai_draft_case(
         ],
         "source": "stub"
     })))
-}
-
-#[utoipa::path(get, path = "/api/v1/mcp/tools", tag = "mcp", responses((status = 200, description = "Available MCP tools JSON")))]
-pub(crate) async fn mcp_tools() -> Json<Value> {
-    Json(json!({
-        "tools": [
-            { "name": "list_projects", "description": "List Suitrun projects", "inputSchema": { "type": "object", "properties": {} } },
-            { "name": "list_cases", "description": "List cases in a project", "inputSchema": { "type": "object", "properties": { "project_id": { "type": "string", "format": "uuid" } }, "required": ["project_id"] } },
-            { "name": "list_runs", "description": "List runs in a project", "inputSchema": { "type": "object", "properties": { "project_id": { "type": "string", "format": "uuid" } }, "required": ["project_id"] } }
-        ]
-    }))
-}
-
-#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
-pub struct McpCall {
-    pub name: String,
-    #[serde(default)]
-    pub arguments: Value,
-}
-
-fn mcp_project_id(args: &Value) -> AppResult<Uuid> {
-    args.get("project_id")
-        .and_then(|v| v.as_str())
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| AppError::BadRequest("project_id required".into()))
-}
-
-#[utoipa::path(post, path = "/api/v1/mcp/call", tag = "mcp", security(("bearer" = [])), request_body = McpCall,
-    responses((status = 200, description = "Tool call result JSON")))]
-pub(crate) async fn mcp_call(
-    State(state): State<AppState>,
-    _user: CasesView,
-    Json(body): Json<McpCall>,
-) -> AppResult<Json<Value>> {
-    let value = match body.name.as_str() {
-        "list_projects" => serde_json::to_value(
-            super::projects::projects_list(
-                &state,
-                super::ListQuery {
-                    limit: 50,
-                    offset: 0,
-                },
-            )
-            .await?,
-        ),
-        "list_cases" => {
-            let project_id = mcp_project_id(&body.arguments)?;
-            serde_json::to_value(
-                super::cases::cases_list(
-                    &state,
-                    project_id,
-                    super::cases::ListCasesQuery {
-                        folder_id: None,
-                        limit: 50,
-                        offset: 0,
-                    },
-                )
-                .await?,
-            )
-        }
-        "list_runs" => {
-            let project_id = mcp_project_id(&body.arguments)?;
-            serde_json::to_value(
-                super::runs::runs_list(
-                    &state,
-                    project_id,
-                    super::ListQuery {
-                        limit: 50,
-                        offset: 0,
-                    },
-                )
-                .await?,
-            )
-        }
-        other => return Err(AppError::BadRequest(format!("unknown tool: {other}"))),
-    }
-    .map_err(anyhow::Error::from)?;
-    Ok(Json(value))
 }

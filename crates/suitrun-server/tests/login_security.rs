@@ -33,7 +33,7 @@ fn test_config() -> Config {
 async fn login_rate_limit_returns_429(pool: PgPool) {
     let state = AppState::new(pool, test_config());
     auth::bootstrap_admin(&state).await.unwrap();
-    let app = api::serve_router().with_state(state);
+    let app = api::serve_router(state);
 
     let ip = format!("203.0.113.{}", (uuid::Uuid::new_v4().as_u128() % 200) + 1);
     let mut saw_429 = false;

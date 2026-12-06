@@ -47,7 +47,7 @@ pub struct IdUpdated {
     pub updated: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema, schemars::JsonSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ListQuery {
     #[serde(default = "default_limit")]
@@ -168,13 +168,18 @@ where
     Ok(sqlx::query_as(sql).bind(scope_id).fetch_all(db).await?)
 }
 
+fn with_mcp(state: AppState, api: Router<AppState>) -> Router {
+    api.merge(crate::mcp::router(state.clone()))
+        .with_state(state)
+}
+
 /// HTTP API used by tests (login is not rate-limited).
-pub fn router() -> Router<AppState> {
-    routes().route("/auth/login", post(auth_login))
+pub fn router(state: AppState) -> Router {
+    with_mcp(state, routes().route("/auth/login", post(auth_login)))
 }
 
 /// Production API: login is rate-limited per client IP (`tower_governor`).
-pub fn serve_router() -> Router<AppState> {
+pub fn serve_router(state: AppState) -> Router {
     use std::sync::Arc;
     use tower_governor::{
         governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
@@ -188,9 +193,12 @@ pub fn serve_router() -> Router<AppState> {
             .finish()
             .expect("login rate limit"),
     );
-    routes().route(
-        "/auth/login",
-        post(auth_login).layer(GovernorLayer::new(limiter)),
+    with_mcp(
+        state,
+        routes().route(
+            "/auth/login",
+            post(auth_login).layer(GovernorLayer::new(limiter)),
+        ),
     )
 }
 
@@ -250,8 +258,6 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/integrations/oidc",
         "/docs/saml",
         "/ai/draft-case",
-        "/mcp/tools",
-        "/mcp/call",
     ]
 }
 
@@ -395,8 +401,6 @@ fn routes() -> Router<AppState> {
         .route("/integrations/oidc", get(admin::oidc_status))
         .route("/docs/saml", get(admin::saml_docs))
         .route("/ai/draft-case", post(admin::ai_draft_case))
-        .route("/mcp/tools", get(admin::mcp_tools))
-        .route("/mcp/call", post(admin::mcp_call))
 }
 
 fn result_evidence_router() -> Router<AppState> {

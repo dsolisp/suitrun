@@ -25,11 +25,61 @@ This is a **provider-agnostic stub**. It does not call an external model. Wire y
 
 UI entry point: repository “Draft with AI” (when connected).
 
-## MCP surface
+## MCP server (2026-07-28 Streamable HTTP)
 
-Suitrun exposes a minimal machine-readable tool list:
+Suitrun exposes a **spec-compliant** MCP endpoint at `POST /api/v1/mcp` using the official Rust SDK (`rmcp`). Transport is **Streamable HTTP only** (stateless: no `Mcp-Session-Id`, `server/discover` instead of a session `initialize` handshake). There is no stdio transport: Cursor and Claude Desktop connect by URL, so a second local process is unnecessary.
 
-- `GET /api/v1/mcp/tools`
-- `POST /api/v1/mcp/call` with `{ "name": "...", "arguments": { ... } }`
+The old stub routes `GET /api/v1/mcp/tools` and `POST /api/v1/mcp/call` were removed (never shipped to production).
 
-Built-in tools: `list_projects`, `list_cases`, `list_runs`. Extend as the REST API stabilizes. Agents should prefer the OpenAPI REST surface for full fidelity.
+**Why 2026-07-28:** it is the current stable MCP revision with stateless Streamable HTTP and `server/discover`. HTTP+SSE is deprecated; the 2026-12-15 draft is not final.
+
+Auth reuses Suitrun bearer tokens (session JWT or scoped API token from `suitrun auth create-token`). The MCP route requires `cases.view` once per request; a token that does not grant it gets HTTP 403.
+
+### Tools (read-only)
+
+| Tool | Scope | Notes |
+|------|-------|-------|
+| `list_projects` | `cases.view` | Paginated |
+| `find_cases` | `cases.view` | `q` (title / external_key ILIKE) and optional folder; bounded |
+| `list_runs` | `cases.view` | Paginated by project |
+| `get_run` | `cases.view` | |
+| `list_clusters` | `cases.view` | Effective labels for a run |
+| `flaky_tests` | `cases.view` | Flaky-candidate clusters in a project |
+| `get_requirement_coverage` | `cases.view` | Linked-case counts via `requirement_cases` |
+
+### Cursor (`mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "suitrun": {
+      "url": "http://127.0.0.1:8080/api/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_API_TOKEN"
+      }
+    }
+  }
+}
+```
+
+### Claude Desktop
+
+```json
+{
+  "mcpServers": {
+    "suitrun": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/api/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_API_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Mint a token with at least `cases.read` (alias of `cases.view`):
+
+```bash
+suitrun auth create-token --name mcp --scopes cases.read
+```

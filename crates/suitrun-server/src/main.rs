@@ -111,7 +111,7 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
         .context("bootstrap admin")?;
 
     let mut app = Router::new()
-        .nest("/api/v1", api::serve_router())
+        .nest("/api/v1", api::serve_router(state.clone()))
         .merge(openapi::swagger_router())
         .layer(
             CorsLayer::new()
@@ -119,8 +119,7 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
                 .allow_methods(Any)
                 .allow_headers(Any),
         )
-        .layer(TraceLayer::new_for_http())
-        .with_state(state);
+        .layer(TraceLayer::new_for_http());
 
     if let Some(ref web_dist) = config.web_dist {
         if web_dist.exists() {

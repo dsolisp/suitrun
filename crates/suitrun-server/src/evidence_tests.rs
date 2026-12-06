@@ -106,7 +106,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 async fn harness(pool: &sqlx::PgPool, dir: &Path) -> (Router, String, Uuid, Uuid, Uuid) {
     let state = AppState::new(pool.clone(), test_config(dir));
     auth::bootstrap_admin(&state).await.expect("admin");
-    let app = api::router().with_state(state);
+    let app = api::router(state);
 
     let (status, login) = send(
         &app,

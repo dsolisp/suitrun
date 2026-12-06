@@ -62,7 +62,7 @@ fn req(method: &str, uri: &str, token: Option<&str>, body: Option<Value>) -> Req
 async fn boot(pool: PgPool) -> (Router, String) {
     let state = AppState::new(pool, config());
     auth::bootstrap_admin(&state).await.unwrap();
-    let app = api::router().with_state(state);
+    let app = api::router(state);
     let (status, login) = json(
         &app,
         req(
@@ -159,7 +159,7 @@ async fn mint(app: &Router, session: &str, scopes: &[&str]) -> String {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn health_and_auth_errors(pool: PgPool) {
-    let app = api::router().with_state(AppState::new(pool, config()));
+    let app = api::router(AppState::new(pool, config()));
 
     let (status, body) = json(&app, req("GET", "/health", None, None)).await;
     assert_eq!(status, StatusCode::OK);

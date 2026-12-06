@@ -47,3 +47,5 @@ uuid = { version = "1", features = ["serde", "v4", "v7"] }
 url = "2"
 quick-xml = { version = "0.37", features = ["serialize"] }
 csv = "1"
+rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-streamable-http-server", "schemars"] }
+schemars = { version = "1", features = ["uuid1"] }

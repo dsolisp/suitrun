@@ -94,8 +94,6 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::admin::oidc_status,
         crate::api::admin::saml_docs,
         crate::api::admin::ai_draft_case,
-        crate::api::admin::mcp_tools,
-        crate::api::admin::mcp_call,
     ),
     components(schemas(
         HealthResponse,
@@ -126,7 +124,6 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         (name = "imports", description = "Case imports"),
         (name = "integrations", description = "SSO and identity integrations"),
         (name = "ai", description = "AI helpers"),
-        (name = "mcp", description = "MCP tool bridge"),
     ),
     modifiers(&SecurityAddon)
 )]

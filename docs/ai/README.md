@@ -1,6 +1,6 @@
 # Suitrun AI roadmap
 
-Index for the AI work planned on top of Suitrun. Everything here is **plan, not shipped behavior**. Today `ai/draft-case` and `/mcp/*` are stubs (see [`../ai-and-mcp.md`](../ai-and-mcp.md)).
+Index for the AI work on Suitrun. Clustering, labeling, Triage UI, and the MCP server (2026-07-28 Streamable HTTP) are shipped; `ai/draft-case` remains a stub (see [`../ai-and-mcp.md`](../ai-and-mcp.md)).
 
 | Doc | What it is |
 |-----|------------|

@@ -61,7 +61,7 @@ pub fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request
 pub async fn boot(pool: sqlx::PgPool, dir: &Path, ai: AiConfig) -> (AppState, Router, String) {
     let state = AppState::new(pool, cfg(dir, ai));
     auth::bootstrap_admin(&state).await.unwrap();
-    let app = api::router().with_state(state.clone());
+    let app = api::router(state.clone());
     let (_, login) = send(
         &app,
         Request::builder()
