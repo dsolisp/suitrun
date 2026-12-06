@@ -160,6 +160,9 @@ const resources = {
         defect: 'Defect',
         label: 'Label',
         reasonOptional: 'Reason (optional)',
+        flakeCandidate: 'flaky candidate',
+        consistentlyFailing: 'consistently failing',
+        defectUrl: 'URL',
       },
       plans: {
         title: 'Test plans',

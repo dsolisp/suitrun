@@ -369,13 +369,11 @@ export interface components {
       cluster_id: string;
       /** Format: date-time */
       created_at: string;
-      external_id: string;
+      /** Format: uuid */
+      created_by?: string | null;
       /** Format: uuid */
       id: string;
-      /** Format: uuid */
-      result_id: string;
       title: string;
-      tracker: string;
       url: string;
     };
     ClusterDetail: {
@@ -391,7 +389,7 @@ export interface components {
       case_title: string;
       error_signature?: string | null;
       external_key: string;
-      raw_failure?: unknown;
+      raw_failure?: null | components["schemas"]["RawFailure"];
       /** Format: uuid */
       result_id: string;
       status: string;
@@ -401,20 +399,19 @@ export interface components {
     ClusterRecord: {
       /** Format: date-time */
       created_at: string;
-      /** @description Human override if present, else non-shadow model label. */
-      effective_label?: string | null;
+      effective_label?: null | components["schemas"]["Label"];
       /** @description Data-only flake summary. Never gates CI. */
-      flake_stats: unknown;
+      flake_stats: components["schemas"]["FlakeStats"];
       /** Format: uuid */
       id: string;
       /** Format: double */
       label_confidence?: number | null;
-      label_evidence?: unknown;
+      label_evidence?: string[] | null;
       label_model?: string | null;
       label_rationale?: string | null;
-      label_source?: string | null;
+      label_source?: null | components["schemas"]["LabelSource"];
       /** @description `labeled`, `pending`, or `shadow` (model-only prediction hidden from default). */
-      label_status: string;
+      label_status: components["schemas"]["LabelStatus"];
       /** Format: uuid */
       project_id: string;
       /** Format: uuid */
@@ -425,7 +422,7 @@ export interface components {
       signature: string;
       /** Format: int32 */
       size: number;
-      suggested_action?: string | null;
+      suggested_action?: null | components["schemas"]["SuggestedAction"];
     };
     ConfigGroup: {
       /** Format: uuid */
@@ -481,9 +478,7 @@ export interface components {
       summary?: string;
     };
     CreateClusterDefect: {
-      external_id?: string;
       title?: string;
-      tracker?: string;
       url: string;
     };
     CreateFolder: {
@@ -584,6 +579,17 @@ export interface components {
       title: string;
       type: string;
     };
+    FlakeStats: {
+      consistently_failing: boolean;
+      /** Format: int64 */
+      fail_count: number;
+      is_flaky_candidate: boolean;
+      /** Format: int64 */
+      pass_count: number;
+      strong_signal: boolean;
+      /** Format: int64 */
+      window_days?: number | null;
+    };
     Folder: {
       /** Format: uuid */
       id: string;
@@ -626,6 +632,10 @@ export interface components {
     };
     /** @enum {string} */
     Label: "product_bug" | "automation_issue" | "environment" | "flaky";
+    /** @enum {string} */
+    LabelSource: "human" | "model";
+    /** @enum {string} */
+    LabelStatus: "labeled" | "pending" | "shadow";
     LinkCases: {
       case_ids: string[];
     };
@@ -787,20 +797,19 @@ export interface components {
       items: ({
           /** Format: date-time */
           created_at: string;
-          /** @description Human override if present, else non-shadow model label. */
-          effective_label?: string | null;
+          effective_label?: null | components["schemas"]["Label"];
           /** @description Data-only flake summary. Never gates CI. */
-          flake_stats: unknown;
+          flake_stats: components["schemas"]["FlakeStats"];
           /** Format: uuid */
           id: string;
           /** Format: double */
           label_confidence?: number | null;
-          label_evidence?: unknown;
+          label_evidence?: string[] | null;
           label_model?: string | null;
           label_rationale?: string | null;
-          label_source?: string | null;
+          label_source?: null | components["schemas"]["LabelSource"];
           /** @description `labeled`, `pending`, or `shadow` (model-only prediction hidden from default). */
-          label_status: string;
+          label_status: components["schemas"]["LabelStatus"];
           /** Format: uuid */
           project_id: string;
           /** Format: uuid */
@@ -811,7 +820,7 @@ export interface components {
           signature: string;
           /** Format: int32 */
           size: number;
-          suggested_action?: string | null;
+          suggested_action?: null | components["schemas"]["SuggestedAction"];
         })[];
       /** Format: int64 */
       limit: number;
@@ -1254,6 +1263,8 @@ export interface components {
     SuggestQuarantine: {
       reason?: string;
     };
+    /** @enum {string} */
+    SuggestedAction: "file_defect" | "fix_test" | "check_environment" | "investigate_flake" | "none";
     TestInRun: {
       /** Format: uuid */
       assignee_id?: string | null;

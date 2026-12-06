@@ -4,10 +4,6 @@
 CREATE TABLE result_defects (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     cluster_id UUID NOT NULL REFERENCES result_clusters(id) ON DELETE CASCADE,
-    result_id UUID NOT NULL REFERENCES results(id) ON DELETE CASCADE,
-    project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    tracker TEXT NOT NULL DEFAULT 'url',
-    external_id TEXT NOT NULL DEFAULT '',
     url TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     created_by UUID REFERENCES users(id) ON DELETE SET NULL,

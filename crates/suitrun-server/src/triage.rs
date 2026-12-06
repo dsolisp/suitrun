@@ -5,6 +5,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -190,26 +191,19 @@ pub(crate) fn representative_text(raw: &RawFailure) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct FlakeStats {
-    is_flaky_candidate: bool,
-    consistently_failing: bool,
-    strong_signal: bool,
-    window_days: Option<i64>,
-    pass_count: i64,
-    fail_count: i64,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct FlakeStats {
+    pub is_flaky_candidate: bool,
+    pub consistently_failing: bool,
+    pub strong_signal: bool,
+    pub window_days: Option<i64>,
+    pub pass_count: i64,
+    pub fail_count: i64,
 }
 
 impl FlakeStats {
     fn to_json(&self) -> Value {
-        json!({
-            "is_flaky_candidate": self.is_flaky_candidate,
-            "consistently_failing": self.consistently_failing,
-            "strong_signal": self.strong_signal,
-            "window_days": self.window_days,
-            "pass_count": self.pass_count,
-            "fail_count": self.fail_count,
-        })
+        serde_json::to_value(self).unwrap_or(Value::Null)
     }
 }
 

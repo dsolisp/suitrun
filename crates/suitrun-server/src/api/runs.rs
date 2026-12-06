@@ -7,9 +7,11 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::jobs;
-use crate::labeling;
+use crate::labeling::{self, Label, LabelSource, LabelStatus, SuggestedAction};
 use crate::state::RunEvent;
+use crate::triage::FlakeStats;
 use crate::webhooks::enqueue_event_best_effort;
+use suitrun_api_types::RawFailure;
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct CreateRun {
@@ -334,7 +336,7 @@ pub(crate) async fn list_tests(
     ))
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClusterRecord {
     pub id: Uuid,
     pub run_id: Uuid,
@@ -344,21 +346,66 @@ pub struct ClusterRecord {
     pub representative_result_id: Option<Uuid>,
     pub representative_text: String,
     /// Data-only flake summary. Never gates CI.
-    pub flake_stats: serde_json::Value,
+    pub flake_stats: FlakeStats,
     pub created_at: chrono::DateTime<Utc>,
     /// Human override if present, else non-shadow model label.
-    pub effective_label: Option<String>,
-    pub label_source: Option<String>,
+    pub effective_label: Option<Label>,
+    pub label_source: Option<LabelSource>,
     pub label_confidence: Option<f64>,
-    pub suggested_action: Option<String>,
-    pub label_evidence: Option<serde_json::Value>,
+    pub suggested_action: Option<SuggestedAction>,
+    pub label_evidence: Option<Vec<String>>,
     pub label_rationale: Option<String>,
     pub label_model: Option<String>,
     /// `labeled`, `pending`, or `shadow` (model-only prediction hidden from default).
-    pub label_status: String,
+    pub label_status: LabelStatus,
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[derive(Debug, sqlx::FromRow)]
+struct ClusterRecordRow {
+    id: Uuid,
+    run_id: Uuid,
+    project_id: Uuid,
+    signature: String,
+    size: i32,
+    representative_result_id: Option<Uuid>,
+    representative_text: String,
+    flake_stats: sqlx::types::Json<FlakeStats>,
+    created_at: chrono::DateTime<Utc>,
+    effective_label: Option<Label>,
+    label_source: Option<LabelSource>,
+    label_confidence: Option<f64>,
+    suggested_action: Option<SuggestedAction>,
+    label_evidence: Option<sqlx::types::Json<Vec<String>>>,
+    label_rationale: Option<String>,
+    label_model: Option<String>,
+    label_status: LabelStatus,
+}
+
+impl From<ClusterRecordRow> for ClusterRecord {
+    fn from(r: ClusterRecordRow) -> Self {
+        Self {
+            id: r.id,
+            run_id: r.run_id,
+            project_id: r.project_id,
+            signature: r.signature,
+            size: r.size,
+            representative_result_id: r.representative_result_id,
+            representative_text: r.representative_text,
+            flake_stats: r.flake_stats.0,
+            created_at: r.created_at,
+            effective_label: r.effective_label,
+            label_source: r.label_source,
+            label_confidence: r.label_confidence,
+            suggested_action: r.suggested_action,
+            label_evidence: r.label_evidence.map(|j| j.0),
+            label_rationale: r.label_rationale,
+            label_model: r.label_model,
+            label_status: r.label_status,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClusterMemberRecord {
     pub result_id: Uuid,
     pub test_id: Uuid,
@@ -367,7 +414,34 @@ pub struct ClusterMemberRecord {
     pub status: String,
     pub attempt: Option<i32>,
     pub error_signature: Option<String>,
-    pub raw_failure: Option<serde_json::Value>,
+    pub raw_failure: Option<RawFailure>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ClusterMemberRow {
+    result_id: Uuid,
+    test_id: Uuid,
+    case_title: String,
+    external_key: String,
+    status: String,
+    attempt: Option<i32>,
+    error_signature: Option<String>,
+    raw_failure: Option<sqlx::types::Json<RawFailure>>,
+}
+
+impl From<ClusterMemberRow> for ClusterMemberRecord {
+    fn from(r: ClusterMemberRow) -> Self {
+        Self {
+            result_id: r.result_id,
+            test_id: r.test_id,
+            case_title: r.case_title,
+            external_key: r.external_key,
+            status: r.status,
+            attempt: r.attempt,
+            error_signature: r.error_signature,
+            raw_failure: r.raw_failure.map(|j| j.0),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -382,11 +456,9 @@ pub struct ClusterArtifactRef {
 pub struct ClusterDefect {
     pub id: Uuid,
     pub cluster_id: Uuid,
-    pub result_id: Uuid,
-    pub tracker: String,
-    pub external_id: String,
     pub url: String,
     pub title: String,
+    pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -409,7 +481,7 @@ pub struct ClusterDetail {
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct OverrideClusterLabel {
-    pub label: crate::labeling::Label,
+    pub label: Label,
     #[serde(default)]
     pub rationale: String,
 }
@@ -418,7 +490,7 @@ pub struct OverrideClusterLabel {
 pub struct OverrideClusterLabelResponse {
     pub label_id: Uuid,
     pub cluster_id: Uuid,
-    pub label: crate::labeling::Label,
+    pub label: Label,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -426,14 +498,6 @@ pub struct CreateClusterDefect {
     pub url: String,
     #[serde(default)]
     pub title: String,
-    #[serde(default = "default_tracker")]
-    pub tracker: String,
-    #[serde(default)]
-    pub external_id: String,
-}
-
-fn default_tracker() -> String {
-    "url".into()
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -496,14 +560,17 @@ pub(crate) async fn list_run_clusters(
         return Err(AppError::NotFound);
     }
     let (limit, offset) = q.bounds();
-    let items = sqlx::query_as::<_, ClusterRecord>(&format!(
+    let items = sqlx::query_as::<_, ClusterRecordRow>(&format!(
         "{CLUSTER_SELECT} WHERE c.run_id = $1 ORDER BY c.size DESC, c.signature LIMIT $2 OFFSET $3"
     ))
     .bind(run_id)
     .bind(limit)
     .bind(offset)
     .fetch_all(&state.db)
-    .await?;
+    .await?
+    .into_iter()
+    .map(ClusterRecord::from)
+    .collect();
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
         .bind(run_id)
         .fetch_one(&state.db)
@@ -523,19 +590,16 @@ pub(crate) async fn get_cluster(
     _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ClusterDetail>> {
-    Ok(Json(load_cluster_detail(&state.db, id).await?))
-}
-
-async fn load_cluster_detail(pool: &sqlx::PgPool, id: Uuid) -> AppResult<ClusterDetail> {
     let Some(cluster) =
-        sqlx::query_as::<_, ClusterRecord>(&format!("{CLUSTER_SELECT} WHERE c.id = $1"))
+        sqlx::query_as::<_, ClusterRecordRow>(&format!("{CLUSTER_SELECT} WHERE c.id = $1"))
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&state.db)
             .await?
     else {
         return Err(AppError::NotFound);
     };
-    let members = sqlx::query_as::<_, ClusterMemberRecord>(
+    let cluster = ClusterRecord::from(cluster);
+    let members = sqlx::query_as::<_, ClusterMemberRow>(
         r#"
         SELECT r.id AS result_id, r.test_id, c.title AS case_title, c.external_key,
                r.status, r.attempt, r.error_signature, r.raw_failure
@@ -548,8 +612,11 @@ async fn load_cluster_detail(pool: &sqlx::PgPool, id: Uuid) -> AppResult<Cluster
         "#,
     )
     .bind(id)
-    .fetch_all(pool)
-    .await?;
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(ClusterMemberRecord::from)
+    .collect();
     let artifacts = sqlx::query_as::<_, ClusterArtifactRef>(
         r#"
         SELECT a.id, a.result_id, a.kind, a.filename
@@ -560,16 +627,13 @@ async fn load_cluster_detail(pool: &sqlx::PgPool, id: Uuid) -> AppResult<Cluster
         "#,
     )
     .bind(id)
-    .fetch_all(pool)
+    .fetch_all(&state.db)
     .await?;
     let defect = sqlx::query_as::<_, ClusterDefect>(
-        r#"
-        SELECT id, cluster_id, result_id, tracker, external_id, url, title, created_at
-        FROM result_defects WHERE cluster_id = $1
-        "#,
+        "SELECT id, cluster_id, url, title, created_by, created_at FROM result_defects WHERE cluster_id = $1",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&state.db)
     .await?;
     let quarantine = sqlx::query_as::<_, QuarantineSuggestion>(
         r#"
@@ -581,15 +645,15 @@ async fn load_cluster_detail(pool: &sqlx::PgPool, id: Uuid) -> AppResult<Cluster
         "#,
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&state.db)
     .await?;
-    Ok(ClusterDetail {
+    Ok(Json(ClusterDetail {
         cluster,
         members,
         artifacts,
         defect,
         quarantine,
-    })
+    }))
 }
 
 #[utoipa::path(
@@ -644,37 +708,23 @@ pub(crate) async fn create_cluster_defect(
         return Err(AppError::BadRequest("url is required".into()));
     }
     let mut tx = state.db.begin().await?;
-    let row: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
-        r#"
-        SELECT c.id, c.project_id,
-               COALESCE(
-                 c.representative_result_id,
-                 (SELECT m.result_id FROM result_cluster_members m
-                  WHERE m.cluster_id = c.id ORDER BY m.result_id LIMIT 1)
-               )
-        FROM result_clusters c WHERE c.id = $1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((cluster_id, project_id, Some(result_id))) = row else {
+    let project_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(project_id) = project_id else {
         return Err(AppError::NotFound);
     };
     let inserted = sqlx::query_as::<_, ClusterDefect>(
         r#"
-        INSERT INTO result_defects
-          (cluster_id, result_id, project_id, tracker, external_id, url, title, created_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        INSERT INTO result_defects (cluster_id, url, title, created_by)
+        VALUES ($1, $2, $3, $4)
         ON CONFLICT (cluster_id) DO NOTHING
-        RETURNING id, cluster_id, result_id, tracker, external_id, url, title, created_at
+        RETURNING id, cluster_id, url, title, created_by, created_at
         "#,
     )
-    .bind(cluster_id)
-    .bind(result_id)
-    .bind(project_id)
-    .bind(body.tracker.trim())
-    .bind(body.external_id.trim())
+    .bind(id)
     .bind(url)
     .bind(body.title.trim())
     .bind(user.id)
@@ -690,7 +740,7 @@ pub(crate) async fn create_cluster_defect(
         Some(user.id),
         labeling::DEFECT_CREATE_ACTION,
         "cluster",
-        cluster_id,
+        id,
         Some(project_id),
         json!({
             "defect_id": defect.id,

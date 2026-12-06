@@ -4183,9 +4183,6 @@
         "required": [
           "id",
           "cluster_id",
-          "result_id",
-          "tracker",
-          "external_id",
           "url",
           "title",
           "created_at"
@@ -4199,21 +4196,18 @@
             "type": "string",
             "format": "date-time"
           },
-          "external_id": {
-            "type": "string"
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "id": {
             "type": "string",
             "format": "uuid"
           },
-          "result_id": {
-            "type": "string",
-            "format": "uuid"
-          },
           "title": {
-            "type": "string"
-          },
-          "tracker": {
             "type": "string"
           },
           "url": {
@@ -4295,7 +4289,16 @@
           "external_key": {
             "type": "string"
           },
-          "raw_failure": {},
+          "raw_failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RawFailure"
+              }
+            ]
+          },
           "result_id": {
             "type": "string",
             "format": "uuid"
@@ -4328,13 +4331,18 @@
             "format": "date-time"
           },
           "effective_label": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Human override if present, else non-shadow model label."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Label",
+                "description": "Human override if present, else non-shadow model label."
+              }
+            ]
           },
           "flake_stats": {
+            "$ref": "#/components/schemas/FlakeStats",
             "description": "Data-only flake summary. Never gates CI."
           },
           "id": {
@@ -4348,7 +4356,15 @@
             ],
             "format": "double"
           },
-          "label_evidence": {},
+          "label_evidence": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "label_model": {
             "type": [
               "string",
@@ -4362,13 +4378,17 @@
             ]
           },
           "label_source": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LabelSource"
+              }
             ]
           },
           "label_status": {
-            "type": "string",
+            "$ref": "#/components/schemas/LabelStatus",
             "description": "`labeled`, `pending`, or `shadow` (model-only prediction hidden from default)."
           },
           "project_id": {
@@ -4397,9 +4417,13 @@
             "format": "int32"
           },
           "suggested_action": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SuggestedAction"
+              }
             ]
           }
         }
@@ -4587,13 +4611,7 @@
           "url"
         ],
         "properties": {
-          "external_id": {
-            "type": "string"
-          },
           "title": {
-            "type": "string"
-          },
-          "tracker": {
             "type": "string"
           },
           "url": {
@@ -4925,6 +4943,42 @@
           }
         }
       },
+      "FlakeStats": {
+        "type": "object",
+        "required": [
+          "is_flaky_candidate",
+          "consistently_failing",
+          "strong_signal",
+          "pass_count",
+          "fail_count"
+        ],
+        "properties": {
+          "consistently_failing": {
+            "type": "boolean"
+          },
+          "fail_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_flaky_candidate": {
+            "type": "boolean"
+          },
+          "pass_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "strong_signal": {
+            "type": "boolean"
+          },
+          "window_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "Folder": {
         "type": "object",
         "required": [
@@ -5066,6 +5120,21 @@
           "automation_issue",
           "environment",
           "flaky"
+        ]
+      },
+      "LabelSource": {
+        "type": "string",
+        "enum": [
+          "human",
+          "model"
+        ]
+      },
+      "LabelStatus": {
+        "type": "string",
+        "enum": [
+          "labeled",
+          "pending",
+          "shadow"
         ]
       },
       "LinkCases": {
@@ -5639,13 +5708,18 @@
                   "format": "date-time"
                 },
                 "effective_label": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "Human override if present, else non-shadow model label."
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Label",
+                      "description": "Human override if present, else non-shadow model label."
+                    }
+                  ]
                 },
                 "flake_stats": {
+                  "$ref": "#/components/schemas/FlakeStats",
                   "description": "Data-only flake summary. Never gates CI."
                 },
                 "id": {
@@ -5659,7 +5733,15 @@
                   ],
                   "format": "double"
                 },
-                "label_evidence": {},
+                "label_evidence": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
                 "label_model": {
                   "type": [
                     "string",
@@ -5673,13 +5755,17 @@
                   ]
                 },
                 "label_source": {
-                  "type": [
-                    "string",
-                    "null"
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LabelSource"
+                    }
                   ]
                 },
                 "label_status": {
-                  "type": "string",
+                  "$ref": "#/components/schemas/LabelStatus",
                   "description": "`labeled`, `pending`, or `shadow` (model-only prediction hidden from default)."
                 },
                 "project_id": {
@@ -5708,9 +5794,13 @@
                   "format": "int32"
                 },
                 "suggested_action": {
-                  "type": [
-                    "string",
-                    "null"
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SuggestedAction"
+                    }
                   ]
                 }
               }
@@ -7143,6 +7233,16 @@
             "type": "string"
           }
         }
+      },
+      "SuggestedAction": {
+        "type": "string",
+        "enum": [
+          "file_defect",
+          "fix_test",
+          "check_environment",
+          "investigate_flake",
+          "none"
+        ]
       },
       "TestInRun": {
         "type": "object",

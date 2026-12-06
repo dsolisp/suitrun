@@ -131,16 +131,16 @@ export function useRunSummary(runId: string) {
 
 export function useRunClusters(
   runId: string,
-  opts?: { pollWhileEmpty?: boolean },
+  opts?: { pollWhenEmpty?: boolean },
 ) {
   return useQuery({
     queryKey: keys.runClusters(runId),
     queryFn: () => api.listRunClusters(runId, PAGE),
     enabled: Boolean(runId),
     refetchInterval: (q) => {
-      if (!opts?.pollWhileEmpty) return false
+      if (!opts?.pollWhenEmpty) return false
       const items = q.state.data?.items
-      return items && items.length === 0 ? 3000 : false
+      return !items || items.length === 0 ? 3000 : false
     },
   })
 }
@@ -153,46 +153,39 @@ export function useCluster(clusterId: string) {
   })
 }
 
-export function useOverrideClusterLabel(runId: string) {
+function useClusterMutation<TBody>(
+  runId: string,
+  mutationFn: (input: { clusterId: string; body: TBody }) => Promise<unknown>,
+) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: {
-      clusterId: string
-      body: Schemas['OverrideClusterLabel']
-    }) => api.overrideClusterLabel(input.clusterId, input.body),
+    mutationFn,
     onSuccess: (_data, input) => {
-      void qc.invalidateQueries({ queryKey: keys.runClusters(runId) })
       void qc.invalidateQueries({ queryKey: keys.cluster(input.clusterId) })
+      void qc.invalidateQueries({ queryKey: keys.runClusters(runId) })
     },
   })
+}
+
+export function useOverrideClusterLabel(runId: string) {
+  return useClusterMutation<Schemas['OverrideClusterLabel']>(
+    runId,
+    ({ clusterId, body }) => api.overrideClusterLabel(clusterId, body),
+  )
 }
 
 export function useCreateClusterDefect(runId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: {
-      clusterId: string
-      body: Schemas['CreateClusterDefect']
-    }) => api.createClusterDefect(input.clusterId, input.body),
-    onSuccess: (_data, input) => {
-      void qc.invalidateQueries({ queryKey: keys.cluster(input.clusterId) })
-      void qc.invalidateQueries({ queryKey: keys.runClusters(runId) })
-    },
-  })
+  return useClusterMutation<Schemas['CreateClusterDefect']>(
+    runId,
+    ({ clusterId, body }) => api.createClusterDefect(clusterId, body),
+  )
 }
 
 export function useSuggestQuarantine(runId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: {
-      clusterId: string
-      body: Schemas['SuggestQuarantine']
-    }) => api.suggestClusterQuarantine(input.clusterId, input.body),
-    onSuccess: (_data, input) => {
-      void qc.invalidateQueries({ queryKey: keys.cluster(input.clusterId) })
-      void qc.invalidateQueries({ queryKey: keys.runClusters(runId) })
-    },
-  })
+  return useClusterMutation<Schemas['SuggestQuarantine']>(
+    runId,
+    ({ clusterId, body }) => api.suggestClusterQuarantine(clusterId, body),
+  )
 }
 
 export function useProjectSummary(projectId: string) {

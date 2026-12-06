@@ -166,6 +166,16 @@ export const api = {
       }),
     ),
 
+  downloadResultArtifact: (resultId: string, artifactId: string) =>
+    unwrap(
+      client.GET('/api/v1/results/{id}/artifacts/{artifact_id}', {
+        params: {
+          path: { id: resultId, artifact_id: artifactId },
+        },
+        parseAs: 'blob',
+      }),
+    ),
+
   projectReportSummary: (projectId: string) =>
     unwrap(
       client.GET('/api/v1/projects/{project_id}/reports/summary', {
