@@ -54,6 +54,8 @@ struct ResultRow {
     branch: Option<String>,
     attempt: Option<i32>,
     raw_failure: Option<serde_json::Value>,
+    #[sqlx(json(nullable))]
+    visual: Option<crate::visual::VisualTriage>,
 }
 
 impl ResultRow {
@@ -79,7 +81,7 @@ impl ResultRow {
             branch: self.branch,
             attempt: self.attempt,
             raw_failure,
-            visual: None,
+            visual: self.visual,
         })
     }
 }
@@ -267,20 +269,21 @@ pub(crate) async fn create_result(
 }
 
 pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultRecord> {
-    let row: Option<ResultRow> = sqlx::query_as(
+    let row: Option<ResultRow> = sqlx::query_as(&format!(
         r#"
-        SELECT id, test_id, status, comment, elapsed_ms, reporter_id, created_at,
-               error_signature, env, commit_sha, branch, attempt, raw_failure
-        FROM results
-        WHERE id = $1
+        SELECT r.id, r.test_id, r.status, r.comment, r.elapsed_ms, r.reporter_id, r.created_at,
+               r.error_signature, r.env, r.commit_sha, r.branch, r.attempt, r.raw_failure,
+               {visual} AS visual
+        FROM results r
+        LEFT JOIN result_visual_triage v ON v.result_id = r.id
+        WHERE r.id = $1
         "#,
-    )
+        visual = crate::visual::VISUAL_JSON_SELECT,
+    ))
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
-    let mut record = row.ok_or(AppError::NotFound)?.into_record()?;
-    record.visual = crate::visual::load_for_result(&state.db, id).await?;
-    Ok(record)
+    row.ok_or(AppError::NotFound)?.into_record()
 }
 
 #[utoipa::path(get, path = "/api/v1/results/{id}", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id")),

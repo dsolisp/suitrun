@@ -21,6 +21,18 @@ use crate::labeling::chat_json;
 pub const VISUAL_OVERRIDE_ACTION: &str = "visual.triage.override";
 pub const VISUAL_MODEL_ACTION: &str = "visual.triage.model";
 
+/// Nullable JSONB matching [`VisualTriage`]; join alias must be `v` (`result_visual_triage`).
+pub const VISUAL_JSON_SELECT: &str =
+    "CASE WHEN v.result_id IS NULL THEN NULL ELSE jsonb_build_object(\
+'diff_ratio', v.diff_ratio, \
+'model_verdict', v.model_verdict, \
+'model_rationale', v.model_rationale, \
+'model', v.model, \
+'override_verdict', v.override_verdict, \
+'override_rationale', v.override_rationale, \
+'effective_verdict', COALESCE(v.override_verdict, v.model_verdict)\
+) END";
+
 const PIXEL_TOL: u8 = 8;
 const RATIO_THRESHOLD: f64 = 0.001;
 const CROP_PAD: u32 = 8;
@@ -40,7 +52,7 @@ pub enum VisualVerdict {
     Noise,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct VisualTriage {
     pub diff_ratio: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -214,6 +226,28 @@ async fn load_pair(
     Ok((b, a))
 }
 
+async fn commit_with_audit(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    result_id: Uuid,
+    actor_id: Option<Uuid>,
+    action: &str,
+    details: Value,
+) -> AppResult<()> {
+    let project_id = result_project_id(&mut *tx, result_id).await?;
+    audit::insert_event(
+        &mut *tx,
+        actor_id,
+        action,
+        "result",
+        result_id,
+        Some(project_id),
+        details,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Persist model (or pixel-only) fields and audit.
 async fn save_model(
     pool: &PgPool,
@@ -242,23 +276,18 @@ async fn save_model(
     .bind(model)
     .execute(&mut *tx)
     .await?;
-    let project_id = result_project_id(&mut *tx, result_id).await?;
-    audit::insert_event(
-        &mut *tx,
+    commit_with_audit(
+        tx,
+        result_id,
         None,
         VISUAL_MODEL_ACTION,
-        "result",
-        result_id,
-        Some(project_id),
         json!({
             "diff_ratio": diff_ratio,
             "model_verdict": verdict,
             "model": model,
         }),
     )
-    .await?;
-    tx.commit().await?;
-    Ok(())
+    .await
 }
 
 /// Run pixel diff (+ optional VLM). Never mutates result status.
@@ -334,31 +363,14 @@ pub async fn override_verdict(
     if updated.is_none() {
         return Err(AppError::NotFound);
     }
-    let project_id = result_project_id(&mut *tx, result_id).await?;
-    audit::insert_event(
-        &mut *tx,
+    commit_with_audit(
+        tx,
+        result_id,
         Some(actor_id),
         VISUAL_OVERRIDE_ACTION,
-        "result",
-        result_id,
-        Some(project_id),
         json!({ "verdict": verdict, "rationale": rationale }),
     )
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-pub async fn load_for_result(pool: &PgPool, result_id: Uuid) -> AppResult<Option<VisualTriage>> {
-    Ok(sqlx::query_as(
-        "SELECT diff_ratio, model_verdict, model_rationale, model, \
-                override_verdict, override_rationale, \
-                COALESCE(override_verdict, model_verdict) AS effective_verdict \
-         FROM result_visual_triage WHERE result_id = $1",
-    )
-    .bind(result_id)
-    .fetch_optional(pool)
-    .await?)
+    .await
 }
 
 #[cfg(test)]

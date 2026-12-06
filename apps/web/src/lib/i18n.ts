@@ -167,6 +167,7 @@ const resources = {
         visualPending: 'Visual triage pending…',
         visualOverride: 'Override visual',
         confirmVisualOverride: 'Confirm visual verdict override',
+        artifactFailed: 'Failed to load artifact',
       },
       plans: {
         title: 'Test plans',

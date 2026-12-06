@@ -87,12 +87,8 @@ db_test!(
         };
 
         upload_pair(&app, &token, &result_id_s, &identical, &identical).await;
-        let clients = WorkerClients {
-            http: state.http.clone(),
-            ai: ai.clone(),
-            attachment_dir: dir.clone(),
-        };
-        assert_eq!(jobs::run_once(&pool, &clients, 10).await.unwrap(), 1);
+        let clients = WorkerClients::from_state(&state);
+        assert_eq!(jobs::run_once_for_tests(&pool, &clients).await, 1);
         assert!(
             requests.lock().unwrap().is_empty(),
             "identical must skip VLM"
@@ -109,7 +105,7 @@ db_test!(
         let run_id2 = seed_failed_run(&app, &token).await;
         let result2 = result_for_run(&pool, run_id2).await.to_string();
         upload_pair(&app, &token, &result2, &identical, &changed).await;
-        assert_eq!(jobs::run_once(&pool, &clients, 10).await.unwrap(), 1);
+        assert_eq!(jobs::run_once_for_tests(&pool, &clients).await, 1);
         assert_eq!(requests.lock().unwrap().len(), 1);
         let (_, r2) = send(
             &app,
@@ -134,12 +130,8 @@ db_test!(
         let result_n = result_for_run(&pool, run_n).await;
         let result_n_s = result_n.to_string();
         upload_pair(&app_n, &token_n, &result_n_s, &identical, &changed).await;
-        let clients_n = WorkerClients {
-            http: state_n.http.clone(),
-            ai: ai_noise,
-            attachment_dir: dir.clone(),
-        };
-        assert_eq!(jobs::run_once(&pool, &clients_n, 10).await.unwrap(), 1);
+        let clients_n = WorkerClients::from_state(&state_n);
+        assert_eq!(jobs::run_once_for_tests(&pool, &clients_n).await, 1);
         assert_eq!(noise_reqs.lock().unwrap().len(), 1);
         let (_, rn) = send(
             &app_n,
@@ -188,12 +180,8 @@ db_test!(
         let run_off = seed_failed_run(&app_off, &token_off).await;
         let result_off = result_for_run(&pool, run_off).await.to_string();
         upload_pair(&app_off, &token_off, &result_off, &identical, &changed).await;
-        let clients_off = WorkerClients {
-            http: state_off.http.clone(),
-            ai: ai_off,
-            attachment_dir: dir.clone(),
-        };
-        assert_eq!(jobs::run_once(&pool, &clients_off, 10).await.unwrap(), 1);
+        let clients_off = WorkerClients::from_state(&state_off);
+        assert_eq!(jobs::run_once_for_tests(&pool, &clients_off).await, 1);
         let (_, ro) = send(
             &app_off,
             auth("GET", &format!("/results/{result_off}"), &token_off, None),

@@ -362,7 +362,7 @@ pub struct ClusterRecord {
     pub label_status: LabelStatus,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterMemberRecord {
     pub result_id: Uuid,
     pub test_id: Uuid,
@@ -371,54 +371,11 @@ pub struct ClusterMemberRecord {
     pub status: String,
     pub attempt: Option<i32>,
     pub error_signature: Option<String>,
+    #[sqlx(json(nullable))]
     pub raw_failure: Option<RawFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub visual: Option<crate::visual::VisualTriage>,
-}
-
-#[derive(sqlx::FromRow)]
-struct ClusterMemberRow {
-    result_id: Uuid,
-    test_id: Uuid,
-    case_title: String,
-    external_key: String,
-    status: String,
-    attempt: Option<i32>,
-    error_signature: Option<String>,
     #[sqlx(json(nullable))]
-    raw_failure: Option<RawFailure>,
-    diff_ratio: Option<f64>,
-    model_verdict: Option<crate::visual::VisualVerdict>,
-    model_rationale: Option<String>,
-    model: Option<String>,
-    override_verdict: Option<crate::visual::VisualVerdict>,
-    override_rationale: Option<String>,
-    effective_verdict: Option<crate::visual::VisualVerdict>,
-}
-
-impl From<ClusterMemberRow> for ClusterMemberRecord {
-    fn from(r: ClusterMemberRow) -> Self {
-        let visual = r.diff_ratio.map(|diff_ratio| crate::visual::VisualTriage {
-            diff_ratio,
-            model_verdict: r.model_verdict,
-            model_rationale: r.model_rationale.unwrap_or_default(),
-            model: r.model,
-            override_verdict: r.override_verdict,
-            override_rationale: r.override_rationale.unwrap_or_default(),
-            effective_verdict: r.effective_verdict,
-        });
-        Self {
-            result_id: r.result_id,
-            test_id: r.test_id,
-            case_title: r.case_title,
-            external_key: r.external_key,
-            status: r.status,
-            attempt: r.attempt,
-            error_signature: r.error_signature,
-            raw_failure: r.raw_failure,
-            visual,
-        }
-    }
+    pub visual: Option<crate::visual::VisualTriage>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -617,13 +574,11 @@ pub(crate) async fn get_cluster(
     else {
         return Err(AppError::NotFound);
     };
-    let members: Vec<ClusterMemberRecord> = sqlx::query_as::<_, ClusterMemberRow>(
+    let members: Vec<ClusterMemberRecord> = sqlx::query_as(&format!(
         r#"
         SELECT r.id AS result_id, r.test_id, c.title AS case_title, c.external_key,
                r.status, r.attempt, r.error_signature, r.raw_failure,
-               v.diff_ratio, v.model_verdict, v.model_rationale, v.model,
-               v.override_verdict, v.override_rationale,
-               COALESCE(v.override_verdict, v.model_verdict) AS effective_verdict
+               {visual} AS visual
         FROM result_cluster_members m
         JOIN results r ON r.id = m.result_id
         JOIN tests t ON t.id = r.test_id
@@ -632,13 +587,11 @@ pub(crate) async fn get_cluster(
         WHERE m.cluster_id = $1
         ORDER BY r.created_at, r.id
         "#,
-    )
+        visual = crate::visual::VISUAL_JSON_SELECT,
+    ))
     .bind(id)
     .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(ClusterMemberRecord::from)
-    .collect();
+    .await?;
     let artifacts = sqlx::query_as::<_, ClusterArtifactRef>(
         r#"
         SELECT a.id, a.result_id, a.kind, a.filename

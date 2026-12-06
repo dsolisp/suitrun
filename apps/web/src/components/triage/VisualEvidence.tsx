@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import type { Schemas } from '@suitrun/api-client'
@@ -19,19 +19,20 @@ function ArtifactThumb({
   resultId: string
   artifact: Artifact
 }) {
+  const { t } = useTranslation()
   const q = useQuery({
-    queryKey: ['result-artifact-url', resultId, artifact.id],
-    queryFn: async () => {
-      const blob = await api.downloadResultArtifact(resultId, artifact.id)
-      return URL.createObjectURL(blob)
-    },
+    queryKey: ['result-artifact-blob', resultId, artifact.id],
+    queryFn: () => api.downloadResultArtifact(resultId, artifact.id),
   })
+  const url = useMemo(
+    () => (q.data ? URL.createObjectURL(q.data) : null),
+    [q.data],
+  )
   useEffect(() => {
-    const url = q.data
     return () => {
       if (url) URL.revokeObjectURL(url)
     }
-  }, [q.data])
+  }, [url])
 
   return (
     <figure className="space-y-1">
@@ -39,10 +40,10 @@ function ArtifactThumb({
         {artifact.kind}
       </figcaption>
       {q.isError ? (
-        <p className="text-xs text-fg-muted">failed</p>
-      ) : q.data ? (
+        <p className="text-xs text-fg-muted">{t('triage.artifactFailed')}</p>
+      ) : url ? (
         <img
-          src={q.data}
+          src={url}
           alt={artifact.kind}
           className="max-h-40 max-w-full border border-border object-contain"
         />
