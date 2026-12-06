@@ -5,7 +5,7 @@
 <h1 align="center">Suitrun</h1>
 
 <p align="center">
-  Self-hosted test management. Cases, runs, CI ingest, and failure triage in one API-first stack.
+  Self-hosted test management for QA teams: manual runs and CI results share one case catalog, with failure triage on top.
 </p>
 
 <p align="center">
@@ -24,8 +24,6 @@
 </p>
 
 ---
-
-Suitrun is a TMS you host yourself. Manual execution and automated pipelines share the same case catalog, scoped tokens, and result ingest path. The HTTP surface is the contract.
 
 ## Quick start
 
@@ -51,18 +49,6 @@ Open [http://localhost:8080](http://localhost:8080).
 4. **Triage** the clusters (see [screenshot](#screenshots)): optional local LLM suggests labels; a human overrides. Defect / quarantine entries are suggestions only.
 5. **Visual check** when a result has `baseline` + `actual` images: pixel diff first, optional VLM on crops; result status stays unchanged.
 6. **Agents and PRs** can query Suitrun over MCP or get a report-only case ranking for a changed-file list.
-
-```mermaid
-flowchart LR
-  cases[Cases] --> run[Run]
-  run --> ingest[UI or CI ingest]
-  ingest --> close[Close run]
-  close --> triage[Cluster + flake]
-  triage --> labels[Optional LLM / human override]
-  triage --> visual[Baseline vs actual]
-```
-
-Commands and env vars live in the [guides](#docs), not here.
 
 ## Features
 
