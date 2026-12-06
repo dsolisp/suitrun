@@ -32,20 +32,13 @@ impl ApiClient {
             .bearer_auth(&self.token)
     }
 
-    async fn send_text(&self, method: Method, path: &str, req: RequestBuilder) -> Result<(StatusCode, String)> {
-        let resp = req
-            .send()
-            .await
-            .with_context(|| format!("{method} {}", self.url(path)))?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        Ok((status, text))
+    async fn send_text(req: RequestBuilder) -> Result<(StatusCode, String)> {
+        let resp = req.send().await?;
+        Ok((resp.status(), resp.text().await.unwrap_or_default()))
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let (status, text) = self
-            .send_text(Method::GET, path, self.request(Method::GET, path))
-            .await?;
+        let (status, text) = Self::send_text(self.request(Method::GET, path)).await?;
         if !status.is_success() {
             bail!("request failed ({status}): {text}");
         }
@@ -62,15 +55,10 @@ impl ApiClient {
         for (name, value) in headers {
             req = req.header(*name, *value);
         }
-        self.send_text(Method::POST, path, req).await
+        Self::send_text(req).await
     }
 
     pub async fn post_multipart(&self, path: &str, form: Form) -> Result<(StatusCode, String)> {
-        self.send_text(
-            Method::POST,
-            path,
-            self.request(Method::POST, path).multipart(form),
-        )
-        .await
+        Self::send_text(self.request(Method::POST, path).multipart(form)).await
     }
 }

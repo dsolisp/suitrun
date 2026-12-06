@@ -278,7 +278,7 @@ async fn upload_planned(
     artifact: &PlannedArtifact,
     known: &Arc<Mutex<HashSet<(String, String)>>>,
 ) -> Result<Upload> {
-    let (content_type, sha256, part) = artifact_part(artifact).await?;
+    let (sha256, part) = artifact_part(artifact).await?;
     {
         let guard = known.lock().expect("known set lock");
         if guard.contains(&(artifact.kind.clone(), sha256.clone())) {
@@ -297,13 +297,12 @@ async fn upload_planned(
         .lock()
         .expect("known set lock")
         .insert((artifact.kind.clone(), sha256.clone()));
-    let _ = content_type;
     Ok(Upload::Stored { sha256 })
 }
 
 async fn artifact_part(
     artifact: &PlannedArtifact,
-) -> Result<(String, String, reqwest::multipart::Part)> {
+) -> Result<(String, reqwest::multipart::Part)> {
     let content_type = sanitize_content_type(&artifact.content_type);
     match &artifact.body {
         ArtifactBody::Bytes(bytes) => {
@@ -318,7 +317,7 @@ async fn artifact_part(
                 .file_name(artifact.filename.clone())
                 .mime_str(&content_type)
                 .with_context(|| format!("content type {content_type}"))?;
-            Ok((content_type, sha256, part))
+            Ok((sha256, part))
         }
         ArtifactBody::Path(path) => {
             if !path.is_file() {
@@ -334,7 +333,7 @@ async fn artifact_part(
                 .file_name(artifact.filename.clone())
                 .mime_str(&content_type)
                 .with_context(|| format!("content type {content_type}"))?;
-            Ok((content_type, sha256, part))
+            Ok((sha256, part))
         }
     }
 }
