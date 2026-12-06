@@ -11,6 +11,10 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(rootDir, './src'),
+      '@suitrun/api-client': path.resolve(
+        rootDir,
+        '../../packages/api-client/src/index.ts',
+      ),
     },
   },
   server: {

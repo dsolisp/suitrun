@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import type { Schemas } from '@suitrun/api-client'
 import { api } from '@/api/client'
 import type { User } from '@/api/types'
 
@@ -20,12 +21,12 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
-function mapUser(raw: Record<string, unknown>): User {
+function mapUser(raw: Schemas['AuthUser']): User {
   return {
-    id: String(raw.id),
-    email: String(raw.email),
-    displayName: String(raw.display_name ?? raw.displayName ?? raw.email),
-    role: String(raw.global_role ?? raw.role ?? 'tester'),
+    id: raw.id,
+    email: raw.email,
+    displayName: raw.display_name,
+    role: raw.global_role,
   }
 }
 
@@ -42,7 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     api
       .me()
-      .then((u) => setUser(mapUser(u as unknown as Record<string, unknown>)))
+      .then((u) => setUser(mapUser(u)))
       .catch(() => {
         localStorage.removeItem('suitrun.token')
         setToken(null)
@@ -52,17 +53,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const session = await api.login({ email, password })
-    const raw = session as unknown as {
-      token: string
-      user: Record<string, unknown>
+    localStorage.setItem('suitrun.token', session.token)
+    if (session.csrf_token) {
+      localStorage.setItem('suitrun.csrf', session.csrf_token)
     }
-    localStorage.setItem('suitrun.token', raw.token)
-    if (raw.user && 'csrf_token' in (session as object)) {
-      const csrf = (session as { csrf_token?: string }).csrf_token
-      if (csrf) localStorage.setItem('suitrun.csrf', csrf)
-    }
-    setToken(raw.token)
-    setUser(mapUser(raw.user))
+    setToken(session.token)
+    setUser(mapUser(session.user))
   }, [])
 
   const logout = useCallback(() => {

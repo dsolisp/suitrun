@@ -58,8 +58,8 @@ export function CreateRunPage() {
       try {
         await api.createRun('p-1', {
           name: name.trim(),
-          planId: planId || undefined,
-          milestoneId: milestoneId || undefined,
+          plan_id: planId || undefined,
+          milestone_id: milestoneId || undefined,
           case_ids: caseIds,
         })
       } catch (err) {

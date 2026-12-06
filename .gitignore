@@ -9,6 +9,6 @@ apps/web/dist
 packages/*/dist
 .DS_Store
 *.log
-# Keep openapi/openapi.json and apps/web/src/api/generated.ts tracked.
+# Keep openapi/openapi.json and packages/api-client/src/schema.ts tracked.
 .idea
 .vscode
