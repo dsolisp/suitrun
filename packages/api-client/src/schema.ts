@@ -4,91 +4,195 @@
  */
 
 
+/** OneOf type helpers */
+type Without<T, U> = { [P in Exclude<keyof T, keyof U>]?: never };
+type XOR<T, U> = (T | U) extends object ? (Without<T, U> & U) | (Without<U, T> & T) : T | U;
+type OneOf<T extends any[]> = T extends [infer Only] ? Only : T extends [infer A, infer B, ...infer Rest] ? OneOf<[XOR<A, B>, ...Rest]> : never;
+
 export interface paths {
+  "/api/v1/admin/users": {
+    get: operations["list_users"];
+  };
+  "/api/v1/ai/draft-case": {
+    post: operations["ai_draft_case"];
+  };
   "/api/v1/attachments": {
-    post: operations["upload_attachment_doc"];
+    post: operations["upload_attachment"];
+  };
+  "/api/v1/attachments/{id}": {
+    get: operations["download_attachment"];
+    delete: operations["delete_attachment"];
   };
   "/api/v1/auth/login": {
-    post: operations["auth_login_doc"];
+    post: operations["auth_login"];
   };
   "/api/v1/auth/me": {
-    get: operations["auth_me_doc"];
+    get: operations["auth_me"];
   };
   "/api/v1/auth/tokens": {
-    get: operations["list_tokens_doc"];
-    post: operations["create_token_doc"];
+    get: operations["list_api_tokens"];
+    post: operations["create_api_token"];
   };
   "/api/v1/auth/tokens/{id}": {
-    delete: operations["revoke_token_doc"];
+    delete: operations["revoke_api_token"];
   };
   "/api/v1/cases/{id}": {
-    get: operations["get_case_doc"];
+    get: operations["get_case"];
+    put: operations["update_case"];
+    delete: operations["delete_case"];
   };
   "/api/v1/cases/{id}/steps": {
-    put: operations["replace_steps_doc"];
+    get: operations["list_case_steps"];
+    put: operations["replace_case_steps"];
+  };
+  "/api/v1/cases/{id}/versions": {
+    get: operations["list_case_versions"];
+    post: operations["create_case_version"];
   };
   "/api/v1/clusters/{id}": {
-    get: operations["get_cluster_doc"];
+    get: operations["get_cluster"];
+  };
+  "/api/v1/configuration-groups/{group_id}/configurations": {
+    get: operations["list_configurations"];
+    post: operations["create_configuration"];
+  };
+  "/api/v1/docs/saml": {
+    get: operations["saml_docs"];
+  };
+  "/api/v1/folders/{id}": {
+    put: operations["update_folder"];
+    delete: operations["delete_folder"];
   };
   "/api/v1/health": {
-    get: operations["health_doc"];
+    get: operations["health"];
+  };
+  "/api/v1/imports/testlink-xml": {
+    post: operations["import_testlink_xml"];
+  };
+  "/api/v1/imports/testrail-csv": {
+    post: operations["import_testrail_csv"];
+  };
+  "/api/v1/integrations/oidc": {
+    get: operations["oidc_status"];
+  };
+  "/api/v1/mcp/call": {
+    post: operations["mcp_call"];
+  };
+  "/api/v1/mcp/tools": {
+    get: operations["mcp_tools"];
+  };
+  "/api/v1/milestones/{id}": {
+    get: operations["get_milestone"];
+    put: operations["update_milestone"];
+  };
+  "/api/v1/plans/{id}": {
+    get: operations["get_plan"];
+    put: operations["update_plan"];
   };
   "/api/v1/projects": {
-    get: operations["list_projects_doc"];
-    post: operations["create_project_doc"];
+    get: operations["list_projects"];
+    post: operations["create_project"];
+  };
+  "/api/v1/projects/{id}": {
+    get: operations["get_project"];
+    put: operations["update_project"];
+    delete: operations["delete_project"];
   };
   "/api/v1/projects/{project_id}/cases": {
-    get: operations["list_cases_doc"];
-    post: operations["create_case_doc"];
+    get: operations["list_cases"];
+    post: operations["create_case"];
+  };
+  "/api/v1/projects/{project_id}/configuration-groups": {
+    get: operations["list_config_groups"];
+    post: operations["create_config_group"];
+  };
+  "/api/v1/projects/{project_id}/folders": {
+    get: operations["list_folders"];
+    post: operations["create_folder"];
   };
   "/api/v1/projects/{project_id}/milestones": {
-    get: operations["list_milestones_doc"];
+    get: operations["list_milestones"];
+    post: operations["create_milestone"];
   };
   "/api/v1/projects/{project_id}/plans": {
-    get: operations["list_plans_doc"];
-    post: operations["create_plan_doc"];
+    get: operations["list_plans"];
+    post: operations["create_plan"];
   };
   "/api/v1/projects/{project_id}/reports/summary": {
-    get: operations["report_summary_doc"];
+    get: operations["report_summary"];
   };
   "/api/v1/projects/{project_id}/requirements": {
-    get: operations["list_requirements_doc"];
+    get: operations["list_requirements"];
+    post: operations["create_requirement"];
   };
   "/api/v1/projects/{project_id}/runs": {
-    get: operations["list_runs_doc"];
-    post: operations["create_run_doc"];
+    get: operations["list_runs"];
+    post: operations["create_run"];
+  };
+  "/api/v1/projects/{project_id}/shared-steps": {
+    get: operations["list_shared_steps"];
+    post: operations["create_shared_step"];
   };
   "/api/v1/projects/{project_id}/webhooks": {
-    get: operations["list_webhooks_doc"];
+    get: operations["list_webhooks"];
+    post: operations["create_webhook"];
+  };
+  "/api/v1/requirements/{id}": {
+    get: operations["get_requirement"];
+    put: operations["update_requirement"];
+    delete: operations["delete_requirement"];
+  };
+  "/api/v1/requirements/{id}/cases": {
+    post: operations["link_requirement_cases"];
+    delete: operations["unlink_requirement_case"];
   };
   "/api/v1/results/{id}": {
-    get: operations["get_result_doc"];
+    get: operations["get_result"];
   };
   "/api/v1/results/{id}/artifacts": {
-    get: operations["list_result_artifacts_doc"];
-    post: operations["upload_result_artifact_doc"];
+    get: operations["list_result_artifacts"];
+    post: operations["upload_result_artifact"];
   };
   "/api/v1/results/{id}/artifacts/{artifact_id}": {
-    get: operations["download_result_artifact_doc"];
-    delete: operations["delete_result_artifact_doc"];
+    get: operations["download_result_artifact"];
+    delete: operations["delete_result_artifact"];
+  };
+  "/api/v1/runs/{id}": {
+    get: operations["get_run"];
+    put: operations["update_run"];
   };
   "/api/v1/runs/{id}/clusters": {
-    get: operations["list_run_clusters_doc"];
+    get: operations["list_run_clusters"];
+  };
+  "/api/v1/runs/{id}/events": {
+    get: operations["run_events_sse"];
+  };
+  "/api/v1/runs/{id}/reports/summary": {
+    get: operations["run_report_summary"];
   };
   "/api/v1/runs/{id}/results/bulk": {
-    post: operations["bulk_results_doc"];
+    post: operations["bulk_ingest_results"];
   };
   "/api/v1/runs/{id}/tests": {
-    get: operations["list_tests_doc"];
+    get: operations["list_tests"];
   };
   "/api/v1/search": {
-    get: operations["search_doc"];
+    get: operations["search"];
+  };
+  "/api/v1/shared-steps/{id}": {
+    get: operations["get_shared_step"];
+    put: operations["update_shared_step"];
+    delete: operations["delete_shared_step"];
   };
   "/api/v1/tests/{id}/results": {
-    post: operations["create_result_doc"];
+    post: operations["create_result"];
+  };
+  "/api/v1/webhooks/{id}": {
+    put: operations["update_webhook"];
+    delete: operations["delete_webhook"];
   };
   "/api/v1/webhooks/{id}/ping": {
-    post: operations["ping_webhook_doc"];
+    post: operations["ping_webhook_handler"];
   };
 }
 
@@ -96,6 +200,20 @@ export type webhooks = Record<string, never>;
 
 export interface components {
   schemas: {
+    AdminUser: {
+      /** Format: date-time */
+      created_at: string;
+      display_name: string;
+      email: string;
+      /** Format: uuid */
+      id: string;
+      is_active: boolean;
+      role: string;
+    };
+    AiDraftRequest: {
+      context?: string;
+      title: string;
+    };
     ApiTokenInfo: {
       /** Format: date-time */
       created_at: string;
@@ -107,6 +225,15 @@ export interface components {
       /** Format: date-time */
       revoked_at?: string | null;
       scopes: string[];
+    };
+    AttachmentCreated: {
+      /** Format: int64 */
+      byte_size: number;
+      content_type: string;
+      filename: string;
+      /** Format: uuid */
+      id: string;
+      sha256: string;
     };
     AuthUser: {
       display_name: string;
@@ -161,18 +288,69 @@ export interface components {
       match?: string;
       results: components["schemas"]["BulkResultItem"][];
     };
-    CaseBody: {
+    Case: {
+      case_type: string;
+      /** Format: int32 */
+      current_version: number;
+      external_key: string;
       /** Format: uuid */
       folder_id: string;
-      priority?: string;
-      steps?: components["schemas"]["CaseStepInput"][];
+      /** Format: uuid */
+      id: string;
+      preconditions?: string | null;
+      priority: string;
+      /** Format: uuid */
+      project_id: string;
+      steps?: components["schemas"]["CaseStep"][] | null;
+      summary?: string | null;
+      tags?: string[] | null;
       title: string;
+      /** Format: date-time */
+      updated_at?: string | null;
+    };
+    CaseCreated: {
+      /** Format: int32 */
+      current_version: number;
+      external_key: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      project_id: string;
+      title: string;
+    };
+    CaseStep: {
+      action: string;
+      expected: string;
+      /** Format: uuid */
+      id?: string | null;
+      /** Format: int32 */
+      position: number;
+      /** Format: uuid */
+      shared_step_id?: string | null;
     };
     CaseStepInput: {
       action?: string;
       expected?: string;
       /** Format: uuid */
       shared_step_id?: string | null;
+    };
+    CaseVersion: {
+      /** Format: date-time */
+      created_at: string;
+      /** Format: uuid */
+      id: string;
+      preconditions: string;
+      summary: string;
+      /** Format: int32 */
+      version: number;
+    };
+    CaseVersionCreated: {
+      /** Format: uuid */
+      case_id: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: int32 */
+      version: number;
     };
     ClusterDetail: {
       cluster: components["schemas"]["ClusterRecord"];
@@ -207,6 +385,32 @@ export interface components {
       /** Format: int32 */
       size: number;
     };
+    ConfigGroup: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: uuid */
+      project_id: string;
+    };
+    ConfigGroupCreated: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    Configuration: {
+      /** Format: uuid */
+      group_id: string;
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    ConfigurationCreated: {
+      /** Format: uuid */
+      group_id: string;
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
     CreateApiTokenRequest: {
       name?: string;
       scopes?: string[];
@@ -217,6 +421,57 @@ export interface components {
       name: string;
       scopes: string[];
       token: string;
+    };
+    CreateCase: {
+      case_type?: string;
+      /** Format: uuid */
+      folder_id: string;
+      preconditions?: string;
+      priority?: string;
+      steps?: components["schemas"]["CaseStepInput"][];
+      summary?: string;
+      tags?: string[];
+      title: string;
+    };
+    CreateCaseVersion: {
+      preconditions?: string;
+      steps?: components["schemas"]["CaseStepInput"][];
+      summary?: string;
+    };
+    CreateFolder: {
+      name: string;
+      /** Format: uuid */
+      parent_id?: string | null;
+      /** Format: int32 */
+      position?: number;
+    };
+    CreateMilestone: {
+      description?: string;
+      /** Format: date */
+      due_on?: string | null;
+      name: string;
+      /** Format: uuid */
+      parent_id?: string | null;
+      /** Format: date */
+      start_on?: string | null;
+    };
+    CreatePlan: {
+      description?: string;
+      /** Format: uuid */
+      milestone_id?: string | null;
+      name: string;
+    };
+    CreateProject: {
+      description?: string;
+      key: string;
+      name: string;
+    };
+    CreateRequirement: {
+      description?: string;
+      external_key: string;
+      /** Format: uuid */
+      parent_id?: string | null;
+      title: string;
     };
     CreateResult: {
       /**
@@ -235,6 +490,29 @@ export interface components {
       error_signature?: string | null;
       raw_failure?: null | components["schemas"]["RawFailure"];
       status: string;
+    };
+    CreateRun: {
+      build_label?: string;
+      case_ids?: string[];
+      description?: string;
+      /** Format: uuid */
+      folder_id?: string | null;
+      include_all?: boolean;
+      /** Format: uuid */
+      milestone_id?: string | null;
+      name: string;
+      /** Format: uuid */
+      plan_id?: string | null;
+    };
+    CreateSharedStep: {
+      content?: unknown;
+      name: string;
+    };
+    CreateWebhook: {
+      events?: string[];
+      is_active?: boolean;
+      secret?: string;
+      url: string;
     };
     /** @description One result row inserted by bulk ingest. Empty when `dry_run` is true. */
     CreatedResultRef: {
@@ -258,9 +536,55 @@ export interface components {
       title: string;
       type: string;
     };
+    Folder: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: uuid */
+      parent_id?: string | null;
+      /** Format: int32 */
+      position: number;
+      /** Format: uuid */
+      project_id: string;
+    };
+    FolderCreated: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: uuid */
+      parent_id?: string | null;
+      /** Format: uuid */
+      project_id: string;
+    };
     HealthResponse: {
       service: string;
       status: string;
+    };
+    IdUpdated: {
+      /** Format: uuid */
+      id: string;
+      updated: boolean;
+    };
+    ImportBody: {
+      content: string;
+      /** Format: uuid */
+      folder_id?: string | null;
+      /** Format: uuid */
+      project_id: string;
+    };
+    ImportCaseItem: OneOf<[components["schemas"]["CaseCreated"], {
+      error: string;
+      title: string;
+    }]>;
+    ImportResult: {
+      cases: components["schemas"]["ImportCaseItem"][];
+      created: number;
+    };
+    LinkCases: {
+      case_ids: string[];
+    };
+    LinkedCount: {
+      linked: number;
     };
     LoginRequest: {
       email: string;
@@ -271,7 +595,56 @@ export interface components {
       token: string;
       user: components["schemas"]["AuthUser"];
     };
-    PageMeta: {
+    McpCall: {
+      arguments?: unknown;
+      name: string;
+    };
+    Milestone: {
+      description: string;
+      /** Format: date */
+      due_on?: string | null;
+      /** Format: uuid */
+      id: string;
+      is_completed: boolean;
+      name: string;
+      /** Format: uuid */
+      parent_id?: string | null;
+      /** Format: uuid */
+      project_id?: string | null;
+      /** Format: date */
+      start_on?: string | null;
+    };
+    MilestoneCreated: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: uuid */
+      project_id: string;
+    };
+    NamedBody: {
+      name: string;
+    };
+    Page_Case: {
+      items: ({
+          case_type: string;
+          /** Format: int32 */
+          current_version: number;
+          external_key: string;
+          /** Format: uuid */
+          folder_id: string;
+          /** Format: uuid */
+          id: string;
+          preconditions?: string | null;
+          priority: string;
+          /** Format: uuid */
+          project_id: string;
+          steps?: components["schemas"]["CaseStep"][] | null;
+          summary?: string | null;
+          tags?: string[] | null;
+          title: string;
+          /** Format: date-time */
+          updated_at?: string | null;
+        })[];
       /** Format: int64 */
       limit: number;
       /** Format: int64 */
@@ -279,10 +652,74 @@ export interface components {
       /** Format: int64 */
       total: number;
     };
-    ProjectBody: {
-      description?: string;
+    Page_Run: {
+      items: ({
+          build_label: string;
+          /** Format: date-time */
+          created_at: string;
+          description?: string | null;
+          /** Format: uuid */
+          id: string;
+          name: string;
+          /** Format: uuid */
+          plan_id?: string | null;
+          /** Format: uuid */
+          project_id: string;
+          status: string;
+          /** Format: int64 */
+          test_count?: number | null;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Plan: {
+      /** Format: date-time */
+      created_at?: string | null;
+      description: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      milestone_id?: string | null;
+      name: string;
+      /** Format: uuid */
+      project_id?: string | null;
+    };
+    PlanCreated: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: uuid */
+      project_id: string;
+    };
+    Project: {
+      /** Format: int64 */
+      case_counter: number;
+      /** Format: date-time */
+      created_at?: string | null;
+      description: string;
+      /** Format: uuid */
+      id: string;
       key: string;
       name: string;
+    };
+    ProjectCreated: {
+      /** Format: uuid */
+      id: string;
+      key: string;
+      name: string;
+    };
+    ProjectReportSummary: {
+      /** Format: int64 */
+      case_count: number;
+      /** Format: uuid */
+      project_id: string;
+      /** Format: int64 */
+      run_count: number;
+      tests_by_status: unknown;
     };
     /** @description Failure payload as reported by the runner, separate from the human `comment`. */
     RawFailure: {
@@ -292,6 +729,24 @@ export interface components {
       stdout?: string | null;
       /** @description Exception or assertion type, for example `AssertionError`. */
       type?: string | null;
+    };
+    Requirement: {
+      case_ids?: string[] | null;
+      description: string;
+      external_key: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      parent_id?: string | null;
+      /** Format: uuid */
+      project_id?: string | null;
+      title: string;
+    };
+    RequirementCreated: {
+      external_key: string;
+      /** Format: uuid */
+      id: string;
+      title: string;
     };
     ResultArtifactRecord: {
       /** Format: int64 */
@@ -338,20 +793,136 @@ export interface components {
       /** Format: uuid */
       test_id: string;
     };
-    RunBody: {
-      case_ids?: string[];
-      include_all?: boolean;
+    Run: {
+      build_label: string;
+      /** Format: date-time */
+      created_at: string;
+      description?: string | null;
+      /** Format: uuid */
+      id: string;
       name: string;
+      /** Format: uuid */
+      plan_id?: string | null;
+      /** Format: uuid */
+      project_id: string;
+      status: string;
+      /** Format: int64 */
+      test_count?: number | null;
     };
-    SearchResponse: {
+    RunCreated: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: uuid */
+      project_id: string;
+      test_count: number;
+    };
+    RunReportSummary: {
+      by_status: unknown;
+      /** Format: uuid */
+      run_id: string;
+      /** Format: int64 */
+      total: number;
+    };
+    SearchHit: {
+      external_key: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      project_id: string;
+      title: string;
+      type: string;
+    };
+    SearchOut: {
       query: string;
-      results: unknown[];
+      results: components["schemas"]["SearchHit"][];
+    };
+    SharedStep: {
+      content: unknown;
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: uuid */
+      project_id: string;
+      /** Format: date-time */
+      updated_at?: string | null;
+    };
+    SharedStepCreated: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      /** Format: uuid */
+      project_id: string;
+    };
+    TestInRun: {
+      /** Format: uuid */
+      assignee_id?: string | null;
+      /** Format: uuid */
+      case_id: string;
+      external_key: string;
+      /** Format: uuid */
+      id: string;
+      latest_status: string;
+      /** Format: int32 */
+      position: number;
+      /** Format: uuid */
+      run_id: string;
     };
     UnmatchedItem: {
       /** Format: int32 */
       index: number;
       key?: string | null;
       reason: string;
+    };
+    UpdateCase: {
+      case_type?: string | null;
+      /** Format: uuid */
+      folder_id?: string | null;
+      priority?: string | null;
+      tags?: string[] | null;
+      title?: string | null;
+    };
+    UpdateFolder: {
+      name?: string | null;
+      /** Format: uuid */
+      parent_id?: string | null;
+      /** Format: int32 */
+      position?: number | null;
+    };
+    UpdateMilestone: {
+      description?: string | null;
+      /** Format: date */
+      due_on?: string | null;
+      is_completed?: boolean | null;
+      name?: string | null;
+      /** Format: date */
+      start_on?: string | null;
+    };
+    UpdateProject: {
+      defect_url_template?: string | null;
+      description?: string | null;
+      name?: string | null;
+    };
+    UpdateRun: {
+      build_label?: string | null;
+      description?: string | null;
+      name?: string | null;
+      status?: string | null;
+    };
+    Webhook: {
+      /** Format: date-time */
+      created_at: string;
+      events: string[];
+      /** Format: uuid */
+      id: string;
+      is_active: boolean;
+      url: string;
+    };
+    WebhookCreated: {
+      events: string[];
+      /** Format: uuid */
+      id: string;
+      url: string;
     };
   };
   responses: never;
@@ -367,15 +938,66 @@ export type external = Record<string, never>;
 
 export interface operations {
 
-  upload_attachment_doc: {
+  list_users: {
     responses: {
-      /** @description Uploaded — multipart owner_type, owner_id, project_id, file */
-      201: {
+      /** @description Users */
+      200: {
+        content: {
+          "application/json": components["schemas"]["AdminUser"][];
+        };
+      };
+    };
+  };
+  ai_draft_case: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AiDraftRequest"];
+      };
+    };
+    responses: {
+      /** @description Draft case JSON stub */
+      200: {
         content: never;
       };
     };
   };
-  auth_login_doc: {
+  upload_attachment: {
+    responses: {
+      /** @description Uploaded — multipart owner_type, owner_id, project_id, file */
+      201: {
+        content: {
+          "application/json": components["schemas"]["AttachmentCreated"];
+        };
+      };
+    };
+  };
+  download_attachment: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Attachment bytes */
+      200: {
+        content: never;
+      };
+    };
+  };
+  delete_attachment: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
+        content: never;
+      };
+    };
+  };
+  auth_login: {
     requestBody: {
       content: {
         "application/json": components["schemas"]["LoginRequest"];
@@ -396,7 +1018,7 @@ export interface operations {
       };
     };
   };
-  auth_me_doc: {
+  auth_me: {
     responses: {
       /** @description Current user */
       200: {
@@ -406,7 +1028,7 @@ export interface operations {
       };
     };
   };
-  list_tokens_doc: {
+  list_api_tokens: {
     responses: {
       /** @description Own tokens */
       200: {
@@ -416,7 +1038,7 @@ export interface operations {
       };
     };
   };
-  create_token_doc: {
+  create_api_token: {
     requestBody: {
       content: {
         "application/json": components["schemas"]["CreateApiTokenRequest"];
@@ -443,7 +1065,7 @@ export interface operations {
       };
     };
   };
-  revoke_token_doc: {
+  revoke_api_token: {
     parameters: {
       path: {
         /** @description Token id */
@@ -463,7 +1085,7 @@ export interface operations {
       };
     };
   };
-  get_case_doc: {
+  get_case: {
     parameters: {
       path: {
         /** @description Case id */
@@ -473,11 +1095,61 @@ export interface operations {
     responses: {
       /** @description Case detail */
       200: {
+        content: {
+          "application/json": components["schemas"]["Case"];
+        };
+      };
+    };
+  };
+  update_case: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateCase"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Case"];
+        };
+      };
+    };
+  };
+  delete_case: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
         content: never;
       };
     };
   };
-  replace_steps_doc: {
+  list_case_steps: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Steps */
+      200: {
+        content: {
+          "application/json": components["schemas"]["CaseStep"][];
+        };
+      };
+    };
+  };
+  replace_case_steps: {
     parameters: {
       path: {
         /** @description Case id */
@@ -492,11 +1164,48 @@ export interface operations {
     responses: {
       /** @description Steps replaced */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["CaseVersionCreated"];
+        };
       };
     };
   };
-  get_cluster_doc: {
+  list_case_versions: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Versions */
+      200: {
+        content: {
+          "application/json": components["schemas"]["CaseVersion"][];
+        };
+      };
+    };
+  };
+  create_case_version: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateCaseVersion"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        content: {
+          "application/json": components["schemas"]["CaseVersionCreated"];
+        };
+      };
+    };
+  };
+  get_cluster: {
     parameters: {
       path: {
         /** @description Cluster id */
@@ -518,7 +1227,83 @@ export interface operations {
       };
     };
   };
-  health_doc: {
+  list_configurations: {
+    parameters: {
+      path: {
+        group_id: string;
+      };
+    };
+    responses: {
+      /** @description Configurations */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Configuration"][];
+        };
+      };
+    };
+  };
+  create_configuration: {
+    parameters: {
+      path: {
+        group_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["NamedBody"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        content: {
+          "application/json": components["schemas"]["ConfigurationCreated"];
+        };
+      };
+    };
+  };
+  saml_docs: {
+    responses: {
+      /** @description SAML docs stub JSON */
+      200: {
+        content: never;
+      };
+    };
+  };
+  update_folder: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateFolder"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["IdUpdated"];
+        };
+      };
+    };
+  };
+  delete_folder: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
+        content: never;
+      };
+    };
+  };
+  health: {
     responses: {
       /** @description OK */
       200: {
@@ -528,28 +1313,209 @@ export interface operations {
       };
     };
   };
-  list_projects_doc: {
+  import_testlink_xml: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ImportBody"];
+      };
+    };
     responses: {
-      /** @description Project list */
+      /** @description Import result */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ImportResult"];
+        };
+      };
+    };
+  };
+  import_testrail_csv: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ImportBody"];
+      };
+    };
+    responses: {
+      /** @description Import result */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ImportResult"];
+        };
+      };
+    };
+  };
+  oidc_status: {
+    responses: {
+      /** @description OIDC status JSON */
       200: {
         content: never;
       };
     };
   };
-  create_project_doc: {
+  mcp_call: {
     requestBody: {
       content: {
-        "application/json": components["schemas"]["ProjectBody"];
+        "application/json": components["schemas"]["McpCall"];
+      };
+    };
+    responses: {
+      /** @description Tool call result JSON */
+      200: {
+        content: never;
+      };
+    };
+  };
+  mcp_tools: {
+    responses: {
+      /** @description Available MCP tools JSON */
+      200: {
+        content: never;
+      };
+    };
+  };
+  get_milestone: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Milestone */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Milestone"];
+        };
+      };
+    };
+  };
+  update_milestone: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateMilestone"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Milestone"];
+        };
+      };
+    };
+  };
+  get_plan: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Plan */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Plan"];
+        };
+      };
+    };
+  };
+  update_plan: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreatePlan"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Plan"];
+        };
+      };
+    };
+  };
+  list_projects: {
+    responses: {
+      /** @description Project list */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Project"][];
+        };
+      };
+    };
+  };
+  create_project: {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateProject"];
       };
     };
     responses: {
       /** @description Created */
       201: {
+        content: {
+          "application/json": components["schemas"]["ProjectCreated"];
+        };
+      };
+    };
+  };
+  get_project: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Project */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Project"];
+        };
+      };
+    };
+  };
+  update_project: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateProject"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Project"];
+        };
+      };
+    };
+  };
+  delete_project: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
         content: never;
       };
     };
   };
-  list_cases_doc: {
+  list_cases: {
     parameters: {
       query?: {
         /** @description Page size (max 200) */
@@ -567,11 +1533,13 @@ export interface operations {
     responses: {
       /** @description Paginated cases */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["Page_Case"];
+        };
       };
     };
   };
-  create_case_doc: {
+  create_case: {
     parameters: {
       path: {
         /** @description Project id */
@@ -580,17 +1548,89 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["CaseBody"];
+        "application/json": components["schemas"]["CreateCase"];
       };
     };
     responses: {
       /** @description Created */
       201: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["CaseCreated"];
+        };
       };
     };
   };
-  list_milestones_doc: {
+  list_config_groups: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    responses: {
+      /** @description Groups */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ConfigGroup"][];
+        };
+      };
+    };
+  };
+  create_config_group: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["NamedBody"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        content: {
+          "application/json": components["schemas"]["ConfigGroupCreated"];
+        };
+      };
+    };
+  };
+  list_folders: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    responses: {
+      /** @description Folders */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Folder"][];
+        };
+      };
+    };
+  };
+  create_folder: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateFolder"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        content: {
+          "application/json": components["schemas"]["FolderCreated"];
+        };
+      };
+    };
+  };
+  list_milestones: {
     parameters: {
       path: {
         project_id: string;
@@ -599,11 +1639,33 @@ export interface operations {
     responses: {
       /** @description Milestones */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["Milestone"][];
+        };
       };
     };
   };
-  list_plans_doc: {
+  create_milestone: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateMilestone"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        content: {
+          "application/json": components["schemas"]["MilestoneCreated"];
+        };
+      };
+    };
+  };
+  list_plans: {
     parameters: {
       path: {
         project_id: string;
@@ -612,24 +1674,33 @@ export interface operations {
     responses: {
       /** @description Plans */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["Plan"][];
+        };
       };
     };
   };
-  create_plan_doc: {
+  create_plan: {
     parameters: {
       path: {
         project_id: string;
       };
     };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreatePlan"];
+      };
+    };
     responses: {
       /** @description Created */
       201: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["PlanCreated"];
+        };
       };
     };
   };
-  report_summary_doc: {
+  report_summary: {
     parameters: {
       path: {
         project_id: string;
@@ -638,11 +1709,13 @@ export interface operations {
     responses: {
       /** @description Summary */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["ProjectReportSummary"];
+        };
       };
     };
   };
-  list_requirements_doc: {
+  list_requirements: {
     parameters: {
       path: {
         project_id: string;
@@ -651,11 +1724,33 @@ export interface operations {
     responses: {
       /** @description Requirements */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["Requirement"][];
+        };
       };
     };
   };
-  list_runs_doc: {
+  create_requirement: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateRequirement"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        content: {
+          "application/json": components["schemas"]["RequirementCreated"];
+        };
+      };
+    };
+  };
+  list_runs: {
     parameters: {
       query?: {
         /** @description Page size */
@@ -671,11 +1766,13 @@ export interface operations {
     responses: {
       /** @description Paginated runs */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["Page_Run"];
+        };
       };
     };
   };
-  create_run_doc: {
+  create_run: {
     parameters: {
       path: {
         /** @description Project id */
@@ -684,17 +1781,54 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["RunBody"];
+        "application/json": components["schemas"]["CreateRun"];
       };
     };
     responses: {
       /** @description Created */
       201: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["RunCreated"];
+        };
       };
     };
   };
-  list_webhooks_doc: {
+  list_shared_steps: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    responses: {
+      /** @description Shared steps */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SharedStep"][];
+        };
+      };
+    };
+  };
+  create_shared_step: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateSharedStep"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        content: {
+          "application/json": components["schemas"]["SharedStepCreated"];
+        };
+      };
+    };
+  };
+  list_webhooks: {
     parameters: {
       path: {
         project_id: string;
@@ -703,11 +1837,118 @@ export interface operations {
     responses: {
       /** @description Webhooks */
       200: {
+        content: {
+          "application/json": components["schemas"]["Webhook"][];
+        };
+      };
+    };
+  };
+  create_webhook: {
+    parameters: {
+      path: {
+        project_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateWebhook"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        content: {
+          "application/json": components["schemas"]["WebhookCreated"];
+        };
+      };
+    };
+  };
+  get_requirement: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Requirement */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Requirement"];
+        };
+      };
+    };
+  };
+  update_requirement: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateRequirement"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Requirement"];
+        };
+      };
+    };
+  };
+  delete_requirement: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
         content: never;
       };
     };
   };
-  get_result_doc: {
+  link_requirement_cases: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LinkCases"];
+      };
+    };
+    responses: {
+      /** @description Linked */
+      200: {
+        content: {
+          "application/json": components["schemas"]["LinkedCount"];
+        };
+      };
+    };
+  };
+  unlink_requirement_case: {
+    parameters: {
+      query: {
+        /** @description Case to unlink */
+        case_id: string;
+      };
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Unlinked */
+      204: {
+        content: never;
+      };
+    };
+  };
+  get_result: {
     parameters: {
       path: {
         /** @description Result id */
@@ -729,7 +1970,7 @@ export interface operations {
       };
     };
   };
-  list_result_artifacts_doc: {
+  list_result_artifacts: {
     parameters: {
       path: {
         /** @description Result id */
@@ -751,7 +1992,7 @@ export interface operations {
       };
     };
   };
-  upload_result_artifact_doc: {
+  upload_result_artifact: {
     parameters: {
       path: {
         /** @description Result id */
@@ -779,7 +2020,7 @@ export interface operations {
       };
     };
   };
-  download_result_artifact_doc: {
+  download_result_artifact: {
     parameters: {
       path: {
         /** @description Result id */
@@ -801,7 +2042,7 @@ export interface operations {
       };
     };
   };
-  delete_result_artifact_doc: {
+  delete_result_artifact: {
     parameters: {
       path: {
         /** @description Result id */
@@ -823,7 +2064,42 @@ export interface operations {
       };
     };
   };
-  list_run_clusters_doc: {
+  get_run: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Run */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Run"];
+        };
+      };
+    };
+  };
+  update_run: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateRun"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["Run"];
+        };
+      };
+    };
+  };
+  list_run_clusters: {
     parameters: {
       path: {
         /** @description Run id */
@@ -845,7 +2121,35 @@ export interface operations {
       };
     };
   };
-  bulk_results_doc: {
+  run_events_sse: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Server-sent event stream (text/event-stream) of run events */
+      200: {
+        content: never;
+      };
+    };
+  };
+  run_report_summary: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Run summary */
+      200: {
+        content: {
+          "application/json": components["schemas"]["RunReportSummary"];
+        };
+      };
+    };
+  };
+  bulk_ingest_results: {
     parameters: {
       path: {
         /** @description Run id */
@@ -872,7 +2176,7 @@ export interface operations {
       };
     };
   };
-  list_tests_doc: {
+  list_tests: {
     parameters: {
       path: {
         /** @description Run id */
@@ -882,27 +2186,79 @@ export interface operations {
     responses: {
       /** @description Tests in run */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["TestInRun"][];
+        };
       };
     };
   };
-  search_doc: {
+  search: {
     parameters: {
       query: {
         /** @description Search query */
         q: string;
+        /** @description Optional project filter */
+        project_id?: string;
       };
     };
     responses: {
       /** @description Results */
       200: {
         content: {
-          "application/json": components["schemas"]["SearchResponse"];
+          "application/json": components["schemas"]["SearchOut"];
         };
       };
     };
   };
-  create_result_doc: {
+  get_shared_step: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Shared step */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SharedStep"];
+        };
+      };
+    };
+  };
+  update_shared_step: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateSharedStep"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SharedStep"];
+        };
+      };
+    };
+  };
+  delete_shared_step: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
+        content: never;
+      };
+    };
+  };
+  create_result: {
     parameters: {
       path: {
         /** @description Test id */
@@ -929,7 +2285,40 @@ export interface operations {
       };
     };
   };
-  ping_webhook_doc: {
+  update_webhook: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateWebhook"];
+      };
+    };
+    responses: {
+      /** @description Updated */
+      200: {
+        content: {
+          "application/json": components["schemas"]["IdUpdated"];
+        };
+      };
+    };
+  };
+  delete_webhook: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
+        content: never;
+      };
+    };
+  };
+  ping_webhook_handler: {
     parameters: {
       path: {
         id: string;
