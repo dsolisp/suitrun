@@ -1,3 +1,8 @@
+/**
+ * SPA / mock workspace shapes. API wire types live in `@suitrun/api-client`
+ * (`components["schemas"]`); do not duplicate those here.
+ */
+
 export type Id = string
 
 export type ExecutionStatus =
@@ -169,36 +174,4 @@ export type DashboardStats = {
   requirementsCoveragePct: number
   recentRuns: TestRun[]
   statusBreakdown: Record<ExecutionStatus, number>
-}
-
-export type Page<T> = {
-  items: T[]
-  total: number
-  limit: number
-  offset: number
-}
-
-export type CreateRunRequest = {
-  name: string
-  planId?: Id
-  milestoneId?: Id
-  caseIds?: Id[]
-  case_ids?: Id[]
-  include_all?: boolean
-  assigneeId?: Id
-}
-
-export type LoginRequest = {
-  email: string
-  password: string
-}
-
-export type AuthSession = {
-  token: string
-  csrf_token?: string
-  user: User & {
-    display_name?: string
-    global_role?: string
-    permissions?: string[]
-  }
 }

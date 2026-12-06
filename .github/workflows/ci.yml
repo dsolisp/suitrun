@@ -41,19 +41,24 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/web
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: apps/web/package-lock.json
+          cache-dependency-path: |
+            apps/web/package-lock.json
+            packages/api-client/package-lock.json
+      # api-client deps must exist: web imports the package source (openapi-fetch resolves from there).
       - run: npm ci || npm install
+        working-directory: packages/api-client
+      - run: npm ci || npm install
+        working-directory: apps/web
       - run: npm run typecheck
+        working-directory: apps/web
       - run: npm run build
+        working-directory: apps/web
 
   api-client:
     runs-on: ubuntu-latest
@@ -67,4 +72,5 @@ jobs:
           node-version: "22"
       - run: npm install
       - run: npm run generate
+      - run: git diff --exit-code -- src/schema.ts
       - run: npm run typecheck

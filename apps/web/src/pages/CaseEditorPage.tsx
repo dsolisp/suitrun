@@ -135,7 +135,10 @@ export function CaseEditorPage() {
 
     try {
       try {
-        await api.updateCase(initial.projectId, initial.id, payload)
+        await api.updateCase(initial.id, {
+          title: payload.title,
+          priority: payload.priority,
+        })
       } catch (err) {
         if (!(err instanceof ApiError)) throw err
       }
