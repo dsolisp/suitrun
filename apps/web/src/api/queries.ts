@@ -174,6 +174,20 @@ export function useOverrideClusterLabel(runId: string) {
   )
 }
 
+export function useOverrideVisual(runId: string, clusterId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: {
+      resultId: string
+      body: Schemas['OverrideVisual']
+    }) => api.overrideVisual(input.resultId, input.body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.cluster(clusterId) })
+      void qc.invalidateQueries({ queryKey: keys.runClusters(runId) })
+    },
+  })
+}
+
 export function useCreateClusterDefect(runId: string) {
   return useClusterMutation<Schemas['CreateClusterDefect']>(
     runId,

@@ -2874,7 +2874,7 @@
         ],
         "responses": {
           "201": {
-            "description": "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other) and file. Maximum file size is 64 MiB.",
+            "description": "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other | baseline | actual) and file. Maximum file size is 64 MiB.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2997,6 +2997,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/results/{id}/visual/override": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "operationId": "override_visual",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OverrideVisual"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Override stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverrideVisualResponse"
                 }
               }
             }
@@ -4388,6 +4434,16 @@
           "test_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "visual": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisualTriage"
+              }
+            ]
           }
         }
       },
@@ -5456,6 +5512,36 @@
           "label_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "OverrideVisual": {
+        "type": "object",
+        "required": [
+          "verdict"
+        ],
+        "properties": {
+          "rationale": {
+            "type": "string"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/VisualVerdict"
+          }
+        }
+      },
+      "OverrideVisualResponse": {
+        "type": "object",
+        "required": [
+          "result_id",
+          "verdict"
+        ],
+        "properties": {
+          "result_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/VisualVerdict"
           }
         }
       },
@@ -7251,6 +7337,16 @@
           "test_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "visual": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisualTriage"
+              }
+            ]
           }
         }
       },
@@ -7700,6 +7796,70 @@
             ]
           }
         }
+      },
+      "VisualTriage": {
+        "type": "object",
+        "required": [
+          "diff_ratio",
+          "model_rationale",
+          "override_rationale"
+        ],
+        "properties": {
+          "diff_ratio": {
+            "type": "number",
+            "format": "double"
+          },
+          "effective_verdict": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisualVerdict"
+              }
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_rationale": {
+            "type": "string"
+          },
+          "model_verdict": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisualVerdict"
+              }
+            ]
+          },
+          "override_rationale": {
+            "type": "string"
+          },
+          "override_verdict": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisualVerdict"
+              }
+            ]
+          }
+        }
+      },
+      "VisualVerdict": {
+        "type": "string",
+        "enum": [
+          "no_change",
+          "regression",
+          "noise"
+        ]
       },
       "Webhook": {
         "type": "object",

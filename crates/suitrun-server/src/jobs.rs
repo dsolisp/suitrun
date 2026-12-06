@@ -15,6 +15,7 @@
 //! [`KIND_WEBHOOK_DELIVERY`] (issue #33).
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -36,6 +37,9 @@ pub const MAX_ATTEMPTS: i32 = 5;
 
 /// Payload is `{ "run_id": "<uuid>" }`.
 pub const KIND_TRIAGE: &str = "triage";
+
+/// Payload is `{ "result_id": "<uuid>" }`.
+pub const KIND_VISUAL_TRIAGE: &str = "visual_triage";
 
 /// Payload is `{ webhook_id, delivery_id, event, body }`.
 pub const KIND_WEBHOOK_DELIVERY: &str = "webhook_delivery";
@@ -63,6 +67,7 @@ pub struct ClaimedJob {
 pub struct WorkerClients {
     pub http: reqwest::Client,
     pub ai: AiConfig,
+    pub attachment_dir: PathBuf,
 }
 
 impl WorkerClients {
@@ -70,14 +75,16 @@ impl WorkerClients {
         Self {
             http: state.http.clone(),
             ai: state.config.ai.clone(),
+            attachment_dir: state.config.attachment_dir.clone(),
         }
     }
 
     #[cfg(test)]
-    pub fn for_tests(http: reqwest::Client) -> Self {
+    pub fn for_tests(http: reqwest::Client, attachment_dir: PathBuf) -> Self {
         Self {
             http,
             ai: AiConfig::default(),
+            attachment_dir,
         }
     }
 }
@@ -108,9 +115,13 @@ impl JobContext {
 /// Claim and run due jobs with a default AI-off client (integration tests).
 #[cfg(test)]
 pub async fn run_once_for_tests(pool: &PgPool, http: &reqwest::Client) -> usize {
-    run_once(pool, &WorkerClients::for_tests(http.clone()), 10)
-        .await
-        .unwrap()
+    run_once(
+        pool,
+        &WorkerClients::for_tests(http.clone(), std::env::temp_dir()),
+        10,
+    )
+    .await
+    .unwrap()
 }
 
 /// Why a handler did not finish the job.
@@ -185,6 +196,7 @@ pub fn job_transition(result: &Result<(), JobError>, attempts: i32) -> JobTransi
 async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
     match ctx.kind.as_str() {
         KIND_TRIAGE => triage_handler(ctx).await,
+        KIND_VISUAL_TRIAGE => visual_triage_handler(ctx).await,
         KIND_WEBHOOK_DELIVERY => crate::webhooks::deliver_job(ctx).await,
         #[cfg(test)]
         KIND_TEST_ALWAYS_RETRY => Err(JobError::retry("database unavailable")),
@@ -218,6 +230,30 @@ where
     .bind(KIND_TRIAGE)
     .bind(&payload)
     .bind(run_id.to_string())
+    .fetch_optional(executor)
+    .await
+}
+
+/// Insert a `visual_triage` job for `result_id` unless one is already active.
+pub async fn enqueue_visual_triage<'c, E>(
+    executor: E,
+    result_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+{
+    let payload = json!({ "result_id": result_id });
+    sqlx::query_scalar(
+        r#"
+        INSERT INTO job_queue (kind, payload, dedupe_key)
+        VALUES ($1, $2, $3)
+        ON CONFLICT DO NOTHING
+        RETURNING id
+        "#,
+    )
+    .bind(KIND_VISUAL_TRIAGE)
+    .bind(&payload)
+    .bind(result_id.to_string())
     .fetch_optional(executor)
     .await
 }
@@ -321,6 +357,30 @@ async fn triage_handler(ctx: JobContext) -> Result<(), JobError> {
     crate::triage::triage_run(&ctx.pool, run_id).await?;
     crate::labeling::label_run(&ctx.pool, &ctx.clients.http, &ctx.clients.ai, run_id).await;
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct VisualTriagePayload {
+    result_id: Uuid,
+}
+
+async fn visual_triage_handler(ctx: JobContext) -> Result<(), JobError> {
+    let VisualTriagePayload { result_id } = serde_json::from_value(ctx.payload)
+        .map_err(|e| JobError::permanent(format!("visual_triage payload: {e}")))?;
+    crate::visual::triage_result(
+        &ctx.pool,
+        &ctx.clients.attachment_dir,
+        &ctx.clients.http,
+        &ctx.clients.ai,
+        result_id,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::error::AppError::NotFound | crate::error::AppError::BadRequest(_) => {
+            JobError::permanent(e.to_string())
+        }
+        other => JobError::retry(other.to_string()),
+    })
 }
 
 /// Claim up to `limit` due jobs. The row lock is held until `running` is committed.

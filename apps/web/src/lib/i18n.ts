@@ -163,6 +163,10 @@ const resources = {
         flakeCandidate: 'flaky candidate',
         consistentlyFailing: 'consistently failing',
         defectUrl: 'URL',
+        visualVerdict: 'Visual verdict',
+        visualPending: 'Visual triage pending…',
+        visualOverride: 'Override visual',
+        confirmVisualOverride: 'Confirm visual verdict override',
       },
       plans: {
         title: 'Test plans',

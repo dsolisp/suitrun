@@ -18,7 +18,7 @@ Work is tracked in GitHub issues under one epic, labeled by phase (GitHub milest
 | `phase-1: data` | Richer results + artifacts, CLI ingest, API integration tests, real job worker, queue locking fix |
 | `phase-2: triage` | Clustering + flake rate, LLM labeling, Triage UI, evaluation + shadow mode |
 | `phase-3: mcp` | Spec-compliant stateless MCP server (2026-07-28) |
-| `later` | Spec-to-test with Playwright agents, PR test selection, visual + VLM triage |
+| `later` | Spec-to-test with Playwright agents; PR test selection and visual + VLM triage are shipped |
 
 ## Principles (short form)
 

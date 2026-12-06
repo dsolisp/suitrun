@@ -119,6 +119,10 @@ pub enum ArtifactKind {
     Video,
     Log,
     Other,
+    /// Visual-triage baseline screenshot (`kind=baseline`).
+    Baseline,
+    /// Visual-triage candidate screenshot (`kind=actual`).
+    Actual,
 }
 
 impl ArtifactKind {
@@ -129,6 +133,8 @@ impl ArtifactKind {
             Self::Video => "video",
             Self::Log => "log",
             Self::Other => "other",
+            Self::Baseline => "baseline",
+            Self::Actual => "actual",
         }
     }
 
@@ -140,6 +146,8 @@ impl ArtifactKind {
             "video" => Ok(Self::Video),
             "log" => Ok(Self::Log),
             "other" => Ok(Self::Other),
+            "baseline" => Ok(Self::Baseline),
+            "actual" => Ok(Self::Actual),
             "" => Err(ArtifactKindError::Required),
             _ => Err(ArtifactKindError::Unknown),
         }
@@ -155,12 +163,12 @@ pub enum ArtifactKindError {
 impl std::fmt::Display for ArtifactKindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Required => {
-                f.write_str("kind is required (screenshot, trace, video, log, or other)")
-            }
-            Self::Unknown => {
-                f.write_str("kind must be one of: screenshot, trace, video, log, other")
-            }
+            Self::Required => f.write_str(
+                "kind is required (screenshot, trace, video, log, other, baseline, or actual)",
+            ),
+            Self::Unknown => f.write_str(
+                "kind must be one of: screenshot, trace, video, log, other, baseline, actual",
+            ),
         }
     }
 }

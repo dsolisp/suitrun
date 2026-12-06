@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CreateDefectAction } from '@/components/triage/CreateDefectAction'
 import { OverrideLabelAction } from '@/components/triage/OverrideLabelAction'
 import { SuggestQuarantineAction } from '@/components/triage/SuggestQuarantineAction'
+import { VisualEvidence } from '@/components/triage/VisualEvidence'
 import { labelCaption } from '@/components/triage/labels'
 
 type Props = {
@@ -163,6 +164,13 @@ export function ClusterDetailPanel({ runId, clusterId }: Props) {
                     ))}
                   </div>
                 ) : null}
+                <VisualEvidence
+                  runId={runId}
+                  clusterId={clusterId}
+                  resultId={m.result_id}
+                  artifacts={arts}
+                  visual={m.visual}
+                />
               </div>
             )
           })}

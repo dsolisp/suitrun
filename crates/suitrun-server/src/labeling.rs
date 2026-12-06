@@ -104,7 +104,7 @@ pub fn validate_suggestion(s: &LabelSuggestion, text: &str) -> Result<(), Valida
 }
 
 #[derive(Debug, Error)]
-enum AdapterError {
+pub(crate) enum AdapterError {
     #[error("ai http: {0}")]
     Http(#[from] reqwest::Error),
     #[error("ai status {status}: {body}")]
@@ -128,11 +128,13 @@ impl From<AdapterError> for AppError {
     }
 }
 
-async fn chat_json<T: DeserializeOwned>(
+/// OpenAI-compatible chat/completions. `user` is the message `content` value
+/// (string for text, or a multimodal content-part array for vision).
+pub(crate) async fn chat_json<T: DeserializeOwned>(
     http: &reqwest::Client,
     ai: &AiConfig,
     system: &str,
-    user: &str,
+    user: Value,
 ) -> Result<(T, Value), AdapterError> {
     let mut req = http
         .post(format!("{}/chat/completions", ai.base_url))
@@ -214,7 +216,7 @@ pub async fn draft_case(
     for (i, c) in similar.iter().enumerate() {
         writeln!(user, "--- similar case {i}: {} ---\n{}", c.title, c.summary).unwrap();
     }
-    let (body, _) = chat_json::<DraftBody>(http, ai, DRAFT_SYSTEM, &user).await?;
+    let (body, _) = chat_json::<DraftBody>(http, ai, DRAFT_SYSTEM, json!(user)).await?;
     if body.steps.is_empty()
         || body
             .steps
@@ -323,7 +325,7 @@ async fn label_one(
     } else {
         let mut retried = false;
         let (suggestion, raw) = loop {
-            let (s, r) = chat_json::<LabelSuggestion>(http, ai, SYSTEM, &user).await?;
+            let (s, r) = chat_json::<LabelSuggestion>(http, ai, SYSTEM, json!(user)).await?;
             match validate_suggestion(&s, &failure_text) {
                 Ok(()) => break (s, r),
                 Err(e) if retried => return Err(e.into()),

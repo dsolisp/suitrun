@@ -176,6 +176,14 @@ export const api = {
       }),
     ),
 
+  overrideVisual: (id: string, body: Schemas['OverrideVisual']) =>
+    unwrap(
+      client.POST('/api/v1/results/{id}/visual/override', {
+        params: { path: { id } },
+        body,
+      }),
+    ),
+
   projectReportSummary: (projectId: string) =>
     unwrap(
       client.GET('/api/v1/projects/{project_id}/reports/summary', {

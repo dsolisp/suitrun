@@ -158,6 +158,9 @@ export interface paths {
     get: operations["download_result_artifact"];
     delete: operations["delete_result_artifact"];
   };
+  "/api/v1/results/{id}/visual/override": {
+    post: operations["override_visual"];
+  };
   "/api/v1/runs/{id}": {
     get: operations["get_run"];
     put: operations["update_run"];
@@ -405,6 +408,7 @@ export interface components {
       status: string;
       /** Format: uuid */
       test_id: string;
+      visual?: null | components["schemas"]["VisualTriage"];
     };
     ClusterRecord: {
       /** Format: date-time */
@@ -710,6 +714,15 @@ export interface components {
       label: components["schemas"]["Label"];
       /** Format: uuid */
       label_id: string;
+    };
+    OverrideVisual: {
+      rationale?: string;
+      verdict: components["schemas"]["VisualVerdict"];
+    };
+    OverrideVisualResponse: {
+      /** Format: uuid */
+      result_id: string;
+      verdict: components["schemas"]["VisualVerdict"];
     };
     Page_AdminUser: {
       items: {
@@ -1233,6 +1246,7 @@ export interface components {
       status: string;
       /** Format: uuid */
       test_id: string;
+      visual?: null | components["schemas"]["VisualTriage"];
     };
     Run: {
       build_label: string;
@@ -1361,6 +1375,18 @@ export interface components {
       name?: string | null;
       status?: string | null;
     };
+    VisualTriage: {
+      /** Format: double */
+      diff_ratio: number;
+      effective_verdict?: null | components["schemas"]["VisualVerdict"];
+      model?: string | null;
+      model_rationale: string;
+      model_verdict?: null | components["schemas"]["VisualVerdict"];
+      override_rationale: string;
+      override_verdict?: null | components["schemas"]["VisualVerdict"];
+    };
+    /** @enum {string} */
+    VisualVerdict: "no_change" | "regression" | "noise";
     Webhook: {
       /** Format: date-time */
       created_at: string;
@@ -2620,7 +2646,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Uploaded. Multipart fields: kind (screenshot | trace | video | log | other) and file. Maximum file size is 64 MiB. */
+      /** @description Uploaded. Multipart fields: kind (screenshot | trace | video | log | other | baseline | actual) and file. Maximum file size is 64 MiB. */
       201: {
         content: {
           "application/json": components["schemas"]["ResultArtifactRecord"];
@@ -2680,6 +2706,26 @@ export interface operations {
       404: {
         content: {
           "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  override_visual: {
+    parameters: {
+      path: {
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["OverrideVisual"];
+      };
+    };
+    responses: {
+      /** @description Override stored */
+      200: {
+        content: {
+          "application/json": components["schemas"]["OverrideVisualResponse"];
         };
       };
     };

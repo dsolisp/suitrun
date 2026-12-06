@@ -362,7 +362,7 @@ pub struct ClusterRecord {
     pub label_status: LabelStatus,
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClusterMemberRecord {
     pub result_id: Uuid,
     pub test_id: Uuid,
@@ -371,8 +371,9 @@ pub struct ClusterMemberRecord {
     pub status: String,
     pub attempt: Option<i32>,
     pub error_signature: Option<String>,
-    #[sqlx(json(nullable))]
     pub raw_failure: Option<RawFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual: Option<crate::visual::VisualTriage>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -571,7 +572,18 @@ pub(crate) async fn get_cluster(
     else {
         return Err(AppError::NotFound);
     };
-    let members = sqlx::query_as::<_, ClusterMemberRecord>(
+    #[derive(sqlx::FromRow)]
+    struct MemberRow {
+        result_id: Uuid,
+        test_id: Uuid,
+        case_title: String,
+        external_key: String,
+        status: String,
+        attempt: Option<i32>,
+        error_signature: Option<String>,
+        raw_failure: Option<serde_json::Value>,
+    }
+    let rows = sqlx::query_as::<_, MemberRow>(
         r#"
         SELECT r.id AS result_id, r.test_id, c.title AS case_title, c.external_key,
                r.status, r.attempt, r.error_signature, r.raw_failure
@@ -586,6 +598,28 @@ pub(crate) async fn get_cluster(
     .bind(id)
     .fetch_all(&state.db)
     .await?;
+    let mut members = Vec::with_capacity(rows.len());
+    for row in rows {
+        let raw_failure = match row.raw_failure {
+            Some(value) if !value.is_null() => Some(
+                serde_json::from_value(value)
+                    .map_err(|e| AppError::Anyhow(anyhow::anyhow!("stored raw_failure: {e}")))?,
+            ),
+            _ => None,
+        };
+        let visual = crate::visual::load_for_result(&state.db, row.result_id).await?;
+        members.push(ClusterMemberRecord {
+            result_id: row.result_id,
+            test_id: row.test_id,
+            case_title: row.case_title,
+            external_key: row.external_key,
+            status: row.status,
+            attempt: row.attempt,
+            error_signature: row.error_signature,
+            raw_failure,
+            visual,
+        });
+    }
     let artifacts = sqlx::query_as::<_, ClusterArtifactRef>(
         r#"
         SELECT a.id, a.result_id, a.kind, a.filename

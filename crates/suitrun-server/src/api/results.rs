@@ -35,6 +35,8 @@ pub struct ResultRecord {
     /// Retry number. `1` is the first execution; `0` is accepted.
     pub attempt: Option<i32>,
     pub raw_failure: Option<RawFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual: Option<crate::visual::VisualTriage>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -77,6 +79,7 @@ impl ResultRow {
             branch: self.branch,
             attempt: self.attempt,
             raw_failure,
+            visual: None,
         })
     }
 }
@@ -275,7 +278,9 @@ pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultR
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
-    row.ok_or(AppError::NotFound)?.into_record()
+    let mut record = row.ok_or(AppError::NotFound)?.into_record()?;
+    record.visual = crate::visual::load_for_result(&state.db, id).await?;
+    Ok(record)
 }
 
 #[utoipa::path(get, path = "/api/v1/results/{id}", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id")),
@@ -548,7 +553,7 @@ pub struct AttachmentCreated {
 }
 
 #[utoipa::path(post, path = "/api/v1/results/{id}/artifacts", tag = "artifacts", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id")),
-    responses( (status = 201, description = "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other) and file. Maximum file size is 64 MiB.", body = ResultArtifactRecord), (status = 400, description = "Invalid kind or empty file", body = crate::error::ErrorBody), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
+    responses( (status = 201, description = "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other | baseline | actual) and file. Maximum file size is 64 MiB.", body = ResultArtifactRecord), (status = 400, description = "Invalid kind or empty file", body = crate::error::ErrorBody), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn upload_result_artifact(
     State(state): State<AppState>,
     user: ResultsEdit,
@@ -633,7 +638,49 @@ pub(crate) async fn upload_result_artifact(
     .fetch_one(&state.db)
     .await?;
 
+    if matches!(kind, "baseline" | "actual") {
+        let ready: bool = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT kind) = 2 FROM result_artifacts \
+             WHERE result_id = $1 AND kind IN ('baseline', 'actual')",
+        )
+        .bind(result_id)
+        .fetch_one(&state.db)
+        .await?;
+        if ready {
+            let _ = crate::jobs::enqueue_visual_triage(&state.db, result_id).await;
+        }
+    }
+
     Ok((StatusCode::CREATED, Json(row)))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct OverrideVisual {
+    pub verdict: crate::visual::VisualVerdict,
+    #[serde(default)]
+    pub rationale: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct OverrideVisualResponse {
+    pub result_id: Uuid,
+    pub verdict: crate::visual::VisualVerdict,
+}
+
+#[utoipa::path(post, path = "/api/v1/results/{id}/visual/override", tag = "ai", security(("bearer" = [])),
+    params(("id" = Uuid, Path)), request_body = OverrideVisual,
+    responses((status = 200, description = "Override stored", body = OverrideVisualResponse)))]
+pub(crate) async fn override_visual(
+    State(state): State<AppState>,
+    user: CasesEdit,
+    Path(id): Path<Uuid>,
+    Json(body): Json<OverrideVisual>,
+) -> AppResult<Json<OverrideVisualResponse>> {
+    crate::visual::override_verdict(&state.db, id, user.id, body.verdict, &body.rationale).await?;
+    Ok(Json(OverrideVisualResponse {
+        result_id: id,
+        verdict: body.verdict,
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/results/{id}/artifacts", tag = "artifacts", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id"), ListQuery),
