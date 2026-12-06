@@ -373,6 +373,9 @@ pub struct ClusterMemberRecord {
     pub error_signature: Option<String>,
     #[sqlx(json(nullable))]
     pub raw_failure: Option<RawFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(json(nullable))]
+    pub visual: Option<crate::visual::VisualTriage>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -571,18 +574,21 @@ pub(crate) async fn get_cluster(
     else {
         return Err(AppError::NotFound);
     };
-    let members = sqlx::query_as::<_, ClusterMemberRecord>(
+    let members: Vec<ClusterMemberRecord> = sqlx::query_as(&format!(
         r#"
         SELECT r.id AS result_id, r.test_id, c.title AS case_title, c.external_key,
-               r.status, r.attempt, r.error_signature, r.raw_failure
+               r.status, r.attempt, r.error_signature, r.raw_failure,
+               {visual} AS visual
         FROM result_cluster_members m
         JOIN results r ON r.id = m.result_id
         JOIN tests t ON t.id = r.test_id
         JOIN cases c ON c.id = t.case_id
+        LEFT JOIN result_visual_triage v ON v.result_id = r.id
         WHERE m.cluster_id = $1
         ORDER BY r.created_at, r.id
         "#,
-    )
+        visual = crate::visual::VISUAL_JSON_SELECT,
+    ))
     .bind(id)
     .fetch_all(&state.db)
     .await?;

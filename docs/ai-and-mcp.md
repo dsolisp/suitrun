@@ -19,6 +19,12 @@ Read clusters (with effective labels) via `GET /api/v1/runs/{id}/clusters` and `
 
 Gold-set format, local eval (`cargo test -p suitrun triage_gold_eval -- --nocapture`), and how to grow fixtures: [`triage-evaluation.md`](triage-evaluation.md).
 
+## Visual diff + local VLM (optional)
+
+Upload two screenshots on a result with artifact `kind` **`baseline`** and **`actual`**. When both exist, a `visual_triage` job runs a deterministic pixel diff (`image` crate). Identical / below-threshold diffs store `no_change` and **do not** call a model. On a real change, Suitrun crops the changed region (padded, downscaled) and asks the same OpenAI-compatible adapter (vision content parts). Suggested local models: `qwen2.5vl:7b` or `qwen3-vl:8b` via Ollama (`SUITRUN_AI_*`).
+
+Verdicts: `no_change` | `regression` | `noise`. Stored on `result_visual_triage` and returned on `GET /api/v1/results/{id}` as `visual` (`effective_verdict` prefers a human override). Override: `POST /api/v1/results/{id}/visual/override`. When `SUITRUN_AI_ENABLED` is off, the pixel diff still runs and stores a diff-only row (null model verdict). **Never** auto-pass/fail from the VLM or the pixel assist — result status is unchanged.
+
 ## AI draft case
 
 `POST /api/v1/ai/draft-case` calls the **same** OpenAI-compatible adapter as triage (`SUITRUN_AI_*`).

@@ -21,7 +21,7 @@ pub(crate) mod projects;
 pub(crate) mod reports;
 pub(crate) mod results;
 pub(crate) mod runs;
-mod storage;
+pub(crate) mod storage;
 
 pub use cases::{Case, CaseCreated, CaseStepInput, CaseVersionCreated, CreateCase};
 pub use plans::{CreatePlan, Plan, PlanCreated};
@@ -235,6 +235,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/results/{id}",
         "/results/{id}/artifacts",
         "/results/{id}/artifacts/{artifact_id}",
+        "/results/{id}/visual/override",
         "/projects/{project_id}/plans",
         "/plans/{id}",
         "/projects/{project_id}/configuration-groups",
@@ -411,6 +412,10 @@ fn routes() -> Router<AppState> {
 fn result_evidence_router() -> Router<AppState> {
     Router::new()
         .route("/results/{id}", get(results::get_result))
+        .route(
+            "/results/{id}/visual/override",
+            post(results::override_visual),
+        )
         .route(
             "/results/{id}/artifacts",
             post(results::upload_result_artifact).get(results::list_result_artifacts),

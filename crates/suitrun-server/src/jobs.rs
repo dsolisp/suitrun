@@ -15,6 +15,7 @@
 //! [`KIND_WEBHOOK_DELIVERY`] (issue #33).
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -36,6 +37,9 @@ pub const MAX_ATTEMPTS: i32 = 5;
 
 /// Payload is `{ "run_id": "<uuid>" }`.
 pub const KIND_TRIAGE: &str = "triage";
+
+/// Payload is `{ "result_id": "<uuid>" }`.
+pub const KIND_VISUAL_TRIAGE: &str = "visual_triage";
 
 /// Payload is `{ webhook_id, delivery_id, event, body }`.
 pub const KIND_WEBHOOK_DELIVERY: &str = "webhook_delivery";
@@ -63,6 +67,7 @@ pub struct ClaimedJob {
 pub struct WorkerClients {
     pub http: reqwest::Client,
     pub ai: AiConfig,
+    pub attachment_dir: PathBuf,
 }
 
 impl WorkerClients {
@@ -70,14 +75,16 @@ impl WorkerClients {
         Self {
             http: state.http.clone(),
             ai: state.config.ai.clone(),
+            attachment_dir: state.config.attachment_dir.clone(),
         }
     }
 
     #[cfg(test)]
-    pub fn for_tests(http: reqwest::Client) -> Self {
+    pub fn for_tests(http: reqwest::Client, attachment_dir: PathBuf) -> Self {
         Self {
             http,
             ai: AiConfig::default(),
+            attachment_dir,
         }
     }
 }
@@ -105,12 +112,10 @@ impl JobContext {
     }
 }
 
-/// Claim and run due jobs with a default AI-off client (integration tests).
+/// Claim and run due jobs (integration tests). Pass clients from `from_state` / `for_tests`.
 #[cfg(test)]
-pub async fn run_once_for_tests(pool: &PgPool, http: &reqwest::Client) -> usize {
-    run_once(pool, &WorkerClients::for_tests(http.clone()), 10)
-        .await
-        .unwrap()
+pub async fn run_once_for_tests(pool: &PgPool, clients: &WorkerClients) -> usize {
+    run_once(pool, clients, 10).await.unwrap()
 }
 
 /// Why a handler did not finish the job.
@@ -185,6 +190,7 @@ pub fn job_transition(result: &Result<(), JobError>, attempts: i32) -> JobTransi
 async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
     match ctx.kind.as_str() {
         KIND_TRIAGE => triage_handler(ctx).await,
+        KIND_VISUAL_TRIAGE => visual_triage_handler(ctx).await,
         KIND_WEBHOOK_DELIVERY => crate::webhooks::deliver_job(ctx).await,
         #[cfg(test)]
         KIND_TEST_ALWAYS_RETRY => Err(JobError::retry("database unavailable")),
@@ -200,13 +206,15 @@ async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
     }
 }
 
-/// Insert a `triage` job for `run_id` unless one is already `pending` or `running`.
-/// Returns the new id, or `None` when the active row already exists.
-pub async fn enqueue_triage<'c, E>(executor: E, run_id: Uuid) -> Result<Option<Uuid>, sqlx::Error>
+async fn enqueue_deduped<'c, E>(
+    executor: E,
+    kind: &str,
+    payload: Value,
+    dedupe_key: String,
+) -> Result<Option<Uuid>, sqlx::Error>
 where
     E: sqlx::Executor<'c, Database = sqlx::Postgres>,
 {
-    let payload = json!({ "run_id": run_id });
     sqlx::query_scalar(
         r#"
         INSERT INTO job_queue (kind, payload, dedupe_key)
@@ -215,10 +223,48 @@ where
         RETURNING id
         "#,
     )
-    .bind(KIND_TRIAGE)
+    .bind(kind)
     .bind(&payload)
-    .bind(run_id.to_string())
+    .bind(dedupe_key)
     .fetch_optional(executor)
+    .await
+}
+
+/// Insert a `triage` job for `run_id` unless one is already `pending` or `running`.
+pub async fn enqueue_triage<'c, E>(executor: E, run_id: Uuid) -> Result<Option<Uuid>, sqlx::Error>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+{
+    enqueue_deduped(
+        executor,
+        KIND_TRIAGE,
+        json!({ "run_id": run_id }),
+        run_id.to_string(),
+    )
+    .await
+}
+
+/// Enqueue `visual_triage` when both baseline and actual artifacts exist.
+pub async fn enqueue_visual_triage_if_ready(
+    pool: &PgPool,
+    result_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let ready: bool = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT kind) = 2 FROM result_artifacts \
+         WHERE result_id = $1 AND kind IN ('baseline', 'actual')",
+    )
+    .bind(result_id)
+    .fetch_one(pool)
+    .await?;
+    if !ready {
+        return Ok(None);
+    }
+    enqueue_deduped(
+        pool,
+        KIND_VISUAL_TRIAGE,
+        json!({ "result_id": result_id }),
+        result_id.to_string(),
+    )
     .await
 }
 
@@ -321,6 +367,30 @@ async fn triage_handler(ctx: JobContext) -> Result<(), JobError> {
     crate::triage::triage_run(&ctx.pool, run_id).await?;
     crate::labeling::label_run(&ctx.pool, &ctx.clients.http, &ctx.clients.ai, run_id).await;
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct VisualTriagePayload {
+    result_id: Uuid,
+}
+
+async fn visual_triage_handler(ctx: JobContext) -> Result<(), JobError> {
+    let VisualTriagePayload { result_id } = serde_json::from_value(ctx.payload)
+        .map_err(|e| JobError::permanent(format!("visual_triage payload: {e}")))?;
+    crate::visual::triage_result(
+        &ctx.pool,
+        &ctx.clients.attachment_dir,
+        &ctx.clients.http,
+        &ctx.clients.ai,
+        result_id,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::error::AppError::NotFound | crate::error::AppError::BadRequest(_) => {
+            JobError::permanent(e.to_string())
+        }
+        other => JobError::retry(other.to_string()),
+    })
 }
 
 /// Claim up to `limit` due jobs. The row lock is held until `running` is committed.
@@ -596,7 +666,7 @@ mod tests {
             .any(|id| first_ids.contains(id) || second_ids.contains(id)));
     });
 
-    db_test!(unhandled_kind_is_failed_not_done, |pool, _dir| {
+    db_test!(unhandled_kind_is_failed_not_done, |pool, dir| {
         let id = insert_job(&pool, "mystery", "pending", 0, "now()", "NULL", "{}").await;
         let pending_finish = finish_claimed_job(&pool, id, &job_transition(&Ok(()), 0))
             .await
@@ -607,7 +677,8 @@ mod tests {
         );
 
         let http = state::http_client();
-        let n = run_once_for_tests(&pool, &http).await;
+        let clients = WorkerClients::for_tests(http, dir.clone());
+        let n = run_once_for_tests(&pool, &clients).await;
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
@@ -616,7 +687,7 @@ mod tests {
         assert!(last_error.contains("unknown job kind"));
         assert!(last_error.contains("mystery"));
 
-        let again = run_once_for_tests(&pool, &http).await;
+        let again = run_once_for_tests(&pool, &clients).await;
         assert_eq!(again, 0);
     });
 
@@ -667,12 +738,13 @@ mod tests {
         assert_ne!(claimed[0].id, exhausted);
     });
 
-    db_test!(triage_handler_marks_an_existing_run_done, |pool, _dir| {
+    db_test!(triage_handler_marks_an_existing_run_done, |pool, dir| {
         let run_id = insert_run(&pool, "closed").await;
         let job_id = enqueue_triage(&pool, run_id).await.unwrap().unwrap();
 
         let http = state::http_client();
-        let n = run_once_for_tests(&pool, &http).await;
+        let clients = WorkerClients::for_tests(http, dir.clone());
+        let n = run_once_for_tests(&pool, &clients).await;
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, job_id).await;
         assert_eq!(status, "done");
@@ -692,11 +764,11 @@ mod tests {
         .unwrap();
         assert_eq!(audits, 1);
 
-        let again = run_once_for_tests(&pool, &http).await;
+        let again = run_once_for_tests(&pool, &clients).await;
         assert_eq!(again, 0);
     });
 
-    db_test!(triage_rejects_a_bad_payload_without_retry, |pool, _dir| {
+    db_test!(triage_rejects_a_bad_payload_without_retry, |pool, dir| {
         let missing = insert_job(&pool, KIND_TRIAGE, "pending", 0, "now()", "NULL", "{}").await;
         let malformed = insert_job(
             &pool,
@@ -721,7 +793,8 @@ mod tests {
         .await;
 
         let http = state::http_client();
-        let n = run_once_for_tests(&pool, &http).await;
+        let clients = WorkerClients::for_tests(http, dir.clone());
+        let n = run_once_for_tests(&pool, &clients).await;
         assert_eq!(n, 3);
 
         let (status, attempts, last_error) = job_row(&pool, missing).await;
@@ -740,11 +813,11 @@ mod tests {
         make_due(&pool, missing).await;
         make_due(&pool, malformed).await;
         make_due(&pool, missing_run).await;
-        let again = run_once_for_tests(&pool, &http).await;
+        let again = run_once_for_tests(&pool, &clients).await;
         assert_eq!(again, 0, "permanent failures must not be claimed again");
     });
 
-    db_test!(retryable_handler_backs_off_then_stops, |pool, _dir| {
+    db_test!(retryable_handler_backs_off_then_stops, |pool, dir| {
         let id = insert_job(
             &pool,
             KIND_TEST_ALWAYS_RETRY,
@@ -756,9 +829,10 @@ mod tests {
         )
         .await;
         let http = state::http_client();
+        let clients = WorkerClients::for_tests(http, dir.clone());
 
         for attempt in 1..MAX_ATTEMPTS {
-            let n = run_once_for_tests(&pool, &http).await;
+            let n = run_once_for_tests(&pool, &clients).await;
             assert_eq!(n, 1, "attempt {attempt} should claim the job");
             let (status, attempts, last_error) = job_row(&pool, id).await;
             assert_eq!(status, "pending");
@@ -771,7 +845,7 @@ mod tests {
                 "attempt {attempt} delay {delay}s, expected about {expected}s"
             );
 
-            let skipped = run_once_for_tests(&pool, &http).await;
+            let skipped = run_once_for_tests(&pool, &clients).await;
             assert_eq!(
                 skipped, 0,
                 "a backed-off job must not be claimed immediately"
@@ -779,7 +853,7 @@ mod tests {
             make_due(&pool, id).await;
         }
 
-        let n = run_once_for_tests(&pool, &http).await;
+        let n = run_once_for_tests(&pool, &clients).await;
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
@@ -789,14 +863,14 @@ mod tests {
         assert!(last_error.contains("stopped after 5 attempts"));
 
         make_due(&pool, id).await;
-        let again = run_once_for_tests(&pool, &http).await;
+        let again = run_once_for_tests(&pool, &clients).await;
         assert_eq!(again, 0);
         let (status, attempts, _) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
         assert_eq!(attempts, MAX_ATTEMPTS);
     });
 
-    db_test!(retryable_handler_succeeds_before_the_cap, |pool, _dir| {
+    db_test!(retryable_handler_succeeds_before_the_cap, |pool, dir| {
         let id = insert_job(
             &pool,
             KIND_TEST_RETRY_THEN_OK,
@@ -808,8 +882,9 @@ mod tests {
         )
         .await;
         let http = state::http_client();
+        let clients = WorkerClients::for_tests(http, dir.clone());
 
-        let n = run_once_for_tests(&pool, &http).await;
+        let n = run_once_for_tests(&pool, &clients).await;
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "pending");
@@ -817,13 +892,13 @@ mod tests {
         assert_eq!(last_error.as_deref(), Some("transient 1"));
 
         make_due(&pool, id).await;
-        run_once_for_tests(&pool, &http).await;
+        run_once_for_tests(&pool, &clients).await;
         let (status, attempts, _) = job_row(&pool, id).await;
         assert_eq!(status, "pending");
         assert_eq!(attempts, 2);
 
         make_due(&pool, id).await;
-        run_once_for_tests(&pool, &http).await;
+        run_once_for_tests(&pool, &clients).await;
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "done");
         assert_eq!(attempts, 3);

@@ -89,8 +89,8 @@ pub(crate) async fn store_bytes(
     })
 }
 
-pub(crate) async fn read_stored(state: &AppState, storage_key: &str) -> AppResult<Vec<u8>> {
-    tokio::fs::read(state.config.attachment_dir.join(storage_key))
+pub(crate) async fn read_stored(root: &Path, storage_key: &str) -> AppResult<Vec<u8>> {
+    tokio::fs::read(root.join(storage_key))
         .await
         .map_err(|_| AppError::NotFound)
 }

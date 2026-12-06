@@ -35,6 +35,8 @@ pub struct ResultRecord {
     /// Retry number. `1` is the first execution; `0` is accepted.
     pub attempt: Option<i32>,
     pub raw_failure: Option<RawFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual: Option<crate::visual::VisualTriage>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -52,6 +54,8 @@ struct ResultRow {
     branch: Option<String>,
     attempt: Option<i32>,
     raw_failure: Option<serde_json::Value>,
+    #[sqlx(json(nullable))]
+    visual: Option<crate::visual::VisualTriage>,
 }
 
 impl ResultRow {
@@ -77,6 +81,7 @@ impl ResultRow {
             branch: self.branch,
             attempt: self.attempt,
             raw_failure,
+            visual: self.visual,
         })
     }
 }
@@ -264,14 +269,17 @@ pub(crate) async fn create_result(
 }
 
 pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultRecord> {
-    let row: Option<ResultRow> = sqlx::query_as(
+    let row: Option<ResultRow> = sqlx::query_as(&format!(
         r#"
-        SELECT id, test_id, status, comment, elapsed_ms, reporter_id, created_at,
-               error_signature, env, commit_sha, branch, attempt, raw_failure
-        FROM results
-        WHERE id = $1
+        SELECT r.id, r.test_id, r.status, r.comment, r.elapsed_ms, r.reporter_id, r.created_at,
+               r.error_signature, r.env, r.commit_sha, r.branch, r.attempt, r.raw_failure,
+               {visual} AS visual
+        FROM results r
+        LEFT JOIN result_visual_triage v ON v.result_id = r.id
+        WHERE r.id = $1
         "#,
-    )
+        visual = crate::visual::VISUAL_JSON_SELECT,
+    ))
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
@@ -515,7 +523,10 @@ pub(crate) fn parse_artifact_kind(raw: &str) -> AppResult<&'static str> {
         .map_err(|err| AppError::BadRequest(err.to_string()))
 }
 
-pub(crate) async fn result_project_id(state: &AppState, result_id: Uuid) -> AppResult<Uuid> {
+pub(crate) async fn result_project_id<'c, E>(executor: E, result_id: Uuid) -> AppResult<Uuid>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+{
     let project_id: Option<Uuid> = sqlx::query_scalar(
         r#"
         SELECT r.project_id
@@ -526,7 +537,7 @@ pub(crate) async fn result_project_id(state: &AppState, result_id: Uuid) -> AppR
         "#,
     )
     .bind(result_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(executor)
     .await?;
     project_id.ok_or(AppError::NotFound)
 }
@@ -548,14 +559,14 @@ pub struct AttachmentCreated {
 }
 
 #[utoipa::path(post, path = "/api/v1/results/{id}/artifacts", tag = "artifacts", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id")),
-    responses( (status = 201, description = "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other) and file. Maximum file size is 64 MiB.", body = ResultArtifactRecord), (status = 400, description = "Invalid kind or empty file", body = crate::error::ErrorBody), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
+    responses( (status = 201, description = "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other | baseline | actual) and file. Maximum file size is 64 MiB.", body = ResultArtifactRecord), (status = 400, description = "Invalid kind or empty file", body = crate::error::ErrorBody), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn upload_result_artifact(
     State(state): State<AppState>,
     user: ResultsEdit,
     Path(result_id): Path<Uuid>,
     mut multipart: Multipart,
 ) -> AppResult<(StatusCode, Json<ResultArtifactRecord>)> {
-    let project_id = result_project_id(&state, result_id).await?;
+    let project_id = result_project_id(&state.db, result_id).await?;
 
     let mut kind_raw: Option<String> = None;
     let mut filename = String::from("upload.bin");
@@ -633,7 +644,40 @@ pub(crate) async fn upload_result_artifact(
     .fetch_one(&state.db)
     .await?;
 
+    if matches!(kind, "baseline" | "actual") {
+        crate::jobs::enqueue_visual_triage_if_ready(&state.db, result_id).await?;
+    }
+
     Ok((StatusCode::CREATED, Json(row)))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct OverrideVisual {
+    pub verdict: crate::visual::VisualVerdict,
+    #[serde(default)]
+    pub rationale: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct OverrideVisualResponse {
+    pub result_id: Uuid,
+    pub verdict: crate::visual::VisualVerdict,
+}
+
+#[utoipa::path(post, path = "/api/v1/results/{id}/visual/override", tag = "ai", security(("bearer" = [])),
+    params(("id" = Uuid, Path)), request_body = OverrideVisual,
+    responses((status = 200, description = "Override stored", body = OverrideVisualResponse)))]
+pub(crate) async fn override_visual(
+    State(state): State<AppState>,
+    user: CasesEdit,
+    Path(id): Path<Uuid>,
+    Json(body): Json<OverrideVisual>,
+) -> AppResult<Json<OverrideVisualResponse>> {
+    crate::visual::override_verdict(&state.db, id, user.id, body.verdict, &body.rationale).await?;
+    Ok(Json(OverrideVisualResponse {
+        result_id: id,
+        verdict: body.verdict,
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/results/{id}/artifacts", tag = "artifacts", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id"), ListQuery),
@@ -695,7 +739,7 @@ pub(crate) async fn download_result_artifact(
     else {
         return Err(AppError::NotFound);
     };
-    let data = read_stored(&state, &storage_key).await?;
+    let data = read_stored(&state.config.attachment_dir, &storage_key).await?;
     Ok(attachment_response(&filename, content_type, data))
 }
 
@@ -854,7 +898,7 @@ pub(crate) async fn download_attachment(
     else {
         return Err(AppError::NotFound);
     };
-    let data = read_stored(&state, &storage_key).await?;
+    let data = read_stored(&state.config.attachment_dir, &storage_key).await?;
     Ok(attachment_response(&filename, content_type, data))
 }
 

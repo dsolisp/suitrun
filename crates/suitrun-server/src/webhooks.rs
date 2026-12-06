@@ -380,13 +380,14 @@ mod tests {
         assert_eq!(n, 1);
     });
 
-    db_test!(delivery_rejects_private_url, |pool, _dir| {
+    db_test!(delivery_rejects_private_url, |pool, dir| {
         let project_id = seed_webhook(&pool, "http://127.0.0.1/hook", &["*"]).await;
         enqueue_event(&pool, project_id, "webhook.ping", json!({}))
             .await
             .unwrap();
         let http = crate::state::http_client();
-        assert_eq!(jobs::run_once_for_tests(&pool, &http).await, 1);
+        let clients = jobs::WorkerClients::for_tests(http, dir.clone());
+        assert_eq!(jobs::run_once_for_tests(&pool, &clients).await, 1);
 
         let (job_status, attempts): (String, i32) = sqlx::query_as(
             "SELECT status, attempts FROM job_queue WHERE kind = 'webhook_delivery'",
@@ -402,6 +403,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(del_status, "failed");
-        assert_eq!(jobs::run_once_for_tests(&pool, &http).await, 0);
+        assert_eq!(jobs::run_once_for_tests(&pool, &clients).await, 0);
     });
 }

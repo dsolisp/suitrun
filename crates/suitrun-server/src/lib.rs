@@ -18,7 +18,11 @@ pub mod recommend;
 pub mod scopes;
 pub mod state;
 pub mod triage;
+pub mod visual;
 pub mod webhooks;
+
+#[cfg(test)]
+mod visual_tests;
 
 #[cfg(test)]
 mod draft_tests;

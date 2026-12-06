@@ -119,9 +119,23 @@ pub enum ArtifactKind {
     Video,
     Log,
     Other,
+    /// Visual-triage baseline screenshot (`kind=baseline`).
+    Baseline,
+    /// Visual-triage candidate screenshot (`kind=actual`).
+    Actual,
 }
 
 impl ArtifactKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Screenshot,
+        Self::Trace,
+        Self::Video,
+        Self::Log,
+        Self::Other,
+        Self::Baseline,
+        Self::Actual,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Screenshot => "screenshot",
@@ -129,20 +143,29 @@ impl ArtifactKind {
             Self::Video => "video",
             Self::Log => "log",
             Self::Other => "other",
+            Self::Baseline => "baseline",
+            Self::Actual => "actual",
         }
     }
 
     pub fn parse(raw: &str) -> Result<Self, ArtifactKindError> {
         let kind = raw.trim().to_ascii_lowercase();
-        match kind.as_str() {
-            "screenshot" => Ok(Self::Screenshot),
-            "trace" => Ok(Self::Trace),
-            "video" => Ok(Self::Video),
-            "log" => Ok(Self::Log),
-            "other" => Ok(Self::Other),
-            "" => Err(ArtifactKindError::Required),
-            _ => Err(ArtifactKindError::Unknown),
+        if kind.is_empty() {
+            return Err(ArtifactKindError::Required);
         }
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|k| k.as_str() == kind)
+            .ok_or(ArtifactKindError::Unknown)
+    }
+
+    fn kinds_csv() -> String {
+        Self::ALL
+            .iter()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -154,13 +177,10 @@ pub enum ArtifactKindError {
 
 impl std::fmt::Display for ArtifactKindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let list = ArtifactKind::kinds_csv();
         match self {
-            Self::Required => {
-                f.write_str("kind is required (screenshot, trace, video, log, or other)")
-            }
-            Self::Unknown => {
-                f.write_str("kind must be one of: screenshot, trace, video, log, other")
-            }
+            Self::Required => write!(f, "kind is required ({list})"),
+            Self::Unknown => write!(f, "kind must be one of: {list}"),
         }
     }
 }
