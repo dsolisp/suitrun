@@ -198,7 +198,12 @@ db_test!(result_evidence_round_trip, |pool, dir| {
             .unwrap();
     assert_eq!(
         versions,
-        vec![20260101000001, 20260101000002, 20260101000003]
+        vec![
+            20260101000001,
+            20260101000002,
+            20260101000003,
+            20260101000004,
+        ]
     );
 
     let columns: Vec<String> = sqlx::query_scalar(

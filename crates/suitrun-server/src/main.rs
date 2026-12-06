@@ -142,45 +142,22 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
 
 async fn run_worker(config: Config, interval_secs: u64) -> anyhow::Result<()> {
     let pool = connect_pool(&config).await?;
-    tracing::info!(interval_secs, "worker started");
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .context("migration failed")?;
+    let handlers = jobs::JobHandlers::production();
+    tracing::info!(
+        interval_secs,
+        max_attempts = jobs::MAX_ATTEMPTS,
+        stale_lock_secs = jobs::STALE_LOCK.as_secs(),
+        "worker started"
+    );
 
     loop {
-        match jobs::reclaim_stale_jobs(&pool, jobs::STALE_LOCK).await {
-            Ok(0) => {}
-            Ok(n) => tracing::warn!(reclaimed = n, "reclaimed stale running jobs"),
-            Err(e) => tracing::error!(error = %e, "failed to reclaim stale jobs"),
+        if let Err(error) = jobs::run_once(&pool, &handlers, 10).await {
+            tracing::error!(error = %error, "worker iteration failed");
         }
-
-        match jobs::claim_pending_jobs(&pool, 10).await {
-            Ok(claimed) => {
-                for job in claimed {
-                    let started = std::time::Instant::now();
-                    // Claim is already committed. Handlers are issue #6; do not
-                    // mark an unhandled job done.
-                    let outcome = jobs::outcome_for_kind(&job.kind);
-                    match jobs::finish_claimed_job(&pool, job.id, &outcome).await {
-                        Ok(true) => tracing::info!(
-                            id = %job.id,
-                            kind = %job.kind,
-                            attempts = job.attempts,
-                            outcome = outcome.status(),
-                            error = outcome.error().unwrap_or(""),
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            "job finished"
-                        ),
-                        Ok(false) => tracing::error!(
-                            id = %job.id,
-                            "job was no longer running when recording the outcome"
-                        ),
-                        Err(e) => {
-                            tracing::error!(id = %job.id, error = %e, "failed to record job outcome")
-                        }
-                    }
-                }
-            }
-            Err(e) => tracing::error!(error = %e, "failed to claim jobs"),
-        }
-
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;
     }
 }

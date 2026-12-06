@@ -25,6 +25,7 @@ use crate::{
     auth::{create_api_token, list_api_tokens, login, revoke_api_token, AuthUser, LoginRequest},
     error::{AppError, AppResult},
     imports::{imported_case_to_json, parse_testlink_xml, parse_testrail_csv},
+    jobs,
     state::{AppState, RunEvent},
     webhooks::{ping_webhook, spawn_deliver_event},
 };
@@ -1282,6 +1283,16 @@ async fn update_run(
     Json(body): Json<UpdateRun>,
 ) -> AppResult<Json<Value>> {
     user.require("runs.manage")?;
+    let status = body.status.as_deref();
+    let mut tx = state.db.begin().await?;
+    let project_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(project_id) = project_id else {
+        return Err(AppError::NotFound);
+    };
     let n = sqlx::query(
         r#"
         UPDATE runs SET
@@ -1296,13 +1307,36 @@ async fn update_run(
     .bind(id)
     .bind(body.name.as_deref())
     .bind(body.description.as_deref())
-    .bind(body.status.as_deref())
+    .bind(status)
     .bind(body.build_label.as_deref())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if n == 0 {
         return Err(AppError::NotFound);
+    }
+    // `run.updated` also fires on every result ingest, which is not "run complete".
+    // The close request is the trigger. A second close while the job is still
+    // pending or running inserts nothing.
+    let enqueued = if status == Some("closed") {
+        jobs::enqueue_triage(&mut *tx, id).await?
+    } else {
+        None
+    };
+    tx.commit().await?;
+
+    if status == Some("closed") {
+        match enqueued {
+            Some(job_id) => tracing::info!(run_id = %id, %job_id, "enqueued triage job"),
+            None => tracing::info!(run_id = %id, "triage job already pending or running"),
+        }
+        let payload = json!({ "run_id": id, "status": "closed" });
+        let _ = state.run_events.send(RunEvent {
+            run_id: id,
+            kind: "run.updated".into(),
+            payload: payload.clone(),
+        });
+        spawn_deliver_event(state.clone(), project_id, "run.updated", payload);
     }
     get_run(State(state), user, Path(id)).await
 }
