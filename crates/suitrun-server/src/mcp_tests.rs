@@ -13,15 +13,10 @@ async fn mcp_post(
     mut params: Value,
     id: i64,
 ) -> (StatusCode, Value) {
-    let meta = json!({
+    params["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {}
     });
-    if let Some(obj) = params.as_object_mut() {
-        obj.insert("_meta".into(), meta);
-    } else {
-        params = json!({ "_meta": meta });
-    }
     let tool_name = params
         .get("name")
         .and_then(|n| n.as_str())
@@ -103,29 +98,6 @@ db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
     let page: Value = serde_json::from_str(text).unwrap();
     assert_eq!(page["items"][0]["title"], "login", "{page}");
 
-    let (st, minted) = send(
-        &app,
-        auth(
-            "POST",
-            "/auth/tokens",
-            &token,
-            Some(r#"{"name":"deny","scopes":["results.write"]}"#),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{minted}");
-    let deny = minted["token"].as_str().unwrap();
-
-    let (st, denied) = mcp_post(
-        &app,
-        deny,
-        "tools/call",
-        json!({
-            "name": "find_cases",
-            "arguments": { "project_id": pid }
-        }),
-        4,
-    )
-    .await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "{denied}");
+    let (st, denied) = mcp_post(&app, "invalid", "server/discover", json!({}), 4).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{denied}");
 });

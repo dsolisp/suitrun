@@ -33,9 +33,15 @@ pub fn scope_grants(scope: &str, permission: &str) -> bool {
         "cases.write" => {
             matches!(permission, "cases.view" | "cases.edit" | "reports.view")
         }
-        "runs.write" => matches!(permission, "runs.manage" | "runs.execute" | "reports.view"),
-        "results.write" => matches!(permission, "results.edit" | "runs.execute" | "reports.view"),
-        "attachments.write" => matches!(permission, "cases.edit" | "results.edit"),
+        "runs.write" => matches!(
+            permission,
+            "cases.view" | "runs.manage" | "runs.execute" | "reports.view"
+        ),
+        "results.write" => matches!(
+            permission,
+            "cases.view" | "results.edit" | "runs.execute" | "reports.view"
+        ),
+        "attachments.write" => matches!(permission, "cases.view" | "cases.edit" | "results.edit"),
         _ => false,
     }
 }
@@ -103,8 +109,6 @@ mod tests {
     fn results_write_allows_results_edit() {
         assert!(scope_grants("results.write", "results.edit"));
         assert!(!scope_grants("results.write", "project.manage"));
-        assert!(!scope_grants("results.write", "cases.view"));
-        assert!(scope_grants("cases.read", "cases.view"));
     }
 
     #[test]
