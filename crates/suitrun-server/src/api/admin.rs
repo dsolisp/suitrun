@@ -3,7 +3,7 @@ use crate::auth::{CasesEdit, CasesView, UsersManage};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::cases::{insert_case, CaseCreated, CaseStepInput, CreateCase};
+use super::cases::{insert_case, CaseStepInput, CreateCase};
 use crate::imports::{parse_testlink_xml, parse_testrail_csv};
 
 #[derive(Debug, Deserialize)]
