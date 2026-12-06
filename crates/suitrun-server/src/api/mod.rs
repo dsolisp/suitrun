@@ -47,7 +47,7 @@ pub struct IdUpdated {
     pub updated: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema, schemars::JsonSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ListQuery {
     #[serde(default = "default_limit")]

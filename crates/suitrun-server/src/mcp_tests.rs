@@ -2,13 +2,11 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 use crate::auth;
 use crate::config::AiConfig;
-use crate::test_support::{auth, boot, send};
+use crate::test_support::{auth, boot, seed_failed_run, send};
 
 fn rpc(method: &str, mut params: Value, id: i64) -> String {
     let meta = json!({
@@ -29,13 +27,7 @@ fn rpc(method: &str, mut params: Value, id: i64) -> String {
     .to_string()
 }
 
-async fn mcp_post(
-    app: &axum::Router,
-    token: &str,
-    method: &str,
-    body: &str,
-    tool_name: Option<&str>,
-) -> (StatusCode, Value) {
+fn mcp_req(token: &str, method: &str, body: &str, tool_name: Option<&str>) -> Request<Body> {
     let mut b = Request::builder()
         .method("POST")
         .uri("/mcp")
@@ -48,28 +40,17 @@ async fn mcp_post(
     if let Some(name) = tool_name {
         b = b.header("mcp-name", name);
     }
-    let res = app
-        .clone()
-        .oneshot(b.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = res.status();
-    let bytes = BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
-    if bytes.is_empty() {
-        return (status, Value::Null);
-    }
-    if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-        return (status, v);
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let v = text
-        .lines()
-        .find_map(|l| {
-            l.strip_prefix("data: ")
-                .and_then(|d| serde_json::from_str(d).ok())
-        })
-        .unwrap_or_else(|| json!({ "raw": text }));
-    (status, v)
+    b.body(Body::from(body.to_string())).unwrap()
+}
+
+async fn mcp_post(
+    app: &axum::Router,
+    token: &str,
+    method: &str,
+    body: &str,
+    tool_name: Option<&str>,
+) -> (StatusCode, Value) {
+    send(app, mcp_req(token, method, body, tool_name)).await
 }
 
 db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
@@ -84,42 +65,15 @@ db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{discover}");
-    let result = discover.get("result").cloned().unwrap_or(discover.clone());
-    assert!(
-        result.to_string().contains("2026-07-28"),
-        "discover={result}"
+    assert_eq!(
+        discover["result"]["supportedVersions"],
+        json!(["2026-07-28"]),
+        "{discover}"
     );
 
-    let (_, project) = send(
-        &app,
-        auth(
-            "POST",
-            "/projects",
-            &token,
-            Some(r#"{"key":"mcp","name":"MCP"}"#),
-        ),
-    )
-    .await;
-    let pid = project["id"].as_str().unwrap();
-    let (_, folders) = send(
-        &app,
-        auth("GET", &format!("/projects/{pid}/folders"), &token, None),
-    )
-    .await;
-    let folder = folders["items"][0]["id"].as_str().unwrap();
-    let (st, _) = send(
-        &app,
-        auth(
-            "POST",
-            &format!("/projects/{pid}/cases"),
-            &token,
-            Some(&format!(
-                r#"{{"folder_id":"{folder}","title":"login flow"}}"#
-            )),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
+    let run_id = seed_failed_run(&app, &token).await;
+    let (_, run) = send(&app, auth("GET", &format!("/runs/{run_id}"), &token, None)).await;
+    let pid = run["project_id"].as_str().unwrap();
 
     let (st, listed) = mcp_post(
         &app,
@@ -130,17 +84,25 @@ db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{listed}");
-    let empty = vec![];
-    let tools = listed
-        .pointer("/result/tools")
-        .and_then(|t| t.as_array())
-        .unwrap_or(&empty);
-    let names: Vec<&str> = tools
+    let mut names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools array")
         .iter()
-        .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+        .map(|t| t["name"].as_str().expect("tool name"))
         .collect();
-    assert!(names.contains(&"find_cases"), "{names:?}");
-    assert!(names.contains(&"list_clusters"), "{names:?}");
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "find_cases",
+            "flaky_tests",
+            "get_requirement_coverage",
+            "get_run",
+            "list_clusters",
+            "list_projects",
+            "list_runs",
+        ]
+    );
 
     let call = rpc(
         "tools/call",
@@ -152,11 +114,11 @@ db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
     );
     let (st, found) = mcp_post(&app, &token, "tools/call", &call, Some("find_cases")).await;
     assert_eq!(st, StatusCode::OK, "{found}");
-    let text = found
-        .pointer("/result/content/0/text")
-        .and_then(|t| t.as_str())
-        .unwrap_or("");
-    assert!(text.to_lowercase().contains("login"), "{found}");
+    let text = found["result"]["content"][0]["text"]
+        .as_str()
+        .expect("tool text");
+    let page: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(page["items"][0]["title"], "login", "{page}");
 
     let admin_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
         .bind("admin@suitrun.local")
@@ -185,10 +147,5 @@ db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
         4,
     );
     let (st, denied) = mcp_post(&app, &raw, "tools/call", &deny_call, Some("find_cases")).await;
-    assert_eq!(st, StatusCode::OK, "{denied}");
-    let err = denied.get("error").cloned().unwrap_or(Value::Null);
-    assert!(
-        err.to_string().to_lowercase().contains("forbidden") || err.to_string().contains("scope"),
-        "denied={denied}"
-    );
+    assert_eq!(st, StatusCode::FORBIDDEN, "{denied}");
 });

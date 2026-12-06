@@ -508,6 +508,11 @@ pub(crate) async fn clusters_list(
     })
 }
 
+const FLAKY_WHERE: &str = r#"
+    c.project_id = $1
+    AND COALESCE((c.flake_stats->>'is_flaky_candidate')::boolean, false)
+"#;
+
 /// Flaky-candidate clusters for a project (bounded).
 pub(crate) async fn flaky_clusters(
     state: &AppState,
@@ -517,8 +522,7 @@ pub(crate) async fn flaky_clusters(
     let (limit, offset) = q.bounds();
     let items = sqlx::query_as::<_, ClusterRecord>(&format!(
         "{CLUSTER_SELECT}
-         WHERE c.project_id = $1
-           AND COALESCE((c.flake_stats->>'is_flaky_candidate')::boolean, false)
+         WHERE {FLAKY_WHERE}
          ORDER BY c.created_at DESC, c.signature
          LIMIT $2 OFFSET $3"
     ))
@@ -527,13 +531,9 @@ pub(crate) async fn flaky_clusters(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let total: i64 = sqlx::query_scalar(
-        r#"
-        SELECT count(*) FROM result_clusters c
-        WHERE c.project_id = $1
-          AND COALESCE((c.flake_stats->>'is_flaky_candidate')::boolean, false)
-        "#,
-    )
+    let total: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM result_clusters c WHERE {FLAKY_WHERE}"
+    ))
     .bind(project_id)
     .fetch_one(&state.db)
     .await?;

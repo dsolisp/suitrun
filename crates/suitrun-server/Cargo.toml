@@ -43,6 +43,7 @@ uuid.workspace = true
 quick-xml.workspace = true
 csv.workspace = true
 rmcp.workspace = true
+schemars.workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1"

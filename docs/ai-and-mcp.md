@@ -33,14 +33,14 @@ The old stub routes `GET /api/v1/mcp/tools` and `POST /api/v1/mcp/call` were rem
 
 **Why 2026-07-28:** it is the current stable MCP revision with stateless Streamable HTTP and `server/discover`. HTTP+SSE is deprecated; the 2026-12-15 draft is not final.
 
-Auth reuses Suitrun bearer tokens (session JWT or scoped API token from `suitrun auth create-token`). Each tool checks its scope; a token that does not grant `cases.view` cannot call `find_cases`.
+Auth reuses Suitrun bearer tokens (session JWT or scoped API token from `suitrun auth create-token`). The MCP route requires `cases.view` once per request; a token that does not grant it gets HTTP 403.
 
 ### Tools (read-only)
 
 | Tool | Scope | Notes |
 |------|-------|-------|
 | `list_projects` | `cases.view` | Paginated |
-| `find_cases` | `cases.view` | Text / `external_key` / folder; bounded |
+| `find_cases` | `cases.view` | `q` (title / external_key ILIKE) and optional folder; bounded |
 | `list_runs` | `cases.view` | Paginated by project |
 | `get_run` | `cases.view` | |
 | `list_clusters` | `cases.view` | Effective labels for a run |
