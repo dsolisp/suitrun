@@ -3,13 +3,9 @@ import { Link, useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import {
   statusCounts,
-  useCluster,
-  useCreateClusterDefect,
-  useOverrideClusterLabel,
   useRun,
   useRunClusters,
   useRunSummary,
-  useSuggestQuarantine,
 } from '@/api/queries'
 import { ClusterDetailPanel } from '@/components/triage/ClusterDetailPanel'
 import { ClusterList } from '@/components/triage/ClusterList'
@@ -32,11 +28,6 @@ export function TriagePage() {
   const clusters = clustersQuery.data?.items ?? []
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const activeId = selectedId ?? clusters[0]?.id ?? null
-  const detailQuery = useCluster(activeId ?? '')
-
-  const overrideMut = useOverrideClusterLabel(runId)
-  const defectMut = useCreateClusterDefect(runId)
-  const quarantineMut = useSuggestQuarantine(runId)
 
   if (runQuery.isLoading || clustersQuery.isLoading) {
     return <div className="p-4 text-sm text-fg-muted">{t('common.loading')}</div>
@@ -91,25 +82,11 @@ export function TriagePage() {
             clusters={clusters}
             activeId={activeId}
             onSelect={setSelectedId}
-            t={t}
           />
           <section className="min-h-0 overflow-auto p-4">
-            <ClusterDetailPanel
-              detail={detailQuery.data}
-              loading={detailQuery.isLoading}
-              onOverride={(body) =>
-                overrideMut.mutateAsync({ clusterId: activeId!, body })
-              }
-              onDefect={(body) =>
-                defectMut.mutateAsync({ clusterId: activeId!, body })
-              }
-              onQuarantine={(body) =>
-                quarantineMut.mutateAsync({ clusterId: activeId!, body })
-              }
-              overridePending={overrideMut.isPending}
-              defectPending={defectMut.isPending}
-              quarantinePending={quarantineMut.isPending}
-            />
+            {activeId ? (
+              <ClusterDetailPanel runId={runId} clusterId={activeId} />
+            ) : null}
           </section>
         </div>
       )}

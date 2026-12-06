@@ -201,12 +201,6 @@ pub struct FlakeStats {
     pub fail_count: i64,
 }
 
-impl FlakeStats {
-    fn to_json(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
-    }
-}
-
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct Hist {
     status: String,
@@ -402,7 +396,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
         .bind(group.len() as i32)
         .bind(rep.id)
         .bind(&rep.text)
-        .bind(flake.to_json())
+        .bind(sqlx::types::Json(&flake))
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| JobError::retry(format!("insert cluster: {e}")))?;

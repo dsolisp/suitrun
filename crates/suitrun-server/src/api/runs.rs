@@ -336,7 +336,7 @@ pub(crate) async fn list_tests(
     ))
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterRecord {
     pub id: Uuid,
     pub run_id: Uuid,
@@ -346,6 +346,7 @@ pub struct ClusterRecord {
     pub representative_result_id: Option<Uuid>,
     pub representative_text: String,
     /// Data-only flake summary. Never gates CI.
+    #[sqlx(json)]
     pub flake_stats: FlakeStats,
     pub created_at: chrono::DateTime<Utc>,
     /// Human override if present, else non-shadow model label.
@@ -353,6 +354,7 @@ pub struct ClusterRecord {
     pub label_source: Option<LabelSource>,
     pub label_confidence: Option<f64>,
     pub suggested_action: Option<SuggestedAction>,
+    #[sqlx(json(nullable))]
     pub label_evidence: Option<Vec<String>>,
     pub label_rationale: Option<String>,
     pub label_model: Option<String>,
@@ -360,52 +362,7 @@ pub struct ClusterRecord {
     pub label_status: LabelStatus,
 }
 
-#[derive(Debug, sqlx::FromRow)]
-struct ClusterRecordRow {
-    id: Uuid,
-    run_id: Uuid,
-    project_id: Uuid,
-    signature: String,
-    size: i32,
-    representative_result_id: Option<Uuid>,
-    representative_text: String,
-    flake_stats: sqlx::types::Json<FlakeStats>,
-    created_at: chrono::DateTime<Utc>,
-    effective_label: Option<Label>,
-    label_source: Option<LabelSource>,
-    label_confidence: Option<f64>,
-    suggested_action: Option<SuggestedAction>,
-    label_evidence: Option<sqlx::types::Json<Vec<String>>>,
-    label_rationale: Option<String>,
-    label_model: Option<String>,
-    label_status: LabelStatus,
-}
-
-impl From<ClusterRecordRow> for ClusterRecord {
-    fn from(r: ClusterRecordRow) -> Self {
-        Self {
-            id: r.id,
-            run_id: r.run_id,
-            project_id: r.project_id,
-            signature: r.signature,
-            size: r.size,
-            representative_result_id: r.representative_result_id,
-            representative_text: r.representative_text,
-            flake_stats: r.flake_stats.0,
-            created_at: r.created_at,
-            effective_label: r.effective_label,
-            label_source: r.label_source,
-            label_confidence: r.label_confidence,
-            suggested_action: r.suggested_action,
-            label_evidence: r.label_evidence.map(|j| j.0),
-            label_rationale: r.label_rationale,
-            label_model: r.label_model,
-            label_status: r.label_status,
-        }
-    }
-}
-
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterMemberRecord {
     pub result_id: Uuid,
     pub test_id: Uuid,
@@ -414,34 +371,8 @@ pub struct ClusterMemberRecord {
     pub status: String,
     pub attempt: Option<i32>,
     pub error_signature: Option<String>,
+    #[sqlx(json(nullable))]
     pub raw_failure: Option<RawFailure>,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct ClusterMemberRow {
-    result_id: Uuid,
-    test_id: Uuid,
-    case_title: String,
-    external_key: String,
-    status: String,
-    attempt: Option<i32>,
-    error_signature: Option<String>,
-    raw_failure: Option<sqlx::types::Json<RawFailure>>,
-}
-
-impl From<ClusterMemberRow> for ClusterMemberRecord {
-    fn from(r: ClusterMemberRow) -> Self {
-        Self {
-            result_id: r.result_id,
-            test_id: r.test_id,
-            case_title: r.case_title,
-            external_key: r.external_key,
-            status: r.status,
-            attempt: r.attempt,
-            error_signature: r.error_signature,
-            raw_failure: r.raw_failure.map(|j| j.0),
-        }
-    }
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -560,17 +491,14 @@ pub(crate) async fn list_run_clusters(
         return Err(AppError::NotFound);
     }
     let (limit, offset) = q.bounds();
-    let items = sqlx::query_as::<_, ClusterRecordRow>(&format!(
+    let items = sqlx::query_as::<_, ClusterRecord>(&format!(
         "{CLUSTER_SELECT} WHERE c.run_id = $1 ORDER BY c.size DESC, c.signature LIMIT $2 OFFSET $3"
     ))
     .bind(run_id)
     .bind(limit)
     .bind(offset)
     .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(ClusterRecord::from)
-    .collect();
+    .await?;
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
         .bind(run_id)
         .fetch_one(&state.db)
@@ -591,15 +519,14 @@ pub(crate) async fn get_cluster(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ClusterDetail>> {
     let Some(cluster) =
-        sqlx::query_as::<_, ClusterRecordRow>(&format!("{CLUSTER_SELECT} WHERE c.id = $1"))
+        sqlx::query_as::<_, ClusterRecord>(&format!("{CLUSTER_SELECT} WHERE c.id = $1"))
             .bind(id)
             .fetch_optional(&state.db)
             .await?
     else {
         return Err(AppError::NotFound);
     };
-    let cluster = ClusterRecord::from(cluster);
-    let members = sqlx::query_as::<_, ClusterMemberRow>(
+    let members = sqlx::query_as::<_, ClusterMemberRecord>(
         r#"
         SELECT r.id AS result_id, r.test_id, c.title AS case_title, c.external_key,
                r.status, r.attempt, r.error_signature, r.raw_failure
@@ -613,10 +540,7 @@ pub(crate) async fn get_cluster(
     )
     .bind(id)
     .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(ClusterMemberRecord::from)
-    .collect();
+    .await?;
     let artifacts = sqlx::query_as::<_, ClusterArtifactRef>(
         r#"
         SELECT a.id, a.result_id, a.kind, a.filename

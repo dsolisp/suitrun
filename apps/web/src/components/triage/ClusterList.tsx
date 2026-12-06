@@ -1,4 +1,4 @@
-import type { TFunction } from 'i18next'
+import { useTranslation } from 'react-i18next'
 import type { Schemas } from '@suitrun/api-client'
 import { cn } from '@/lib/utils'
 import { flakeSignal, labelCaption } from '@/components/triage/labels'
@@ -14,10 +14,10 @@ type Props = {
   clusters: Cluster[]
   activeId: string | null
   onSelect: (id: string) => void
-  t: TFunction
 }
 
-export function ClusterList({ clusters, activeId, onSelect, t }: Props) {
+export function ClusterList({ clusters, activeId, onSelect }: Props) {
+  const { t } = useTranslation()
   return (
     <aside className="min-h-0 overflow-auto border-r border-border">
       {clusters.map((c) => {
