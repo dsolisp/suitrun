@@ -159,13 +159,16 @@ where
 }
 
 /// Insert a `webhook_delivery` job. Each delivery row gets its own job.
-pub async fn enqueue_webhook_delivery(
-    pool: &PgPool,
+pub async fn enqueue_webhook_delivery<'c, E>(
+    executor: E,
     webhook_id: Uuid,
     delivery_id: Uuid,
     event: &str,
     body: &Value,
-) -> Result<Uuid, sqlx::Error> {
+) -> Result<Uuid, sqlx::Error>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+{
     let payload = json!({
         "webhook_id": webhook_id,
         "delivery_id": delivery_id,
@@ -181,7 +184,7 @@ pub async fn enqueue_webhook_delivery(
     )
     .bind(KIND_WEBHOOK_DELIVERY)
     .bind(&payload)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
 }
 
@@ -266,24 +269,13 @@ async fn triage_handler(ctx: JobContext) -> Result<(), JobError> {
 
 /// Claim up to `limit` due jobs. The row lock is held until `running` is committed.
 pub async fn claim_pending_jobs(pool: &PgPool, limit: i64) -> Result<Vec<ClaimedJob>, sqlx::Error> {
-    claim_pending_jobs_with_hold(pool, limit, std::future::ready(())).await
+    claim_pending_jobs_holding(pool, limit, std::future::ready(())).await
 }
 
 /// Same as [`claim_pending_jobs`], but polls `hold` while the claim transaction
-/// still holds row locks. Test-only.
-#[cfg(test)]
+/// still holds row locks. Tests use this to prove a second worker cannot take
+/// the same rows.
 pub(crate) async fn claim_pending_jobs_holding<F>(
-    pool: &PgPool,
-    limit: i64,
-    hold: F,
-) -> Result<Vec<ClaimedJob>, sqlx::Error>
-where
-    F: Future<Output = ()> + Send,
-{
-    claim_pending_jobs_with_hold(pool, limit, hold).await
-}
-
-async fn claim_pending_jobs_with_hold<F>(
     pool: &PgPool,
     limit: i64,
     hold: F,
