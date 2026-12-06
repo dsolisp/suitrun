@@ -278,3 +278,108 @@ async fn bulk_match_unmatched_and_idempotency(pool: PgPool) {
     let (status, conflict) = json(&app, make(&conflict_body)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn create_run_batches_cases_and_preserves_step_shape(pool: PgPool) {
+    let (app, session) = boot(pool.clone()).await;
+    let key = format!("n{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (status, project) = json(
+        &app,
+        req(
+            "POST",
+            "/projects",
+            Some(&session),
+            Some(json!({"key": key, "name": "N+1"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let pid = project["id"].as_str().unwrap();
+    let (status, folders) = json(
+        &app,
+        req("GET", &format!("/projects/{pid}/folders"), Some(&session), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{folders}");
+    let folder_id = folders[0]["id"].as_str().unwrap();
+
+    let mut case_ids = Vec::new();
+    for title in ["alpha", "beta", "gamma"] {
+        let (status, case) = json(
+            &app,
+            req(
+                "POST",
+                &format!("/projects/{pid}/cases"),
+                Some(&session),
+                Some(json!({
+                    "folder_id": folder_id,
+                    "title": title,
+                    "steps": [
+                        {"action": format!("{title}-1"), "expected": "ok"},
+                        {"action": format!("{title}-2"), "expected": "still-ok"}
+                    ]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{case}");
+        case_ids.push(case["id"].as_str().unwrap().to_string());
+    }
+
+    let (status, detail) = json(
+        &app,
+        req("GET", &format!("/cases/{}", case_ids[0]), Some(&session), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let steps = detail["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["position"], 0);
+    assert_eq!(steps[0]["action"], "alpha-1");
+    assert_eq!(steps[1]["expected"], "still-ok");
+
+    let ordered = vec![case_ids[2].clone(), Uuid::new_v4().to_string(), case_ids[0].clone()];
+    let (status, run) = json(
+        &app,
+        req(
+            "POST",
+            &format!("/projects/{pid}/runs"),
+            Some(&session),
+            Some(json!({"name":"batched","case_ids": ordered})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{run}");
+    assert_eq!(run["test_count"], 2);
+    let run_id = run["id"].as_str().unwrap();
+
+    let (status, got) = json(&app, req("GET", &format!("/runs/{run_id}"), Some(&session), None)).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["test_count"], 2);
+
+    let (status, tests) = json(
+        &app,
+        req("GET", &format!("/runs/{run_id}/tests"), Some(&session), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tests}");
+    assert_eq!(tests[0]["case_id"], case_ids[2]);
+    assert_eq!(tests[0]["position"], 0);
+    assert_eq!(tests[1]["case_id"], case_ids[0]);
+    assert_eq!(tests[1]["position"], 1);
+
+    let linked: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*) FROM tests t
+        JOIN cases c ON c.id = t.case_id
+        JOIN case_versions v ON v.id = t.case_version_id
+          AND v.case_id = c.id AND v.version = c.current_version
+        WHERE t.run_id = $1
+        "#,
+    )
+    .bind(Uuid::parse_str(run_id).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 2);
+}

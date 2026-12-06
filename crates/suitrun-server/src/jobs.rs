@@ -299,9 +299,10 @@ pub async fn claim_pending_jobs(pool: &PgPool, limit: i64) -> Result<Vec<Claimed
     claim_pending_jobs_holding(pool, limit, std::future::ready(())).await
 }
 
-/// Same as [`claim_pending_jobs`], but polls `hold` while the `FOR UPDATE` locks
-/// are still held and before `status` leaves `pending`. Tests use that window to
-/// prove a second worker cannot take the same rows. Production passes a ready future.
+/// Same as [`claim_pending_jobs`], but polls `hold` while the claim transaction
+/// still holds row locks (after the single `UPDATE … RETURNING`). Tests use that
+/// window to prove a second worker cannot take the same rows. Production passes
+/// a ready future.
 pub(crate) async fn claim_pending_jobs_holding<F>(
     pool: &PgPool,
     limit: i64,
@@ -321,45 +322,29 @@ where
         .execute(&mut *tx)
         .await?;
 
-    let rows: Vec<(Uuid, String, Value, i32)> = sqlx::query_as(
+    let claimed: Vec<ClaimedJob> = sqlx::query_as(
         r#"
-        SELECT id, kind, payload, attempts
-        FROM job_queue
-        WHERE status = 'pending' AND run_at <= now()
-        ORDER BY run_at, id
-        LIMIT $1
-        FOR UPDATE SKIP LOCKED
+        UPDATE job_queue
+        SET status = 'running',
+            locked_at = now(),
+            attempts = attempts + 1
+        WHERE id IN (
+            SELECT id
+            FROM job_queue
+            WHERE status = 'pending' AND run_at <= now()
+            ORDER BY run_at, id
+            LIMIT $1
+            FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, kind, payload, attempts
         "#,
     )
     .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
 
+    // Hold while row locks remain; tests prove a second worker cannot take them.
     hold.await;
-
-    let mut claimed = Vec::with_capacity(rows.len());
-    for (id, kind, payload, attempts) in rows {
-        let attempts = attempts + 1;
-        sqlx::query(
-            r#"
-            UPDATE job_queue
-            SET status = 'running',
-                locked_at = now(),
-                attempts = $2
-            WHERE id = $1
-            "#,
-        )
-        .bind(id)
-        .bind(attempts)
-        .execute(&mut *tx)
-        .await?;
-        claimed.push(ClaimedJob {
-            id,
-            kind,
-            payload,
-            attempts,
-        });
-    }
 
     tx.commit().await?;
     Ok(claimed)

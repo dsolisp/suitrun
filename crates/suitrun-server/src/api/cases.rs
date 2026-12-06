@@ -128,38 +128,29 @@ pub(crate) async fn cases_list(
 ) -> AppResult<Page<Case>> {
     let limit = clamp_limit(q.limit.unwrap_or(50));
     let offset = q.offset.unwrap_or(0).max(0);
-    let items = if let Some(folder_id) = q.folder_id {
-        sqlx::query_as(
-            r#"SELECT id, project_id, folder_id, external_key, title, priority, case_type, current_version, updated_at, NULL::text[] AS tags, NULL::text AS summary, NULL::text AS preconditions FROM cases WHERE project_id = $1 AND folder_id = $2 ORDER BY external_key LIMIT $3 OFFSET $4"#,
-        )
-        .bind(project_id)
-        .bind(folder_id)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await?
-    } else {
-        sqlx::query_as(
-            r#"SELECT id, project_id, folder_id, external_key, title, priority, case_type, current_version, updated_at, NULL::text[] AS tags, NULL::text AS summary, NULL::text AS preconditions FROM cases WHERE project_id = $1 ORDER BY external_key LIMIT $2 OFFSET $3"#,
-        )
-        .bind(project_id)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await?
-    };
-    let total: i64 = if let Some(folder_id) = q.folder_id {
-        sqlx::query_scalar("SELECT count(*) FROM cases WHERE project_id = $1 AND folder_id = $2")
-            .bind(project_id)
-            .bind(folder_id)
-            .fetch_one(&state.db)
-            .await?
-    } else {
-        sqlx::query_scalar("SELECT count(*) FROM cases WHERE project_id = $1")
-            .bind(project_id)
-            .fetch_one(&state.db)
-            .await?
-    };
+    let items = sqlx::query_as(
+        r#"
+        SELECT id, project_id, folder_id, external_key, title, priority, case_type, current_version,
+               updated_at, NULL::text[] AS tags, NULL::text AS summary, NULL::text AS preconditions
+        FROM cases
+        WHERE project_id = $1 AND ($2::uuid IS NULL OR folder_id = $2)
+        ORDER BY external_key
+        LIMIT $3 OFFSET $4
+        "#,
+    )
+    .bind(project_id)
+    .bind(q.folder_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cases WHERE project_id = $1 AND ($2::uuid IS NULL OR folder_id = $2)",
+    )
+    .bind(project_id)
+    .bind(q.folder_id)
+    .fetch_one(&state.db)
+    .await?;
     Ok(Page {
         items,
         total,
@@ -177,6 +168,39 @@ pub(crate) async fn list_cases(
     Query(q): Query<ListCasesQuery>,
 ) -> AppResult<Json<Page<Case>>> {
     Ok(Json(cases_list(&state, project_id, q).await?))
+}
+
+async fn insert_steps<'e, E>(
+    exec: E,
+    case_version_id: Uuid,
+    steps: &[CaseStepInput],
+) -> AppResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let positions: Vec<i32> = (0..steps.len() as i32).collect();
+    let actions: Vec<&str> = steps.iter().map(|s| s.action.as_str()).collect();
+    let expecteds: Vec<&str> = steps.iter().map(|s| s.expected.as_str()).collect();
+    let shared: Vec<Option<Uuid>> = steps.iter().map(|s| s.shared_step_id).collect();
+    sqlx::query(
+        r#"
+        INSERT INTO case_steps (case_version_id, position, action, expected, shared_step_id)
+        SELECT $1, u.position, u.action, u.expected, u.shared_step_id
+        FROM UNNEST($2::int[], $3::text[], $4::text[], $5::uuid[])
+          AS u(position, action, expected, shared_step_id)
+        "#,
+    )
+    .bind(case_version_id)
+    .bind(&positions)
+    .bind(&actions)
+    .bind(&expecteds)
+    .bind(&shared)
+    .execute(exec)
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn insert_case(
@@ -219,18 +243,7 @@ pub(crate) async fn insert_case(
     .bind(user_id)
     .fetch_one(&mut *tx)
     .await?;
-    for (i, step) in body.steps.iter().enumerate() {
-        sqlx::query(
-            r#"INSERT INTO case_steps (case_version_id, position, action, expected, shared_step_id) VALUES ($1, $2, $3, $4, $5)"#,
-        )
-        .bind(version_id)
-        .bind(i as i32)
-        .bind(&step.action)
-        .bind(&step.expected)
-        .bind(step.shared_step_id)
-        .execute(&mut *tx)
-        .await?;
-    }
+    insert_steps(&mut *tx, version_id, &body.steps).await?;
     tx.commit().await?;
     Ok(CaseCreated {
         id: case_id,
@@ -382,18 +395,7 @@ async fn insert_case_version(
     .bind(user_id)
     .fetch_one(&mut *tx)
     .await?;
-    for (i, step) in body.steps.iter().enumerate() {
-        sqlx::query(
-            r#"INSERT INTO case_steps (case_version_id, position, action, expected, shared_step_id) VALUES ($1,$2,$3,$4,$5)"#,
-        )
-        .bind(row.id)
-        .bind(i as i32)
-        .bind(&step.action)
-        .bind(&step.expected)
-        .bind(step.shared_step_id)
-        .execute(&mut *tx)
-        .await?;
-    }
+    insert_steps(&mut *tx, row.id, &body.steps).await?;
     tx.commit().await?;
     Ok(row)
 }

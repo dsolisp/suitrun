@@ -40,7 +40,6 @@ pub struct Run {
     pub plan_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[sqlx(skip)]
     pub test_count: Option<i64>,
 }
 
@@ -63,12 +62,6 @@ pub struct TestInRun {
     pub run_id: Uuid,
 }
 
-#[derive(Debug, sqlx::FromRow)]
-struct CaseVersionRef {
-    id: Uuid,
-    current_version: i32,
-}
-
 pub(crate) async fn runs_list(
     state: &AppState,
     project_id: Uuid,
@@ -78,7 +71,8 @@ pub(crate) async fn runs_list(
     let offset = q.offset.max(0);
     let items = sqlx::query_as::<_, Run>(
         r#"
-            SELECT id, project_id, name, NULL::text AS description, build_label, status, plan_id, created_at
+            SELECT id, project_id, name, NULL::text AS description, build_label, status, plan_id, created_at,
+                   NULL::bigint AS test_count
             FROM runs WHERE project_id = $1
             ORDER BY created_at DESC
             LIMIT $2 OFFSET $3
@@ -139,80 +133,53 @@ pub(crate) async fn create_run(
     .fetch_one(&mut *tx)
     .await?;
 
-    let case_rows: Vec<(Uuid, Uuid)> = if !body.case_ids.is_empty() {
-        let mut out = Vec::new();
-        for case_id in &body.case_ids {
-            let row: Option<CaseVersionRef> = sqlx::query_as(
-                "SELECT id, current_version FROM cases WHERE id = $1 AND project_id = $2",
-            )
-            .bind(case_id)
-            .bind(project_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if let Some(cvr) = row {
-                let version_id: Uuid = sqlx::query_scalar(
-                    "SELECT id FROM case_versions WHERE case_id = $1 AND version = $2",
-                )
-                .bind(cvr.id)
-                .bind(cvr.current_version)
-                .fetch_one(&mut *tx)
-                .await?;
-                out.push((cvr.id, version_id));
-            }
-        }
-        out
-    } else {
-        let cases: Vec<CaseVersionRef> = if let Some(folder_id) = body.folder_id {
-            sqlx::query_as(
-                "SELECT id, current_version FROM cases WHERE project_id = $1 AND folder_id = $2",
-            )
-            .bind(project_id)
-            .bind(folder_id)
-            .fetch_all(&mut *tx)
-            .await?
-        } else if body.include_all {
-            sqlx::query_as("SELECT id, current_version FROM cases WHERE project_id = $1")
-                .bind(project_id)
-                .fetch_all(&mut *tx)
-                .await?
-        } else {
-            Vec::new()
-        };
-        let mut out = Vec::new();
-        for cvr in cases {
-            let version_id: Uuid = sqlx::query_scalar(
-                "SELECT id FROM case_versions WHERE case_id = $1 AND version = $2",
-            )
-            .bind(cvr.id)
-            .bind(cvr.current_version)
-            .fetch_one(&mut *tx)
-            .await?;
-            out.push((cvr.id, version_id));
-        }
-        out
-    };
-
-    for (pos, (case_id, case_version_id)) in case_rows.iter().enumerate() {
+    let test_count = if !body.case_ids.is_empty() {
         sqlx::query(
             r#"
             INSERT INTO tests (run_id, case_id, case_version_id, position)
-            VALUES ($1, $2, $3, $4)
+            SELECT $1, c.id, v.id, (row_number() OVER (ORDER BY ord.ord) - 1)::int
+            FROM unnest($2::uuid[]) WITH ORDINALITY AS ord(case_id, ord)
+            JOIN cases c ON c.id = ord.case_id AND c.project_id = $3
+            JOIN case_versions v ON v.case_id = c.id AND v.version = c.current_version
             "#,
         )
         .bind(run_id)
-        .bind(case_id)
-        .bind(case_version_id)
-        .bind(pos as i32)
+        .bind(&body.case_ids)
+        .bind(project_id)
         .execute(&mut *tx)
-        .await?;
-    }
+        .await?
+        .rows_affected()
+    } else if body.folder_id.is_some() || body.include_all {
+        sqlx::query(
+            r#"
+            INSERT INTO tests (run_id, case_id, case_version_id, position)
+            SELECT $1, c.id, v.id, (row_number() OVER (ORDER BY c.external_key) - 1)::int
+            FROM cases c
+            JOIN case_versions v ON v.case_id = c.id AND v.version = c.current_version
+            WHERE c.project_id = $2
+              AND (
+                ($3::uuid IS NOT NULL AND c.folder_id = $3)
+                OR ($3::uuid IS NULL AND $4)
+              )
+            "#,
+        )
+        .bind(run_id)
+        .bind(project_id)
+        .bind(body.folder_id)
+        .bind(body.include_all)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+    } else {
+        0
+    };
 
     tx.commit().await?;
 
     let _ = state.run_events.send(RunEvent {
         run_id,
         kind: "run.created".into(),
-        payload: json!({ "name": body.name, "test_count": case_rows.len() }),
+        payload: json!({ "name": body.name, "test_count": test_count }),
     });
 
     Ok((
@@ -221,25 +188,22 @@ pub(crate) async fn create_run(
             id: run_id,
             name: body.name,
             project_id,
-            test_count: case_rows.len(),
+            test_count: test_count as usize,
         }),
     ))
 }
 
 async fn run_get(state: &AppState, id: Uuid) -> AppResult<Run> {
-    let mut row: Run = fetch_one(
+    fetch_one(
         &state.db,
-        r#"SELECT id, project_id, name, description, build_label, status, plan_id, created_at FROM runs WHERE id = $1"#,
+        r#"
+        SELECT id, project_id, name, description, build_label, status, plan_id, created_at,
+               (SELECT COUNT(*) FROM tests t WHERE t.run_id = runs.id) AS test_count
+        FROM runs WHERE id = $1
+        "#,
         id,
     )
-    .await?;
-    row.test_count = Some(
-        sqlx::query_scalar("SELECT COUNT(*) FROM tests WHERE run_id = $1")
-            .bind(id)
-            .fetch_one(&state.db)
-            .await?,
-    );
-    Ok(row)
+    .await
 }
 
 #[utoipa::path(get, path = "/api/v1/runs/{id}", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path)),
