@@ -135,6 +135,10 @@ cargo run -p suitrun -- worker
 
 # UI (proxies /api → :8080)
 cd apps/web && npm install && npm run dev
+
+# HTTP API tests against Postgres (`#[sqlx::test]`; CI sets DATABASE_URL)
+export DATABASE_URL=postgres://suitrun:suitrun@127.0.0.1:5432/suitrun
+cargo test -p suitrun --test api -- --nocapture
 ```
 
 `docker compose up` starts Postgres, the API (`app`), and the worker. The worker command is `suitrun worker`. Both processes apply migrations.
