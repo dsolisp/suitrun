@@ -309,14 +309,17 @@ db_test!(shadow_label_is_not_effective, |pool, dir| {
     .unwrap();
     assert!(failed >= 1, "shadow must not clear failures");
 
-    let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
-        .bind("admin@suitrun.local")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    labeling::override_label(&pool, cluster_id, admin, Label::ProductBug, "keep")
-        .await
-        .unwrap();
+    let (st, _) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/clusters/{cluster_id}/override"),
+            &token,
+            Some(r#"{"label":"product_bug","rationale":"keep"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
     let (_, detail) = send(
         &app,
         auth("GET", &format!("/clusters/{cluster_id}"), &token, None),

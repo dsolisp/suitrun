@@ -9,7 +9,6 @@ pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod error;
-pub mod eval;
 pub mod imports;
 pub mod jobs;
 pub mod labeling;
@@ -20,6 +19,8 @@ pub mod state;
 pub mod triage;
 pub mod webhooks;
 
+#[cfg(test)]
+mod eval;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
