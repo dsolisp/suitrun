@@ -1,3 +1,5 @@
+use std::ops::Deref;
+
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{SaltString, rand_core::OsRng},
@@ -400,3 +402,35 @@ pub async fn revoke_api_token(
     }
     Ok(StatusCode::NO_CONTENT)
 }
+
+macro_rules! perm {
+    ($ty:ident, $name:expr) => {
+        #[derive(Clone)]
+        pub struct $ty(pub AuthUser);
+        impl Deref for $ty {
+            type Target = AuthUser;
+            fn deref(&self) -> &AuthUser { &self.0 }
+        }
+        impl FromRequestParts<AppState> for $ty {
+            type Rejection = AppError;
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &AppState,
+            ) -> Result<Self, Self::Rejection> {
+                let user = AuthUser::from_request_parts(parts, state).await?;
+                user.require($name)?;
+                Ok(Self(user))
+            }
+        }
+    };
+}
+perm!(CasesView, "cases.view");
+perm!(CasesEdit, "cases.edit");
+perm!(ProjectManage, "project.manage");
+perm!(RunsManage, "runs.manage");
+perm!(ResultsEdit, "results.edit");
+perm!(RequirementsManage, "requirements.manage");
+perm!(IntegrationsManage, "integrations.manage");
+perm!(ReportsView, "reports.view");
+perm!(UsersManage, "users.manage");
+

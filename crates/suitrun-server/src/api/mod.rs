@@ -1,0 +1,224 @@
+use axum::extract::{DefaultBodyLimit, State};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::auth::{
+    create_api_token, list_api_tokens, login, revoke_api_token, AuthUser, LoginRequest,
+};
+use crate::error::AppResult;
+use crate::state::AppState;
+
+mod admin;
+mod cases;
+mod plans;
+mod prelude;
+mod projects;
+mod reports;
+mod results;
+mod runs;
+mod storage;
+
+pub use cases::CaseStepInput;
+pub use results::{
+    BulkResultItem, BulkResults, CreateResult, RawFailure, ResultArtifactRecord, ResultRecord,
+};
+pub use runs::{ClusterDetail, ClusterMemberRecord, ClusterRecord};
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ListQuery {
+    #[serde(default = "default_limit")]
+    pub limit: i64,
+    #[serde(default)]
+    pub offset: i64,
+}
+
+pub(crate) fn default_limit() -> i64 {
+    50
+}
+
+pub(crate) fn clamp_limit(limit: i64) -> i64 {
+    limit.clamp(1, 200)
+}
+
+/// HTTP API used by tests (login is not rate-limited).
+pub fn router() -> Router<AppState> {
+    routes().route("/auth/login", post(auth_login))
+}
+
+/// Production API: login is rate-limited per client IP (`tower_governor`).
+pub fn serve_router() -> Router<AppState> {
+    use std::sync::Arc;
+    use tower_governor::{
+        governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+    };
+
+    let limiter = Arc::new(
+        GovernorConfigBuilder::default()
+            .key_extractor(SmartIpKeyExtractor)
+            .per_second(1)
+            .burst_size(5)
+            .finish()
+            .expect("login rate limit"),
+    );
+    routes().route(
+        "/auth/login",
+        post(auth_login).layer(GovernorLayer::new(limiter)),
+    )
+}
+
+fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/auth/me", get(auth_me))
+        .route("/auth/tokens", get(list_api_tokens).post(create_api_token))
+        .route("/auth/tokens/{id}", axum::routing::delete(revoke_api_token))
+        .route("/projects", get(projects::list_projects).post(projects::create_project))
+        .route(
+            "/projects/{id}",
+            get(projects::get_project)
+                .put(projects::update_project)
+                .delete(projects::delete_project),
+        )
+        .route(
+            "/projects/{project_id}/folders",
+            get(projects::list_folders).post(projects::create_folder),
+        )
+        .route(
+            "/folders/{id}",
+            put(projects::update_folder).delete(projects::delete_folder),
+        )
+        .route(
+            "/projects/{project_id}/cases",
+            get(cases::list_cases).post(cases::create_case),
+        )
+        .route(
+            "/cases/{id}",
+            get(cases::get_case).put(cases::update_case).delete(cases::delete_case),
+        )
+        .route(
+            "/cases/{id}/versions",
+            get(cases::list_case_versions).post(cases::create_case_version),
+        )
+        .route(
+            "/cases/{id}/steps",
+            get(cases::list_case_steps).put(cases::replace_case_steps),
+        )
+        .route(
+            "/projects/{project_id}/shared-steps",
+            get(cases::list_shared_steps).post(cases::create_shared_step),
+        )
+        .route(
+            "/shared-steps/{id}",
+            get(cases::get_shared_step)
+                .put(cases::update_shared_step)
+                .delete(cases::delete_shared_step),
+        )
+        .route(
+            "/projects/{project_id}/runs",
+            get(runs::list_runs).post(runs::create_run),
+        )
+        .route("/runs/{id}", get(runs::get_run).put(runs::update_run))
+        .route("/runs/{id}/events", get(runs::run_events_sse))
+        .route("/runs/{id}/tests", get(runs::list_tests))
+        .route("/runs/{id}/clusters", get(runs::list_run_clusters))
+        .route("/clusters/{id}", get(runs::get_cluster))
+        .route("/tests/{id}/results", post(results::create_result))
+        .route("/runs/{id}/results/bulk", post(results::bulk_ingest_results))
+        .merge(result_evidence_router())
+        .route(
+            "/projects/{project_id}/plans",
+            get(plans::list_plans).post(plans::create_plan),
+        )
+        .route("/plans/{id}", get(plans::get_plan).put(plans::update_plan))
+        .route(
+            "/projects/{project_id}/configuration-groups",
+            get(plans::list_config_groups).post(plans::create_config_group),
+        )
+        .route(
+            "/configuration-groups/{group_id}/configurations",
+            get(plans::list_configurations).post(plans::create_configuration),
+        )
+        .route(
+            "/projects/{project_id}/milestones",
+            get(plans::list_milestones).post(plans::create_milestone),
+        )
+        .route(
+            "/milestones/{id}",
+            get(plans::get_milestone).put(plans::update_milestone),
+        )
+        .route(
+            "/projects/{project_id}/requirements",
+            get(plans::list_requirements).post(plans::create_requirement),
+        )
+        .route(
+            "/requirements/{id}",
+            get(plans::get_requirement)
+                .put(plans::update_requirement)
+                .delete(plans::delete_requirement),
+        )
+        .route(
+            "/requirements/{id}/cases",
+            post(plans::link_requirement_cases)
+                .delete(plans::unlink_requirement_case),
+        )
+        .route("/attachments", post(results::upload_attachment))
+        .route(
+            "/attachments/{id}",
+            get(results::download_attachment).delete(results::delete_attachment),
+        )
+        .route(
+            "/projects/{project_id}/reports/summary",
+            get(reports::report_summary),
+        )
+        .route("/runs/{id}/reports/summary", get(reports::run_report_summary))
+        .route("/search", get(reports::search))
+        .route(
+            "/projects/{project_id}/webhooks",
+            get(reports::list_webhooks).post(reports::create_webhook),
+        )
+        .route(
+            "/webhooks/{id}",
+            put(reports::update_webhook).delete(reports::delete_webhook),
+        )
+        .route("/webhooks/{id}/ping", post(reports::ping_webhook_handler))
+        .route("/admin/users", get(admin::list_users))
+        .route("/imports/testlink-xml", post(admin::import_testlink_xml))
+        .route("/imports/testrail-csv", post(admin::import_testrail_csv))
+        .route("/integrations/oidc", get(admin::oidc_status))
+        .route("/docs/saml", get(admin::saml_docs))
+        .route("/ai/draft-case", post(admin::ai_draft_case))
+        .route("/mcp/tools", get(admin::mcp_tools))
+        .route("/mcp/call", post(admin::mcp_call))
+}
+
+fn result_evidence_router() -> Router<AppState> {
+    Router::new()
+        .route("/results/{id}", get(results::get_result))
+        .route(
+            "/results/{id}/artifacts",
+            post(results::upload_result_artifact).get(results::list_result_artifacts),
+        )
+        .route(
+            "/results/{id}/artifacts/{artifact_id}",
+            get(results::download_result_artifact).delete(results::delete_result_artifact),
+        )
+        .layer(DefaultBodyLimit::max(results::MAX_ARTIFACT_BODY))
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({ "status": "ok", "service": "suitrun" }))
+}
+
+async fn auth_login(
+    State(state): State<AppState>,
+    Json(body): Json<LoginRequest>,
+) -> AppResult<Json<Value>> {
+    let resp = login(&state, body).await?;
+    Ok(Json(json!(resp)))
+}
+
+async fn auth_me(user: AuthUser) -> Json<Value> {
+    Json(json!(user))
+}

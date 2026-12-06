@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::error::{AppError, AppResult};
 
@@ -204,13 +203,3 @@ pub fn parse_testrail_csv(csv_data: &str) -> AppResult<Vec<ImportedCase>> {
     Ok(cases)
 }
 
-pub fn imported_case_to_json(c: &ImportedCase) -> serde_json::Value {
-    json!({
-        "external_key": c.external_key,
-        "title": c.title,
-        "summary": c.summary,
-        "preconditions": c.preconditions,
-        "folder_path": c.folder_path,
-        "steps": c.steps.iter().map(|(a, e)| json!({"action": a, "expected": e})).collect::<Vec<_>>(),
-    })
-}
