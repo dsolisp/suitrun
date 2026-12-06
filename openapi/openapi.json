@@ -73,7 +73,34 @@
         },
         "responses": {
           "200": {
-            "description": "Draft case JSON stub"
+            "description": "Model-generated draft case",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftCase"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requirement not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AI adapter not configured or model call failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3631,6 +3658,33 @@
           "context": {
             "type": "string"
           },
+          "requirement_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "similar_cases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiDraftSimilarCase"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "AiDraftSimilarCase": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
           "title": {
             "type": "string"
           }
@@ -4868,6 +4922,55 @@
           "result_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "DraftCase": {
+        "type": "object",
+        "required": [
+          "title",
+          "summary",
+          "preconditions",
+          "steps",
+          "source",
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "preconditions": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftStep"
+            }
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "DraftStep": {
+        "type": "object",
+        "required": [
+          "action",
+          "expected"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "expected": {
+            "type": "string"
           }
         }
       },

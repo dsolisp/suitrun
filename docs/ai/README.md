@@ -1,11 +1,12 @@
 # Suitrun AI roadmap
 
-Index for the AI work on Suitrun. Clustering, labeling, Triage UI, and the MCP server (2026-07-28 Streamable HTTP) are shipped; `ai/draft-case` remains a stub (see [`../ai-and-mcp.md`](../ai-and-mcp.md)).
+Index for the AI work on Suitrun. Clustering, labeling, Triage UI, MCP (2026-07-28 Streamable HTTP), and real `ai/draft-case` are shipped. Spec-to-test with Playwright agents is documented (no `suitrun gen` CLI); see [`../ai-and-mcp.md`](../ai-and-mcp.md).
 
 | Doc | What it is |
 |-----|------------|
 | [`triage-mvp-spec.md`](triage-mvp-spec.md) | Design spec for the first release: local-first failure triage plus a real stateless MCP server |
 | [`../triage-evaluation.md`](../triage-evaluation.md) | Gold-set format, eval command, shadow mode |
+| [`../ai-and-mcp.md`](../ai-and-mcp.md) | Adapter env, draft-case, MCP tools, Playwright spec-to-test path |
 
 ## Phases
 

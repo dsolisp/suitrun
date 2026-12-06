@@ -18,6 +18,8 @@ pub enum AppError {
     NotFound,
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("{0}")]
+    Unavailable(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -65,6 +67,12 @@ impl IntoResponse for AppError {
                 "Resource not found".into(),
             ),
             AppError::Conflict(d) => (StatusCode::CONFLICT, "conflict", "Conflict", d.clone()),
+            AppError::Unavailable(d) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "Service Unavailable",
+                d.clone(),
+            ),
             AppError::Db(e) => {
                 tracing::error!(error = %e, "database error");
                 (

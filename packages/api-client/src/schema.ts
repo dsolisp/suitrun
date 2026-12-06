@@ -210,6 +210,13 @@ export interface components {
     };
     AiDraftRequest: {
       context?: string;
+      /** Format: uuid */
+      requirement_id?: string | null;
+      similar_cases?: components["schemas"]["AiDraftSimilarCase"][];
+      title: string;
+    };
+    AiDraftSimilarCase: {
+      summary?: string;
       title: string;
     };
     ApiTokenInfo: {
@@ -562,6 +569,18 @@ export interface components {
       key: string;
       /** Format: uuid */
       result_id: string;
+    };
+    DraftCase: {
+      model: string;
+      preconditions: string;
+      source: string;
+      steps: components["schemas"]["DraftStep"][];
+      summary: string;
+      title: string;
+    };
+    DraftStep: {
+      action: string;
+      expected: string;
     };
     /** @description Stable API error body (OpenAPI + clients). */
     ErrorBody: {
@@ -1362,9 +1381,23 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Draft case JSON stub */
+      /** @description Model-generated draft case */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["DraftCase"];
+        };
+      };
+      /** @description Requirement not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description AI adapter not configured or model call failed */
+      503: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
       };
     };
   };

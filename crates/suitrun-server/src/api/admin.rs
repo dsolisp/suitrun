@@ -232,27 +232,70 @@ pub(crate) async fn saml_docs() -> Json<Value> {
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct AiDraftSimilarCase {
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct AiDraftRequest {
     pub title: String,
     #[serde(default)]
     pub context: String,
+    #[serde(default)]
+    pub requirement_id: Option<Uuid>,
+    #[serde(default)]
+    pub similar_cases: Vec<AiDraftSimilarCase>,
 }
 
-#[utoipa::path(post, path = "/api/v1/ai/draft-case", tag = "ai", security(("bearer" = [])), request_body = AiDraftRequest,
-    responses((status = 200, description = "Draft case JSON stub")))]
+#[utoipa::path(
+    post,
+    path = "/api/v1/ai/draft-case",
+    tag = "ai",
+    security(("bearer" = [])),
+    request_body = AiDraftRequest,
+    responses(
+        (status = 200, description = "Model-generated draft case", body = crate::labeling::DraftCase),
+        (status = 404, description = "Requirement not found", body = crate::error::ErrorBody),
+        (status = 503, description = "AI adapter not configured or model call failed", body = crate::error::ErrorBody),
+    )
+)]
 pub(crate) async fn ai_draft_case(
+    State(state): State<AppState>,
     _user: CasesEdit,
     Json(body): Json<AiDraftRequest>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(json!({
-        "title": body.title,
-        "summary": format!("Draft generated for '{}'. {}", body.title, body.context),
-        "preconditions": "User is authenticated with appropriate permissions.",
-        "steps": [
-            { "action": format!("Prepare environment for: {}", body.title), "expected": "Environment is ready" },
-            { "action": format!("Execute primary flow for: {}", body.title), "expected": "Flow completes without errors" },
-            { "action": "Verify side effects and cleanup", "expected": "System state matches expectations" }
-        ],
-        "source": "stub"
-    })))
+) -> AppResult<Json<crate::labeling::DraftCase>> {
+    let requirement = if let Some(id) = body.requirement_id {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT title, description FROM requirements WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&state.db)
+                .await?;
+        let Some((title, description)) = row else {
+            return Err(AppError::NotFound);
+        };
+        Some(if description.trim().is_empty() {
+            title
+        } else {
+            format!("{title}\n{description}")
+        })
+    } else {
+        None
+    };
+    let similar: Vec<(String, String)> = body
+        .similar_cases
+        .into_iter()
+        .map(|c| (c.title, c.summary))
+        .collect();
+    let draft = crate::labeling::draft_case(
+        &state.http,
+        &state.config.ai,
+        &body.title,
+        &body.context,
+        requirement.as_deref(),
+        &similar,
+    )
+    .await?;
+    Ok(Json(draft))
 }

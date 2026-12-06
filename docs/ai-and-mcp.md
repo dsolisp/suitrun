@@ -19,13 +19,72 @@ Read clusters (with effective labels) via `GET /api/v1/runs/{id}/clusters` and `
 
 Gold-set format, local eval (`cargo test -p suitrun triage_gold_eval -- --nocapture`), and how to grow fixtures: [`triage-evaluation.md`](triage-evaluation.md).
 
-## AI draft (optional)
+## AI draft case
 
-`POST /api/v1/ai/draft-case` returns a draft case (title, summary, steps) for the given title.
+`POST /api/v1/ai/draft-case` calls the **same** OpenAI-compatible adapter as triage (`SUITRUN_AI_*`).
 
-This is a **provider-agnostic stub**. It does not call an external model. Wire your own adapter behind the same route (OpenAI, Anthropic, local Ollama, etc.) without making Suitrun depend on any vendor.
+Request: `title`, optional `context`, optional `requirement_id` (requirement title + description are appended to the prompt), optional `similar_cases` (`title` / `summary`).
 
-UI entry point: repository “Draft with AI” (when connected).
+Response: `title`, `summary`, `preconditions`, `steps` (`action` / `expected`), plus `source` (`model`) and `model`.
+
+The route never inserts or updates cases. The case editor remains the approval step. When `SUITRUN_AI_ENABLED` is off (or the model call fails), the API returns **503** with `code: unavailable` — there is no stub template.
+
+## Spec-to-test with Playwright agents (docs-only)
+
+Suitrun does not ship a `suitrun gen` command. After a human saves a case, use the existing export surfaces and Playwright Test Agents so generated tests stay tied to the case `external_key`.
+
+### 1. Export an approved case into `specs/`
+
+Fetch the case (HTTP or MCP) and write a Markdown plan under the Playwright repo's `specs/` folder. Keep the case `external_key` in the plan (title line or a front-matter / comment block) so the generator can tag tests.
+
+```bash
+# HTTP
+curl -sS -H "Authorization: Bearer $SUITRUN_TOKEN" \
+  "$SUITRUN_URL/api/v1/cases/$CASE_ID"
+
+# MCP (cases.view): find_cases with q=<external_key or title>
+```
+
+Example plan sketch (`specs/login-saved-session.md`):
+
+```markdown
+# Login with saved session
+external_key: DEMO-12
+
+## Preconditions
+User has a valid session cookie.
+
+## Steps
+1. Open /account — expect profile header
+2. Click Sign out — expect login form
+```
+
+### 2. Initialize Playwright agents
+
+In the test repository (Playwright ≥ 1.56):
+
+```bash
+npx playwright init-agents --loop=claude   # or vscode | codex | opencode
+```
+
+This registers planner / generator / healer definitions and `npx playwright run-test-mcp-server`. Re-run after Playwright upgrades.
+
+### 3. Planner → generator → `external_key`
+
+- **Planner** can refine or expand the Markdown plan in `specs/`.
+- **Generator** turns the plan into tests under `tests/`. Instruct it (or seed fixtures) so each generated test records the Suitrun `external_key` — for example as the Playwright test title annotation, a `testInfo.annotations` entry, or the JUnit `classname.name` / custom reporter field your CI already maps to `case_external_key`.
+
+Suitrun matching on ingest prefers `case_external_key`, then case title (`match: external_key_then_title`). See [`ci-integration.md`](ci-integration.md).
+
+### 4. Results return via existing bulk import
+
+CI keeps using `suitrun-cli results import-junit` / `import-playwright` or `POST /api/v1/runs/{id}/results/bulk`. Rows whose `case_external_key` equals the case key match that case; no new ingest path is required.
+
+### 5. Healer patches stay in the test repo
+
+The **healer** repairs locators / waits (or marks `test.fixme()` when the app looks broken). Treat healer output as a **reviewable diff** in the test repository. Suitrun never rewrites tests on disk from the server.
+
+Limits: the healer may not fix true flakes or product bugs; a green healed test can still hide an app regression. Keep human review on healer PRs.
 
 ## MCP server (2026-07-28 Streamable HTTP)
 
