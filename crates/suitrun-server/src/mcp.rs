@@ -48,10 +48,8 @@ impl From<AppError> for McpError {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct FindCasesArgs {
     project_id: Uuid,
-    q: Option<String>,
-    folder_id: Option<Uuid>,
     #[serde(flatten)]
-    page: ListQuery,
+    query: cases::ListCasesQuery,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -100,19 +98,7 @@ impl SuitrunMcp {
         &self,
         Parameters(args): Parameters<FindCasesArgs>,
     ) -> Result<CallToolResult, McpError> {
-        json_ok(
-            cases::cases_list(
-                &self.state,
-                args.project_id,
-                cases::ListCasesQuery {
-                    folder_id: args.folder_id,
-                    q: args.q,
-                    limit: args.page.limit,
-                    offset: args.page.offset,
-                },
-            )
-            .await?,
-        )
+        json_ok(cases::cases_list(&self.state, args.project_id, args.query).await?)
     }
 
     #[tool(description = "List runs in a project (paginated)")]
@@ -162,10 +148,7 @@ impl ServerHandler for SuitrunMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("suitrun", env!("CARGO_PKG_VERSION")))
             .with_protocol_version(ProtocolVersion::V_2026_07_28)
-            .with_instructions(
-                "Read-only Suitrun tools. Writes are deferred (draft-only, not in this build)."
-                    .to_string(),
-            )
+            .with_instructions("Read-only Suitrun tools.".to_string())
     }
 
     fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [ProtocolVersion]> {

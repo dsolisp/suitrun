@@ -47,8 +47,6 @@ Auth reuses Suitrun bearer tokens (session JWT or scoped API token from `suitrun
 | `flaky_tests` | `cases.view` | Flaky-candidate clusters in a project |
 | `get_requirement_coverage` | `cases.view` | Linked-case counts via `requirement_cases` |
 
-Write tools (draft results, draft cases) are **deferred**; nothing in this build mutates triage or publishes cases. When added they will be draft-only / dry-run by default.
-
 ### Cursor (`mcp.json`)
 
 ```json

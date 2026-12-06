@@ -111,7 +111,7 @@ pub struct SharedStepCreated {
     pub project_id: Uuid,
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema, schemars::JsonSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ListCasesQuery {
     pub folder_id: Option<Uuid>,
