@@ -1,6 +1,7 @@
 use utoipa::OpenApi;
 
 use crate::error::ErrorBody;
+pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -150,36 +151,6 @@ impl utoipa::Modify for SecurityAddon {
 pub struct HealthResponse {
     pub status: String,
     pub service: String,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-pub struct UnmatchedItem {
-    pub index: i32,
-    pub key: Option<String>,
-    pub reason: String,
-}
-
-/// One result row inserted by bulk ingest. Empty when `dry_run` is true.
-#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-pub struct CreatedResultRef {
-    /// Index into the request `results` array.
-    pub index: i32,
-    pub result_id: uuid::Uuid,
-    /// External key of the matched case.
-    pub key: String,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-pub struct BulkIngestResponse {
-    pub created: i32,
-    pub matched: i32,
-    pub unmatched: Vec<UnmatchedItem>,
-    pub errors: Vec<serde_json::Value>,
-    pub dry_run: bool,
-    pub r#match: String,
-    /// Ids created by this call, in request order. Empty on dry-run.
-    /// Clients use `index` to attach artifacts that belonged to that input row.
-    pub created_results: Vec<CreatedResultRef>,
 }
 
 /// Mount Swagger UI at `/docs` and OpenAPI JSON at `/api-docs/openapi.json`.
