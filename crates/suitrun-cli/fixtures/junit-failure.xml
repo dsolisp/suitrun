@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="LoginTest" tests="3" failures="1">
+  <system-out>suite-level noise that must not land on a test</system-out>
+  <testcase classname="com.example.LoginTest" name="signs in" time="0.5"/>
+  <testcase classname="com.example.LoginTest" name="rejects bad password" time="1.5">
+    <properties>
+      <property name="retry" value="1"/>
+    </properties>
+    <failure message="expected:&lt;true&gt; but was:&lt;false&gt;" type="org.junit.ComparisonFailure"><![CDATA[org.junit.ComparisonFailure: expected:<true> but was:<false>
+	at com.example.LoginTest.rejects_bad_password(LoginTest.java:42)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)]]></failure>
+    <system-out><![CDATA[browser console: login form rendered
+password field empty]]></system-out>
+    <system-err>WARN cookie jar empty</system-err>
+  </testcase>
+  <testcase classname="com.example.LoginTest" name="skipped on ie" time="0">
+    <skipped message="no IE in CI"/>
+  </testcase>
+</testsuite>

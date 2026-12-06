@@ -372,6 +372,15 @@ db_test!(result_evidence_round_trip, |pool, dir| {
     assert_eq!(status, StatusCode::OK, "{bulk_res}");
     assert_eq!(bulk_res["created"], 2);
     assert_eq!(bulk_res["errors"].as_array().unwrap().len(), 1);
+    let created_results = bulk_res["created_results"].as_array().unwrap();
+    assert_eq!(created_results.len(), 2);
+    assert_eq!(created_results[0]["index"], 0);
+    assert_eq!(created_results[1]["index"], 1);
+    let id0 = created_results[0]["result_id"].as_str().unwrap();
+    let id1 = created_results[1]["result_id"].as_str().unwrap();
+    assert_ne!(id0, id1);
+    uuid::Uuid::parse_str(id0).unwrap();
+    uuid::Uuid::parse_str(id1).unwrap();
     assert!(bulk_res["errors"][0]["error"]
         .as_str()
         .unwrap()

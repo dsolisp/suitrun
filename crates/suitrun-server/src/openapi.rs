@@ -71,6 +71,7 @@ use crate::error::ErrorBody;
         BulkResultItem,
         BulkResults,
         BulkIngestResponse,
+        CreatedResultRef,
         UnmatchedItem,
         SearchResponse,
         ErrorBody,
@@ -166,6 +167,16 @@ pub struct UnmatchedItem {
     pub reason: String,
 }
 
+/// One result row inserted by bulk ingest. Empty when `dry_run` is true.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct CreatedResultRef {
+    /// Index into the request `results` array.
+    pub index: i32,
+    pub result_id: uuid::Uuid,
+    /// External key of the matched case.
+    pub key: String,
+}
+
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct BulkIngestResponse {
     pub created: i32,
@@ -174,6 +185,9 @@ pub struct BulkIngestResponse {
     pub errors: Vec<serde_json::Value>,
     pub dry_run: bool,
     pub r#match: String,
+    /// Ids created by this call, in request order. Empty on dry-run.
+    /// Clients use `index` to attach artifacts that belonged to that input row.
+    pub created_results: Vec<CreatedResultRef>,
 }
 
 #[utoipa::path(

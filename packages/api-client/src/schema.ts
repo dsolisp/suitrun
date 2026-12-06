@@ -115,6 +115,11 @@ export interface components {
     BulkIngestResponse: {
       /** Format: int32 */
       created: number;
+      /**
+       * @description Ids created by this call, in request order. Empty on dry-run.
+       * Clients use `index` to attach artifacts that belonged to that input row.
+       */
+      created_results: components["schemas"]["CreatedResultRef"][];
       dry_run: boolean;
       errors: unknown[];
       match: string;
@@ -191,6 +196,18 @@ export interface components {
       error_signature?: string | null;
       raw_failure?: null | components["schemas"]["RawFailure"];
       status: string;
+    };
+    /** @description One result row inserted by bulk ingest. Empty when `dry_run` is true. */
+    CreatedResultRef: {
+      /**
+       * Format: int32
+       * @description Index into the request `results` array.
+       */
+      index: number;
+      /** @description External key of the matched case. */
+      key: string;
+      /** Format: uuid */
+      result_id: string;
     };
     /** @description Stable API error body (OpenAPI + clients). */
     ErrorBody: {

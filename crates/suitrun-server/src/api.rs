@@ -1840,6 +1840,7 @@ async fn bulk_ingest_results(
     let mut matched = 0usize;
     let mut unmatched = Vec::new();
     let mut errors = Vec::new();
+    let mut created_results = Vec::new();
 
     for (idx, item) in body.results.iter().enumerate() {
         match resolve_test_id(&state, run_id, item).await {
@@ -1866,7 +1867,14 @@ async fn bulk_ingest_results(
                 )
                 .await
                 {
-                    Ok(_) => created += 1,
+                    Ok((_, Json(record))) => {
+                        created += 1;
+                        created_results.push(json!({
+                            "index": i32::try_from(idx).unwrap_or(i32::MAX),
+                            "result_id": record.id,
+                            "key": key,
+                        }));
+                    }
                     Err(e) => errors.push(json!({
                         "index": idx,
                         "key": key,
@@ -1892,6 +1900,7 @@ async fn bulk_ingest_results(
         "errors": errors,
         "dry_run": body.dry_run,
         "match": body.r#match,
+        "created_results": created_results,
     });
 
     if let Some(ref key) = idem_key {
@@ -3348,5 +3357,39 @@ async fn mcp_call(
             .await
         }
         other => Err(AppError::BadRequest(format!("unknown tool: {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod cli_payload_tests {
+    use super::BulkResultItem;
+
+    #[test]
+    fn junit_cli_shape_deserializes_without_test_id() {
+        let raw = r#"{
+            "case_external_key":"com.example.LoginTest.signs in",
+            "case_title":"signs in",
+            "status":"failed",
+            "comment":"AssertionError: expected true",
+            "elapsed_ms":1500,
+            "env":"ci",
+            "commit_sha":"abc",
+            "branch":"main",
+            "attempt":1,
+            "raw_failure":{
+                "type":"AssertionError",
+                "message":"expected true",
+                "stack":"at Foo.java:1",
+                "stdout":"log",
+                "stderr":"warn"
+            }
+        }"#;
+        let item: BulkResultItem = serde_json::from_str(raw).expect("cli payload");
+        assert!(item.test_id.is_none());
+        assert_eq!(item.attempt, Some(1));
+        assert_eq!(item.env.as_deref(), Some("ci"));
+        let raw = item.raw_failure.expect("raw_failure");
+        assert_eq!(raw.failure_type.as_deref(), Some("AssertionError"));
+        assert_eq!(raw.stdout.as_deref(), Some("log"));
     }
 }

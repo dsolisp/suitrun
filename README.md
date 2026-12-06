@@ -85,7 +85,7 @@ cargo run -p suitrun-cli -- results import-junit \
   --strict
 ```
 
-`--dry-run` lists unmatched cases without writing. `--strict` exits non-zero if anything did not match.
+`--dry-run` lists unmatched cases without writing. `--strict` exits non-zero if anything did not match. `results import-playwright` reads a Playwright JSON report, and both importers send commit, branch, env, attempt, and `raw_failure` when the report or the CI environment has them. See [`docs/import-formats.md`](docs/import-formats.md).
 
 OpenAPI lives in [`openapi/openapi.json`](openapi/openapi.json). Regenerate:
 
@@ -113,7 +113,7 @@ TypeScript client: [`packages/api-client`](packages/api-client). CI walkthrough:
 | Path | Role |
 |------|------|
 | `crates/suitrun-server` | HTTP API, auth, migrations, OpenAPI, webhook delivery |
-| `crates/suitrun-cli` | Token minting, JUnit import |
+| `crates/suitrun-cli` | Token minting, JUnit and Playwright result import, artifact upload |
 | `apps/web` | Operator UI |
 | `packages/api-client` | Generated fetch client from OpenAPI |
 | `openapi/` | Committed spec (CI drift-checked) |

@@ -186,6 +186,11 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
         unmatched: unknown[]
         errors: unknown[]
         dry_run: boolean
+        created_results: Array<{
+          index: number
+          result_id: string
+          key: string
+        }>
       }>(options, `/api/v1/runs/${runId}/results/bulk`, {
         method: 'POST',
         body: JSON.stringify(body),
