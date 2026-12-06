@@ -11,8 +11,8 @@
 //!
 //! Closing a run enqueues one `triage` job. A partial unique index on
 //! `(kind, dedupe_key)` keeps a second close from inserting another row while
-//! the first is `pending` or `running`. The triage handler validates `run_id`
-//! and writes an audit row. Clustering (issue #7) replaces that body later.
+//! the first is `pending` or `running`. The triage handler clusters failures
+//! and writes flake stats (issue #7).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -36,9 +36,8 @@ pub const MAX_ATTEMPTS: i32 = 5;
 /// First worker kind. Payload is `{ "run_id": "<uuid>" }`.
 pub const KIND_TRIAGE: &str = "triage";
 
-/// Audit action written when triage records that a run is ready.
-/// Clustering (issue #7) is not implemented in this handler.
-pub const TRIAGE_READY_ACTION: &str = "triage.pending_implementation";
+/// Audit action written when triage finishes clustering a run.
+pub const TRIAGE_CLUSTERED_ACTION: &str = "triage.clustered";
 
 const LAST_ERROR_MAX: usize = 2000;
 
@@ -174,8 +173,7 @@ impl JobHandlers {
         self.map.insert(kind.into(), handler);
     }
 
-    /// Handlers shipped with the server. `triage` is a readiness stub until
-    /// clustering (issue #7) supplies a real implementation.
+    /// Handlers shipped with the server.
     pub fn production() -> Self {
         let mut handlers = Self::new();
         handlers.register(KIND_TRIAGE, boxed_handler(triage_handler));
@@ -279,40 +277,18 @@ fn payload_run_id(payload: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Validate `{ "run_id" }` and record that the run is ready for triage.
-/// Issue #7 replaces this with clustering. A database error is retryable.
-/// A missing or malformed `run_id` is not.
+/// Validate `{ "run_id" }` and cluster the run's failures.
+/// A database error is retryable. A missing or malformed `run_id` is not.
 async fn triage_handler(ctx: JobContext) -> Result<(), HandlerFault> {
     let run_id = required_run_id(&ctx.payload)?;
-    let project_id: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1")
-        .bind(run_id)
-        .fetch_optional(&ctx.pool)
-        .await
-        .map_err(|error| HandlerFault::retry(format!("load run {run_id}: {error}")))?;
-    let Some(project_id) = project_id else {
-        return Err(HandlerFault::permanent(format!(
-            "triage run {run_id} does not exist"
-        )));
-    };
-
-    let after = json!({
-        "run_id": run_id,
-        "note": "clustering is not implemented yet; the run is recorded as ready for triage",
-        "deferred_issue": 7,
-    });
-    sqlx::query(
-        r#"
-        INSERT INTO audit_events (actor_id, action, entity_type, entity_id, project_id, after)
-        VALUES (NULL, $1, 'run', $2, $3, $4)
-        "#,
-    )
-    .bind(TRIAGE_READY_ACTION)
-    .bind(run_id)
-    .bind(project_id)
-    .bind(&after)
-    .execute(&ctx.pool)
-    .await
-    .map_err(|error| HandlerFault::retry(format!("audit triage readiness: {error}")))?;
+    let summary = crate::clustering::triage_run(&ctx.pool, run_id).await?;
+    tracing::info!(
+        %run_id,
+        clusters = summary.cluster_count,
+        members = summary.member_count,
+        signatures_written = summary.signatures_written,
+        "triage clustering finished"
+    );
     Ok(())
 }
 
@@ -736,7 +712,7 @@ mod tests {
             WHERE action = $1 AND entity_type = 'run' AND entity_id = $2
             "#,
         )
-        .bind(TRIAGE_READY_ACTION)
+        .bind(TRIAGE_CLUSTERED_ACTION)
         .bind(run_id)
         .fetch_one(&pool)
         .await

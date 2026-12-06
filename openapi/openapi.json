@@ -287,6 +287,53 @@
         ]
       }
     },
+    "/api/v1/clusters/{id}": {
+      "get": {
+        "tags": [
+          "triage"
+        ],
+        "operationId": "get_cluster_doc",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cluster id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cluster with members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/health": {
       "get": {
         "tags": [
@@ -959,6 +1006,56 @@
         ]
       }
     },
+    "/api/v1/runs/{id}/clusters": {
+      "get": {
+        "tags": [
+          "triage"
+        ],
+        "operationId": "list_run_clusters_doc",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Run id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Clusters for the run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ClusterRecord"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/runs/{id}/results/bulk": {
       "post": {
         "tags": [
@@ -1444,6 +1541,158 @@
               "null"
             ],
             "format": "uuid"
+          }
+        }
+      },
+      "ClusterDetail": {
+        "type": "object",
+        "required": [
+          "cluster",
+          "members"
+        ],
+        "properties": {
+          "cluster": {
+            "$ref": "#/components/schemas/ClusterRecord"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClusterMemberRecord"
+            }
+          }
+        }
+      },
+      "ClusterMemberRecord": {
+        "type": "object",
+        "description": "One failed result inside a cluster.",
+        "required": [
+          "result_id",
+          "test_id",
+          "case_id",
+          "case_title",
+          "status",
+          "comment",
+          "created_at"
+        ],
+        "properties": {
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "case_external_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "case_title": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "commit_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "env": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_signature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "test_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ClusterRecord": {
+        "type": "object",
+        "description": "Cluster summary for a closed run's failures.",
+        "required": [
+          "id",
+          "run_id",
+          "project_id",
+          "signature",
+          "size",
+          "representative_text",
+          "flake_stats",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "flake_stats": {
+            "description": "Data-only flake summary. Never gates CI."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "representative_result_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "representative_text": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -1966,6 +2215,10 @@
     {
       "name": "runs",
       "description": "Test runs and results"
+    },
+    {
+      "name": "triage",
+      "description": "Failure clusters and flake stats"
     },
     {
       "name": "plans",

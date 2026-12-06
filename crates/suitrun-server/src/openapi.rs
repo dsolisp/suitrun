@@ -3,8 +3,8 @@
 use utoipa::OpenApi;
 
 use crate::api::{
-    BulkResultItem, BulkResults, CaseStepInput, CreateResult, RawFailure, ResultArtifactRecord,
-    ResultRecord,
+    BulkResultItem, BulkResults, CaseStepInput, ClusterDetail, ClusterMemberRecord, ClusterRecord,
+    CreateResult, RawFailure, ResultArtifactRecord, ResultRecord,
 };
 use crate::auth::{
     ApiTokenInfo, AuthUser, CreateApiTokenRequest, CreateApiTokenResponse, LoginRequest,
@@ -38,6 +38,8 @@ use crate::error::ErrorBody;
         create_result_doc,
         get_result_doc,
         bulk_results_doc,
+        list_run_clusters_doc,
+        get_cluster_doc,
         list_result_artifacts_doc,
         upload_result_artifact_doc,
         download_result_artifact_doc,
@@ -68,6 +70,9 @@ use crate::error::ErrorBody;
         RawFailure,
         ResultRecord,
         ResultArtifactRecord,
+        ClusterRecord,
+        ClusterMemberRecord,
+        ClusterDetail,
         BulkResultItem,
         BulkResults,
         BulkIngestResponse,
@@ -83,6 +88,7 @@ use crate::error::ErrorBody;
         (name = "projects", description = "Projects"),
         (name = "cases", description = "Test cases"),
         (name = "runs", description = "Test runs and results"),
+        (name = "triage", description = "Failure clusters and flake stats"),
         (name = "plans", description = "Test plans"),
         (name = "milestones", description = "Milestones"),
         (name = "requirements", description = "Requirements"),
@@ -455,6 +461,32 @@ async fn delete_result_artifact_doc() {}
     )
 )]
 async fn bulk_results_doc() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/runs/{id}/clusters",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(("id" = uuid::Uuid, Path, description = "Run id")),
+    responses(
+        (status = 200, description = "Clusters for the run", body = Vec<ClusterRecord>),
+        (status = 404, description = "Run not found", body = ErrorBody)
+    )
+)]
+async fn list_run_clusters_doc() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/clusters/{id}",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(("id" = uuid::Uuid, Path, description = "Cluster id")),
+    responses(
+        (status = 200, description = "Cluster with members", body = ClusterDetail),
+        (status = 404, description = "Not found", body = ErrorBody)
+    )
+)]
+async fn get_cluster_doc() {}
 
 #[utoipa::path(
     get,

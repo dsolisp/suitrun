@@ -86,6 +86,8 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}", get(get_run).put(update_run))
         .route("/runs/{id}/events", get(run_events_sse))
         .route("/runs/{id}/tests", get(list_tests))
+        .route("/runs/{id}/clusters", get(list_run_clusters))
+        .route("/clusters/{id}", get(get_cluster))
         .route("/tests/{id}/results", post(create_result))
         .route("/runs/{id}/results/bulk", post(bulk_ingest_results))
         .merge(result_evidence_router())
@@ -1505,6 +1507,7 @@ fn evidence_write(
     branch: Option<String>,
     attempt: Option<i32>,
     raw_failure: Option<&RawFailure>,
+    status: &str,
 ) -> AppResult<EvidenceWrite> {
     if let Some(attempt) = attempt {
         if attempt < 0 {
@@ -1513,12 +1516,20 @@ fn evidence_write(
             ));
         }
     }
-    let raw_failure = raw_failure
+    let redacted = raw_failure.map(crate::redact::redact_raw_failure);
+    let mut signature = blank_to_none(error_signature);
+    if signature.is_none() && status == "failed" {
+        if let Some(raw) = redacted.as_ref() {
+            signature = crate::fingerprint::signature_from_raw(raw);
+        }
+    }
+    let raw_failure = redacted
+        .as_ref()
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| AppError::BadRequest(format!("raw_failure: {e}")))?;
     Ok(EvidenceWrite {
-        error_signature: blank_to_none(error_signature),
+        error_signature: signature,
         env: blank_to_none(env),
         commit_sha: blank_to_none(commit_sha),
         branch: blank_to_none(branch),
@@ -1541,6 +1552,7 @@ async fn create_result(
         body.branch.clone(),
         body.attempt,
         body.raw_failure.as_ref(),
+        &body.status,
     )?;
     let row: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT t.run_id, r.project_id FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = $1",
@@ -3358,6 +3370,152 @@ async fn mcp_call(
         }
         other => Err(AppError::BadRequest(format!("unknown tool: {other}"))),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Triage clusters (issue #7)
+// ---------------------------------------------------------------------------
+
+/// Cluster summary for a closed run's failures.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClusterRecord {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub project_id: Uuid,
+    pub signature: String,
+    pub size: i32,
+    pub representative_result_id: Option<Uuid>,
+    pub representative_text: String,
+    /// Data-only flake summary. Never gates CI.
+    pub flake_stats: serde_json::Value,
+    pub created_at: chrono::DateTime<Utc>,
+    pub updated_at: chrono::DateTime<Utc>,
+}
+
+/// One failed result inside a cluster.
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ClusterMemberRecord {
+    pub result_id: Uuid,
+    pub test_id: Uuid,
+    pub case_id: Uuid,
+    pub case_title: String,
+    pub case_external_key: Option<String>,
+    pub status: String,
+    pub attempt: Option<i32>,
+    pub error_signature: Option<String>,
+    pub env: Option<String>,
+    pub commit_sha: Option<String>,
+    pub branch: Option<String>,
+    pub comment: String,
+    pub created_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClusterDetail {
+    pub cluster: ClusterRecord,
+    pub members: Vec<ClusterMemberRecord>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ClusterRow {
+    id: Uuid,
+    run_id: Uuid,
+    project_id: Uuid,
+    signature: String,
+    size: i32,
+    representative_result_id: Option<Uuid>,
+    representative_text: String,
+    flake_stats: serde_json::Value,
+    created_at: chrono::DateTime<Utc>,
+    updated_at: chrono::DateTime<Utc>,
+}
+
+impl ClusterRow {
+    fn into_record(self) -> ClusterRecord {
+        ClusterRecord {
+            id: self.id,
+            run_id: self.run_id,
+            project_id: self.project_id,
+            signature: self.signature,
+            size: self.size,
+            representative_result_id: self.representative_result_id,
+            representative_text: self.representative_text,
+            flake_stats: self.flake_stats,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+async fn list_run_clusters(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(run_id): Path<Uuid>,
+) -> AppResult<Json<Vec<ClusterRecord>>> {
+    user.require("cases.view")?;
+    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let rows: Vec<ClusterRow> = sqlx::query_as(
+        r#"
+        SELECT id, run_id, project_id, signature, size, representative_result_id,
+               representative_text, flake_stats, created_at, updated_at
+        FROM result_clusters
+        WHERE run_id = $1
+        ORDER BY size DESC, signature
+        "#,
+    )
+    .bind(run_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows.into_iter().map(ClusterRow::into_record).collect()))
+}
+
+async fn get_cluster(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<ClusterDetail>> {
+    user.require("cases.view")?;
+    let row: Option<ClusterRow> = sqlx::query_as(
+        r#"
+        SELECT id, run_id, project_id, signature, size, representative_result_id,
+               representative_text, flake_stats, created_at, updated_at
+        FROM result_clusters
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(row) = row else {
+        return Err(AppError::NotFound);
+    };
+    let members: Vec<ClusterMemberRecord> = sqlx::query_as(
+        r#"
+        SELECT r.id AS result_id, r.test_id, t.case_id, c.title AS case_title,
+               c.external_key AS case_external_key, r.status, r.attempt,
+               r.error_signature, r.env, r.commit_sha, r.branch, r.comment, r.created_at
+        FROM result_cluster_members m
+        JOIN results r ON r.id = m.result_id
+        JOIN tests t ON t.id = r.test_id
+        JOIN cases c ON c.id = t.case_id
+        WHERE m.cluster_id = $1
+        ORDER BY r.created_at, r.id
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(ClusterDetail {
+        cluster: row.into_record(),
+        members,
+    }))
 }
 
 #[cfg(test)]
