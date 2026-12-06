@@ -12,15 +12,12 @@ use crate::model::{
 
 #[derive(Debug, Deserialize)]
 struct Report {
-    #[serde(default)]
     suites: Vec<Suite>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Suite {
-    #[serde(default)]
     title: Option<String>,
-    #[serde(default)]
     file: Option<String>,
     #[serde(default)]
     specs: Vec<Spec>,
@@ -32,7 +29,6 @@ struct Suite {
 struct Spec {
     #[serde(default)]
     title: String,
-    #[serde(default)]
     file: Option<String>,
     #[serde(default)]
     tests: Vec<PwTest>,
@@ -40,7 +36,7 @@ struct Spec {
 
 #[derive(Debug, Deserialize)]
 struct PwTest {
-    #[serde(default, rename = "projectName")]
+    #[serde(rename = "projectName")]
     project_name: Option<String>,
     #[serde(default)]
     results: Vec<PwResult>,
@@ -48,15 +44,11 @@ struct PwTest {
 
 #[derive(Debug, Deserialize)]
 struct PwResult {
-    #[serde(default)]
     status: Option<String>,
-    #[serde(default)]
     duration: Option<f64>,
-    #[serde(default)]
     retry: Option<i64>,
     #[serde(default)]
     errors: Vec<PwError>,
-    #[serde(default)]
     error: Option<PwError>,
     #[serde(default)]
     stdout: Stdio,
@@ -68,9 +60,7 @@ struct PwResult {
 
 #[derive(Debug, Deserialize)]
 struct PwError {
-    #[serde(default)]
     message: Option<String>,
-    #[serde(default)]
     stack: Option<String>,
 }
 
@@ -85,21 +75,16 @@ enum Stdio {
 
 #[derive(Debug, Deserialize)]
 struct StdioChunk {
-    #[serde(default)]
     text: Option<String>,
-    #[serde(default)]
     buffer: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct PwAttachment {
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default, rename = "contentType")]
+    #[serde(rename = "contentType")]
     content_type: Option<String>,
-    #[serde(default)]
     path: Option<String>,
-    #[serde(default)]
     body: Option<String>,
 }
 
@@ -108,17 +93,8 @@ struct PwAttachment {
 /// working directory. A path that does not exist is kept so a later upload can
 /// report it.
 pub fn parse_playwright_report(text: &str, report_dir: &Path) -> Result<Vec<ParsedCase>> {
-    let root: Report = serde_json::from_str(text).context("invalid Playwright JSON")?;
-    if root.suites.is_empty() {
-        // Distinguish empty suites from a non-report JSON blob.
-        let value: serde_json::Value =
-            serde_json::from_str(text).context("invalid Playwright JSON")?;
-        if value.get("suites").and_then(|v| v.as_array()).is_none() {
-            anyhow::bail!(
-                "Playwright JSON has no suites array; pass the JSON reporter output"
-            );
-        }
-    }
+    let root: Report = serde_json::from_str(text)
+        .context("Playwright JSON has no suites array; pass the JSON reporter output")?;
     let mut cases = Vec::new();
     for suite in &root.suites {
         walk_suite(suite, None, &[], report_dir, &mut cases);
