@@ -77,7 +77,13 @@ export const api = {
 
   me: () => request<User>('/auth/me'),
 
-  listProjects: () => request<Project[]>('/projects'),
+  listProjects: (params?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<Project>>(`/projects${suffix}`)
+  },
 
   createProject: (body: { key: string; name: string; description?: string }) =>
     request<Project>('/projects', { method: 'POST', body }),
@@ -85,20 +91,28 @@ export const api = {
   getDashboard: (projectId: string) =>
     request<DashboardStats>(`/projects/${projectId}/reports/summary`),
 
-  listFolders: (projectId: string) =>
-    request<Folder[]>(`/projects/${projectId}/folders`),
+  listFolders: (projectId: string, params?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<Folder>>(`/projects/${projectId}/folders${suffix}`)
+  },
 
   createFolder: (projectId: string, body: { name: string; parent_id?: string }) =>
     request<Folder>(`/projects/${projectId}/folders`, { method: 'POST', body }),
 
-  listCases: (projectId: string, params?: { folderId?: string; q?: string }) => {
+  listCases: (
+    projectId: string,
+    params?: { folderId?: string; q?: string; limit?: number; offset?: number },
+  ) => {
     const qs = new URLSearchParams()
     if (params?.folderId) qs.set('folder_id', params.folderId)
     if (params?.q) qs.set('q', params.q)
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
     const suffix = qs.toString() ? `?${qs}` : ''
-    return request<Page<TestCase> | TestCase[]>(
-      `/projects/${projectId}/cases${suffix}`,
-    )
+    return request<Page<TestCase>>(`/projects/${projectId}/cases${suffix}`)
   },
 
   createCase: (
@@ -119,11 +133,25 @@ export const api = {
       body,
     }),
 
-  listCaseVersions: (_projectId: string, caseId: string) =>
-    request<CaseVersion[]>(`/cases/${caseId}/versions`),
+  listCaseVersions: (
+    _projectId: string,
+    caseId: string,
+    params?: { limit?: number; offset?: number },
+  ) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<CaseVersion>>(`/cases/${caseId}/versions${suffix}`)
+  },
 
-  listRuns: (projectId: string) =>
-    request<TestRun[]>(`/projects/${projectId}/runs`),
+  listRuns: (projectId: string, params?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<TestRun>>(`/projects/${projectId}/runs${suffix}`)
+  },
 
   getRun: (_projectId: string, runId: string) =>
     request<TestRun>(`/runs/${runId}`),
@@ -131,8 +159,17 @@ export const api = {
   createRun: (projectId: string, body: CreateRunRequest) =>
     request<TestRun>(`/projects/${projectId}/runs`, { method: 'POST', body }),
 
-  listRunCases: (_projectId: string, runId: string) =>
-    request<RunCase[]>(`/runs/${runId}/tests`),
+  listRunCases: (
+    _projectId: string,
+    runId: string,
+    params?: { limit?: number; offset?: number },
+  ) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<RunCase>>(`/runs/${runId}/tests${suffix}`)
+  },
 
   postResult: (
     testId: string,
@@ -143,14 +180,27 @@ export const api = {
       body,
     }),
 
-  listPlans: (projectId: string) =>
-    request<TestPlan[]>(`/projects/${projectId}/plans`),
+  listPlans: (projectId: string, params?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<TestPlan>>(`/projects/${projectId}/plans${suffix}`)
+  },
 
   createPlan: (projectId: string, body: Partial<TestPlan>) =>
     request<TestPlan>(`/projects/${projectId}/plans`, { method: 'POST', body }),
 
-  listMilestones: (projectId: string) =>
-    request<Milestone[]>(`/projects/${projectId}/milestones`),
+  listMilestones: (
+    projectId: string,
+    params?: { limit?: number; offset?: number },
+  ) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<Milestone>>(`/projects/${projectId}/milestones${suffix}`)
+  },
 
   createMilestone: (projectId: string, body: Partial<Milestone>) =>
     request<Milestone>(`/projects/${projectId}/milestones`, {
@@ -158,8 +208,18 @@ export const api = {
       body,
     }),
 
-  listRequirements: (projectId: string) =>
-    request<Requirement[]>(`/projects/${projectId}/requirements`),
+  listRequirements: (
+    projectId: string,
+    params?: { limit?: number; offset?: number },
+  ) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<Requirement>>(
+      `/projects/${projectId}/requirements${suffix}`,
+    )
+  },
 
   createRequirement: (projectId: string, body: Partial<Requirement>) =>
     request<Requirement>(`/projects/${projectId}/requirements`, {
@@ -167,10 +227,18 @@ export const api = {
       body,
     }),
 
-  listUsers: () => request<User[]>('/admin/users'),
+  listUsers: (params?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString() ? `?${qs}` : ''
+    return request<Page<User>>(`/admin/users${suffix}`)
+  },
 
   listRoles: () =>
-    request<Role[]>('/admin/users').then(() => [] as Role[]).catch(() => [] as Role[]),
+    request<Page<User>>('/admin/users')
+      .then(() => [] as Role[])
+      .catch(() => [] as Role[]),
 
   listCustomFields: (_projectId: string) =>
     Promise.resolve([] as CustomField[]),

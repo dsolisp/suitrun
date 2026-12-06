@@ -45,21 +45,27 @@ pub struct FolderCreated {
     pub parent_id: Option<Uuid>,
 }
 
-pub(crate) async fn projects_list(state: &AppState) -> AppResult<Vec<Project>> {
-    Ok(sqlx::query_as(
-        r#"SELECT id, key, name, description, case_counter, created_at FROM projects ORDER BY name"#,
+pub(crate) async fn projects_list(
+    state: &AppState,
+    q: ListQuery,
+) -> AppResult<Page<Project>> {
+    list_page(
+        &state.db,
+        r#"SELECT id, key, name, description, case_counter, created_at FROM projects ORDER BY name LIMIT $1 OFFSET $2"#,
+        "SELECT count(*) FROM projects",
+        q,
     )
-    .fetch_all(&state.db)
-    .await?)
+    .await
 }
 
-#[utoipa::path(get, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])),
-    responses((status = 200, description = "Project list", body = Vec<Project>)))]
+#[utoipa::path(get, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])), params(ListQuery),
+    responses((status = 200, description = "Project list", body = Page<Project>)))]
 pub(crate) async fn list_projects(
     State(state): State<AppState>,
     _user: CasesView,
-) -> AppResult<Json<Vec<Project>>> {
-    Ok(Json(projects_list(&state).await?))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<Project>>> {
+    Ok(Json(projects_list(&state, q).await?))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])), request_body = CreateProject,
@@ -159,14 +165,24 @@ pub struct CreateFolder {
     pub position: i32,
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/folders", tag = "folders", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
-    responses((status = 200, description = "Folders", body = Vec<Folder>)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/folders", tag = "folders", security(("bearer" = [])), params(("project_id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Folders", body = Page<Folder>)))]
 pub(crate) async fn list_folders(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<Folder>>> {
-    Ok(Json(list_scoped(&state.db, r#"SELECT id, parent_id, name, position, project_id FROM folders WHERE project_id = $1 ORDER BY position, name"#, project_id).await?))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<Folder>>> {
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"SELECT id, parent_id, name, position, project_id FROM folders WHERE project_id = $1 ORDER BY position, name LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM folders WHERE project_id = $1",
+            project_id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/folders", tag = "folders", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateFolder,

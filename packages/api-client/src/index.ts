@@ -76,12 +76,30 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
         { method: 'POST', body: JSON.stringify(body) },
       ),
 
-    listTokens: () => request<unknown[]>(options, '/api/v1/auth/tokens'),
+    listTokens: (query?: { limit?: number; offset?: number }) => {
+      const qs = new URLSearchParams()
+      if (query?.limit != null) qs.set('limit', String(query.limit))
+      if (query?.offset != null) qs.set('offset', String(query.offset))
+      const suffix = qs.toString() ? `?${qs}` : ''
+      return request<{ items: unknown[]; total: number; limit: number; offset: number }>(
+        options,
+        `/api/v1/auth/tokens${suffix}`,
+      )
+    },
 
     revokeToken: (id: string) =>
       request<void>(options, `/api/v1/auth/tokens/${id}`, { method: 'DELETE' }),
 
-    listProjects: () => request<unknown[]>(options, '/api/v1/projects'),
+    listProjects: (query?: { limit?: number; offset?: number }) => {
+      const qs = new URLSearchParams()
+      if (query?.limit != null) qs.set('limit', String(query.limit))
+      if (query?.offset != null) qs.set('offset', String(query.offset))
+      const suffix = qs.toString() ? `?${qs}` : ''
+      return request<{ items: unknown[]; total: number; limit: number; offset: number }>(
+        options,
+        `/api/v1/projects${suffix}`,
+      )
+    },
 
     listCases: (
       projectId: string,
@@ -92,7 +110,7 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
       if (query?.offset != null) qs.set('offset', String(query.offset))
       if (query?.folder_id) qs.set('folder_id', query.folder_id)
       const suffix = qs.toString() ? `?${qs}` : ''
-      return request<{ items: unknown[]; total: number }>(
+      return request<{ items: unknown[]; total: number; limit: number; offset: number }>(
         options,
         `/api/v1/projects/${projectId}/cases${suffix}`,
       )
@@ -106,7 +124,7 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
       if (query?.limit != null) qs.set('limit', String(query.limit))
       if (query?.offset != null) qs.set('offset', String(query.offset))
       const suffix = qs.toString() ? `?${qs}` : ''
-      return request<{ items: unknown[]; total: number }>(
+      return request<{ items: unknown[]; total: number; limit: number; offset: number }>(
         options,
         `/api/v1/projects/${projectId}/runs${suffix}`,
       )
@@ -149,8 +167,19 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
     getResult: (resultId: string) =>
       request<unknown>(options, `/api/v1/results/${resultId}`),
 
-    listResultArtifacts: (resultId: string) =>
-      request<unknown[]>(options, `/api/v1/results/${resultId}/artifacts`),
+    listResultArtifacts: (
+      resultId: string,
+      query?: { limit?: number; offset?: number },
+    ) => {
+      const qs = new URLSearchParams()
+      if (query?.limit != null) qs.set('limit', String(query.limit))
+      if (query?.offset != null) qs.set('offset', String(query.offset))
+      const suffix = qs.toString() ? `?${qs}` : ''
+      return request<{ items: unknown[]; total: number; limit: number; offset: number }>(
+        options,
+        `/api/v1/results/${resultId}/artifacts${suffix}`,
+      )
+    },
 
     bulkResults: (
       runId: string,
@@ -199,8 +228,19 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
           : undefined,
       }),
 
-    listRunClusters: (runId: string) =>
-      request<unknown[]>(options, `/api/v1/runs/${runId}/clusters`),
+    listRunClusters: (
+      runId: string,
+      query?: { limit?: number; offset?: number },
+    ) => {
+      const qs = new URLSearchParams()
+      if (query?.limit != null) qs.set('limit', String(query.limit))
+      if (query?.offset != null) qs.set('offset', String(query.offset))
+      const suffix = qs.toString() ? `?${qs}` : ''
+      return request<{ items: unknown[]; total: number; limit: number; offset: number }>(
+        options,
+        `/api/v1/runs/${runId}/clusters${suffix}`,
+      )
+    },
 
     getCluster: (clusterId: string) =>
       request<{ cluster: unknown; members: unknown[] }>(

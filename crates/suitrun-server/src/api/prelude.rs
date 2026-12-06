@@ -9,4 +9,7 @@ pub(crate) use crate::auth::AuthUser;
 pub(crate) use crate::error::{AppError, AppResult};
 pub(crate) use crate::state::AppState;
 
-pub(crate) use super::{IdUpdated, Page, delete_id, ensure_affected, fetch_one, list_scoped};
+pub(crate) use super::{
+    IdUpdated, ListQuery, Page, delete_id, ensure_affected, fetch_one, list_page, list_scoped,
+    list_scoped_page,
+};

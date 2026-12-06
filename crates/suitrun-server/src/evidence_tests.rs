@@ -147,7 +147,7 @@ async fn harness(pool: &sqlx::PgPool, dir: &Path) -> (Router, String, Uuid, Uuid
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{folders}");
-    let folder_id = folders[0]["id"].as_str().unwrap();
+    let folder_id = folders["items"][0]["id"].as_str().unwrap();
 
     let (status, case) = send(
         &app,
@@ -183,7 +183,7 @@ async fn harness(pool: &sqlx::PgPool, dir: &Path) -> (Router, String, Uuid, Uuid
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{tests}");
-    let test_id = Uuid::parse_str(tests[0]["id"].as_str().unwrap()).unwrap();
+    let test_id = Uuid::parse_str(tests["items"][0]["id"].as_str().unwrap()).unwrap();
     let project_uuid = Uuid::parse_str(&project_id).unwrap();
     (app, token, test_id, project_uuid, case_id)
 }
@@ -445,7 +445,7 @@ db_test!(result_evidence_round_trip, |pool, dir| {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
 
     let download = app
         .clone()

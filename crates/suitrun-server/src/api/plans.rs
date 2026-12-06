@@ -101,14 +101,24 @@ pub struct LinkedCount {
     pub linked: usize,
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/plans", tag = "plans", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
-    responses((status = 200, description = "Plans", body = Vec<Plan>)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/plans", tag = "plans", security(("bearer" = [])), params(("project_id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Plans", body = Page<Plan>)))]
 pub(crate) async fn list_plans(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<Plan>>> {
-    Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, name, description, milestone_id, created_at FROM plans WHERE project_id = $1 ORDER BY created_at DESC"#, project_id).await?))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<Plan>>> {
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"SELECT id, NULL::uuid AS project_id, name, description, milestone_id, created_at FROM plans WHERE project_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM plans WHERE project_id = $1",
+            project_id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/plans", tag = "plans", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreatePlan,
@@ -179,14 +189,24 @@ pub struct NamedBody {
     pub name: String,
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/configuration-groups", tag = "configurations", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
-    responses((status = 200, description = "Groups", body = Vec<ConfigGroup>)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/configuration-groups", tag = "configurations", security(("bearer" = [])), params(("project_id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Groups", body = Page<ConfigGroup>)))]
 pub(crate) async fn list_config_groups(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<ConfigGroup>>> {
-    Ok(Json(list_scoped(&state.db, r#"SELECT id, name, project_id FROM configuration_groups WHERE project_id = $1 ORDER BY name"#, project_id).await?))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<ConfigGroup>>> {
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"SELECT id, name, project_id FROM configuration_groups WHERE project_id = $1 ORDER BY name LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM configuration_groups WHERE project_id = $1",
+            project_id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/configuration-groups", tag = "configurations", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = NamedBody,
@@ -207,18 +227,21 @@ pub(crate) async fn create_config_group(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-#[utoipa::path(get, path = "/api/v1/configuration-groups/{group_id}/configurations", tag = "configurations", security(("bearer" = [])), params(("group_id" = Uuid, Path)),
-    responses((status = 200, description = "Configurations", body = Vec<Configuration>)))]
+#[utoipa::path(get, path = "/api/v1/configuration-groups/{group_id}/configurations", tag = "configurations", security(("bearer" = [])), params(("group_id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Configurations", body = Page<Configuration>)))]
 pub(crate) async fn list_configurations(
     State(state): State<AppState>,
     _user: CasesView,
     Path(group_id): Path<Uuid>,
-) -> AppResult<Json<Vec<Configuration>>> {
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<Configuration>>> {
     Ok(Json(
-        list_scoped(
+        list_scoped_page(
             &state.db,
-            r#"SELECT id, name, group_id FROM configurations WHERE group_id = $1 ORDER BY name"#,
+            r#"SELECT id, name, group_id FROM configurations WHERE group_id = $1 ORDER BY name LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM configurations WHERE group_id = $1",
             group_id,
+            q,
         )
         .await?,
     ))
@@ -252,14 +275,24 @@ pub struct CreateMilestone {
     pub due_on: Option<NaiveDate>,
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/milestones", tag = "milestones", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
-    responses((status = 200, description = "Milestones", body = Vec<Milestone>)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/milestones", tag = "milestones", security(("bearer" = [])), params(("project_id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Milestones", body = Page<Milestone>)))]
 pub(crate) async fn list_milestones(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<Milestone>>> {
-    Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, name, description, is_completed, parent_id, start_on, due_on FROM milestones WHERE project_id = $1 ORDER BY due_on NULLS LAST, name"#, project_id).await?))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<Milestone>>> {
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"SELECT id, NULL::uuid AS project_id, name, description, is_completed, parent_id, start_on, due_on FROM milestones WHERE project_id = $1 ORDER BY due_on NULLS LAST, name LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM milestones WHERE project_id = $1",
+            project_id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/milestones", tag = "milestones", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateMilestone,
@@ -344,14 +377,24 @@ pub struct CreateRequirement {
     pub parent_id: Option<Uuid>,
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/requirements", tag = "requirements", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
-    responses((status = 200, description = "Requirements", body = Vec<Requirement>)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/requirements", tag = "requirements", security(("bearer" = [])), params(("project_id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Requirements", body = Page<Requirement>)))]
 pub(crate) async fn list_requirements(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<Requirement>>> {
-    Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, external_key, title, description, parent_id, NULL::uuid[] AS case_ids FROM requirements WHERE project_id = $1 ORDER BY external_key"#, project_id).await?))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<Requirement>>> {
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"SELECT id, NULL::uuid AS project_id, external_key, title, description, parent_id, NULL::uuid[] AS case_ids FROM requirements WHERE project_id = $1 ORDER BY external_key LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM requirements WHERE project_id = $1",
+            project_id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/requirements", tag = "requirements", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateRequirement,

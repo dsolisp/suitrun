@@ -174,8 +174,8 @@ export type DashboardStats = {
 export type Page<T> = {
   items: T[]
   total: number
-  page: number
-  pageSize: number
+  limit: number
+  offset: number
 }
 
 export type CreateRunRequest = {

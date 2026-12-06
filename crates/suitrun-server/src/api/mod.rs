@@ -49,7 +49,7 @@ pub struct IdUpdated {
     pub updated: bool,
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ListQuery {
     #[serde(default = "default_limit")]
@@ -64,6 +64,67 @@ pub(crate) fn default_limit() -> i64 {
 
 pub(crate) fn clamp_limit(limit: i64) -> i64 {
     limit.clamp(1, 200)
+}
+
+impl ListQuery {
+    pub(crate) fn bounds(&self) -> (i64, i64) {
+        (clamp_limit(self.limit), self.offset.max(0))
+    }
+}
+
+/// Paginated list: `items_sql` binds `$1` scope, `$2` limit, `$3` offset.
+pub(crate) async fn list_scoped_page<T>(
+    db: &sqlx::PgPool,
+    items_sql: &'static str,
+    count_sql: &'static str,
+    scope_id: Uuid,
+    q: ListQuery,
+) -> AppResult<Page<T>>
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
+    let (limit, offset) = q.bounds();
+    let items = sqlx::query_as(items_sql)
+        .bind(scope_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await?;
+    let total: i64 = sqlx::query_scalar(count_sql)
+        .bind(scope_id)
+        .fetch_one(db)
+        .await?;
+    Ok(Page {
+        items,
+        total,
+        limit,
+        offset,
+    })
+}
+
+/// Paginated list with no scope: `items_sql` binds `$1` limit, `$2` offset.
+pub(crate) async fn list_page<T>(
+    db: &sqlx::PgPool,
+    items_sql: &'static str,
+    count_sql: &'static str,
+    q: ListQuery,
+) -> AppResult<Page<T>>
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
+    let (limit, offset) = q.bounds();
+    let items = sqlx::query_as(items_sql)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await?;
+    let total: i64 = sqlx::query_scalar(count_sql).fetch_one(db).await?;
+    Ok(Page {
+        items,
+        total,
+        limit,
+        offset,
+    })
 }
 
 pub(crate) async fn delete_id(
