@@ -25,6 +25,7 @@ fn test_config() -> Config {
         oidc_client_id: None,
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
+        ai: Default::default(),
     }
 }
 

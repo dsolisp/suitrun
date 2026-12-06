@@ -1,88 +1,24 @@
 //! Clustering + flake + redaction + read API.
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use axum::Router;
-use http_body_util::BodyExt;
-use serde_json::{json, Value};
-use tower::ServiceExt;
+use axum::http::StatusCode;
+use serde_json::json;
 use uuid::Uuid;
 
-use crate::api;
-use crate::auth;
-use crate::config::Config;
 use crate::jobs;
-use crate::state::{self, AppState};
-
-fn cfg(dir: &std::path::Path) -> Config {
-    Config {
-        database_url: "postgres://unused".into(),
-        bind_addr: "127.0.0.1:0".into(),
-        jwt_secret: "test-secret".into(),
-        attachment_dir: dir.to_path_buf(),
-        web_dist: None,
-        oidc_issuer: None,
-        oidc_client_id: None,
-        bootstrap_admin_email: "admin@suitrun.local".into(),
-        bootstrap_admin_password: "adminadmin".into(),
-    }
-}
-
-async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
-    let res = app.clone().oneshot(req).await.unwrap();
-    let status = res.status();
-    let bytes = BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
-    (
-        status,
-        if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        },
-    )
-}
-
-fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<Body> {
-    let b = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("authorization", format!("Bearer {token}"));
-    if let Some(body) = body {
-        b.header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap()
-    } else {
-        b.body(Body::empty()).unwrap()
-    }
-}
+use crate::state;
+use crate::test_support::{auth, boot, send};
 
 db_test!(
     triage_clusters_flake_redacts_and_is_idempotent,
     |pool, dir| {
-        let state = AppState::new(pool.clone(), cfg(&dir));
-        auth::bootstrap_admin(&state).await.unwrap();
-        let app = api::router().with_state(state);
-
-        let (_, login) = send(
-            &app,
-            Request::builder()
-                .method("POST")
-                .uri("/auth/login")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"email":"admin@suitrun.local","password":"adminadmin"}"#,
-                ))
-                .unwrap(),
-        )
-        .await;
-        let token = login["token"].as_str().unwrap();
+        let (_state, app, token) = boot(pool.clone(), &dir, Default::default()).await;
         let key = format!("t{}", &Uuid::new_v4().simple().to_string()[..8]);
         let (_, project) = send(
             &app,
             auth(
                 "POST",
                 "/projects",
-                token,
+                &token,
                 Some(&format!(r#"{{"key":"{key}","name":"T"}}"#)),
             ),
         )
@@ -90,7 +26,7 @@ db_test!(
         let pid = project["id"].as_str().unwrap();
         let (_, folders) = send(
             &app,
-            auth("GET", &format!("/projects/{pid}/folders"), token, None),
+            auth("GET", &format!("/projects/{pid}/folders"), &token, None),
         )
         .await;
         let folder = folders["items"][0]["id"].as_str().unwrap();
@@ -100,7 +36,7 @@ db_test!(
                 auth(
                     "POST",
                     &format!("/projects/{pid}/cases"),
-                    token,
+                    &token,
                     Some(&format!(r#"{{"folder_id":"{folder}","title":"{title}"}}"#)),
                 ),
             )
@@ -112,7 +48,7 @@ db_test!(
             auth(
                 "POST",
                 &format!("/projects/{pid}/runs"),
-                token,
+                &token,
                 Some(r#"{"name":"n","include_all":true}"#),
             ),
         )
@@ -120,7 +56,7 @@ db_test!(
         let run_id = run["id"].as_str().unwrap();
         let (_, tests) = send(
             &app,
-            auth("GET", &format!("/runs/{run_id}/tests"), token, None),
+            auth("GET", &format!("/runs/{run_id}/tests"), &token, None),
         )
         .await;
         let t0 = tests["items"][0]["id"].as_str().unwrap();
@@ -155,7 +91,7 @@ db_test!(
                 auth(
                     "POST",
                     &format!("/tests/{tid}/results"),
-                    token,
+                    &token,
                     Some(&body.to_string()),
                 ),
             )
@@ -179,7 +115,7 @@ db_test!(
                 auth(
                     "PUT",
                     &format!("/runs/{run_id}"),
-                    token,
+                    &token,
                     Some(r#"{"status":"closed"}"#)
                 )
             )
@@ -188,22 +124,23 @@ db_test!(
             StatusCode::OK
         );
         let http = state::http_client();
-        assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 1);
+        assert_eq!(jobs::run_once_for_tests(&pool, &http).await, 1);
 
         let (st, clusters) = send(
             &app,
-            auth("GET", &format!("/runs/{run_id}/clusters"), token, None),
+            auth("GET", &format!("/runs/{run_id}/clusters"), &token, None),
         )
         .await;
         assert_eq!(st, StatusCode::OK, "{clusters}");
         let arr = clusters["items"].as_array().unwrap();
+        assert!(arr.iter().all(|c| c["label_status"] == "pending"));
         let shared = arr.iter().find(|c| c["size"] == 2).expect("shared");
         let (st, detail) = send(
             &app,
             auth(
                 "GET",
                 &format!("/clusters/{}", shared["id"].as_str().unwrap()),
-                token,
+                &token,
                 None,
             ),
         )
@@ -227,7 +164,7 @@ db_test!(
                 .unwrap()
                 .is_some()
         );
-        jobs::run_once(&pool, &http, 10).await.unwrap();
+        jobs::run_once_for_tests(&pool, &http).await;
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
             .bind(Uuid::parse_str(run_id).unwrap())
             .fetch_one(&pool)

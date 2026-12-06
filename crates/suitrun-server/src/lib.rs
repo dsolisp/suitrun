@@ -1,13 +1,17 @@
 #[cfg(test)]
 #[macro_use]
 mod test_db;
+#[cfg(test)]
+mod test_support;
 
 pub mod api;
+pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod error;
 pub mod imports;
 pub mod jobs;
+pub mod labeling;
 pub mod openapi;
 pub mod scopes;
 pub mod state;
@@ -16,5 +20,7 @@ pub mod webhooks;
 
 #[cfg(test)]
 mod evidence_tests;
+#[cfg(test)]
+mod labeling_tests;
 #[cfg(test)]
 mod triage_tests;

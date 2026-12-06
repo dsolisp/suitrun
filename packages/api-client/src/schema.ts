@@ -47,6 +47,9 @@ export interface paths {
   "/api/v1/clusters/{id}": {
     get: operations["get_cluster"];
   };
+  "/api/v1/clusters/{id}/override": {
+    post: operations["override_cluster_label"];
+  };
   "/api/v1/configuration-groups/{group_id}/configurations": {
     get: operations["list_configurations"];
     post: operations["create_configuration"];
@@ -365,10 +368,20 @@ export interface components {
     ClusterRecord: {
       /** Format: date-time */
       created_at: string;
+      /** @description Human override if present, else non-shadow model label. */
+      effective_label?: string | null;
       /** @description Data-only flake summary. Never gates CI. */
       flake_stats: unknown;
       /** Format: uuid */
       id: string;
+      /** Format: double */
+      label_confidence?: number | null;
+      label_evidence?: unknown;
+      label_model?: string | null;
+      label_rationale?: string | null;
+      label_source?: string | null;
+      /** @description `labeled`, `pending`, or `shadow` (model-only prediction hidden from default). */
+      label_status: string;
       /** Format: uuid */
       project_id: string;
       /** Format: uuid */
@@ -379,6 +392,7 @@ export interface components {
       signature: string;
       /** Format: int32 */
       size: number;
+      suggested_action?: string | null;
     };
     ConfigGroup: {
       /** Format: uuid */
@@ -571,6 +585,8 @@ export interface components {
       cases: components["schemas"]["CaseCreated"][];
       created: number;
     };
+    /** @enum {string} */
+    Label: "product_bug" | "automation_issue" | "environment" | "flaky";
     LinkCases: {
       case_ids: string[];
     };
@@ -614,6 +630,17 @@ export interface components {
     };
     NamedBody: {
       name: string;
+    };
+    OverrideClusterLabel: {
+      label: components["schemas"]["Label"];
+      rationale?: string;
+    };
+    OverrideClusterLabelResponse: {
+      /** Format: uuid */
+      cluster_id: string;
+      label: components["schemas"]["Label"];
+      /** Format: uuid */
+      label_id: string;
     };
     Page_AdminUser: {
       items: {
@@ -721,10 +748,20 @@ export interface components {
       items: ({
           /** Format: date-time */
           created_at: string;
+          /** @description Human override if present, else non-shadow model label. */
+          effective_label?: string | null;
           /** @description Data-only flake summary. Never gates CI. */
           flake_stats: unknown;
           /** Format: uuid */
           id: string;
+          /** Format: double */
+          label_confidence?: number | null;
+          label_evidence?: unknown;
+          label_model?: string | null;
+          label_rationale?: string | null;
+          label_source?: string | null;
+          /** @description `labeled`, `pending`, or `shadow` (model-only prediction hidden from default). */
+          label_status: string;
           /** Format: uuid */
           project_id: string;
           /** Format: uuid */
@@ -735,6 +772,7 @@ export interface components {
           signature: string;
           /** Format: int32 */
           size: number;
+          suggested_action?: string | null;
         })[];
       /** Format: int64 */
       limit: number;
@@ -1548,6 +1586,39 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["ClusterDetail"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  override_cluster_label: {
+    parameters: {
+      path: {
+        /** @description Cluster id */
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["OverrideClusterLabel"];
+      };
+    };
+    responses: {
+      /** @description Override stored */
+      200: {
+        content: {
+          "application/json": components["schemas"]["OverrideClusterLabelResponse"];
+        };
+      };
+      /** @description Invalid label */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
         };
       };
       /** @description Not found */

@@ -1,7 +1,65 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 const DEFAULT_ADMIN_PASSWORD: &str = "adminadmin";
 const DEFAULT_JWT_SECRET: &str = "dev-only-change-me-suitrun-secret";
+
+/// OpenAI-compatible labeling settings (issue #8). Off by default.
+#[derive(Clone, Debug)]
+pub struct AiConfig {
+    pub enabled: bool,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    pub timeout: Duration,
+    pub shadow: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            model: "gpt-oss:20b".into(),
+            api_key: None,
+            timeout: Duration::from_secs(60),
+            shadow: false,
+        }
+    }
+}
+
+impl AiConfig {
+    fn from_env() -> Self {
+        let defaults = Self::default();
+        Self {
+            enabled: env_flag("SUITRUN_AI_ENABLED"),
+            base_url: env_nonempty("SUITRUN_AI_BASE_URL")
+                .map(|u| u.trim_end_matches('/').to_string())
+                .unwrap_or(defaults.base_url),
+            model: env_nonempty("SUITRUN_AI_MODEL").unwrap_or(defaults.model),
+            api_key: env_nonempty("SUITRUN_AI_API_KEY"),
+            timeout: env_nonempty("SUITRUN_AI_TIMEOUT_SECS")
+                .and_then(|raw| raw.parse::<u64>().ok())
+                .map(|secs| Duration::from_secs(secs.max(1)))
+                .unwrap_or(defaults.timeout),
+            shadow: env_flag("SUITRUN_TRIAGE_SHADOW"),
+        }
+    }
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn env_flag(name: &str) -> bool {
+    matches!(
+        env_nonempty(name).as_deref(),
+        Some("1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON")
+    )
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -14,6 +72,7 @@ pub struct Config {
     pub oidc_client_id: Option<String>,
     pub bootstrap_admin_email: String,
     pub bootstrap_admin_password: String,
+    pub ai: AiConfig,
 }
 
 impl Config {
@@ -36,6 +95,7 @@ impl Config {
                 .unwrap_or_else(|_| "admin@suitrun.local".into()),
             bootstrap_admin_password: std::env::var("SUITRUN_ADMIN_PASSWORD")
                 .unwrap_or_else(|_| DEFAULT_ADMIN_PASSWORD.into()),
+            ai: AiConfig::from_env(),
         }
     }
 

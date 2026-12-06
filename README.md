@@ -152,7 +152,7 @@ curl -sS -X PUT "$SUITRUN_URL/api/v1/runs/$RUN_ID" \
   -d '{"status":"closed"}'
 ```
 
-A second close while that job is `pending` or `running` does not insert another row. The `triage` handler normalizes failure stacks, writes `error_signature`, upserts clusters, and stores flake stats (data only). Read them with `GET /api/v1/runs/{id}/clusters` and `GET /api/v1/clusters/{id}`. Unknown kinds are marked `failed`. A retryable handler error is stored on `last_error` and the job is claimed again after 2s, 4s, 8s, then 16s. The fifth failure is terminal.
+A second close while that job is `pending` or `running` does not insert another row. The `triage` handler normalizes failure stacks, writes `error_signature`, upserts clusters, and stores flake stats (data only). With `SUITRUN_AI_ENABLED=true` it also requests structured LLM labels through an OpenAI-compatible endpoint (Ollama by default; see `docs/ai-and-mcp.md`). Model failures leave clusters unlabeled and never change result status. Read clusters with `GET /api/v1/runs/{id}/clusters` and `GET /api/v1/clusters/{id}`; override with `POST /api/v1/clusters/{id}/override`. Unknown kinds are marked `failed`. A retryable handler error is stored on `last_error` and the job is claimed again after 2s, 4s, 8s, then 16s. The fifth failure is terminal.
 
 ## Backup
 

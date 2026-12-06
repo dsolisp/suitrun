@@ -259,6 +259,7 @@ async fn attempt_delivery(
     let signature = sign_payload(&secret, &body_bytes);
 
     match ctx
+        .clients
         .http
         .post(url)
         .header("Content-Type", "application/json")
@@ -385,7 +386,7 @@ mod tests {
             .await
             .unwrap();
         let http = crate::state::http_client();
-        assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 1);
+        assert_eq!(jobs::run_once_for_tests(&pool, &http).await, 1);
 
         let (job_status, attempts): (String, i32) = sqlx::query_as(
             "SELECT status, attempts FROM job_queue WHERE kind = 'webhook_delivery'",
@@ -401,6 +402,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(del_status, "failed");
-        assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 0);
+        assert_eq!(jobs::run_once_for_tests(&pool, &http).await, 0);
     });
 }

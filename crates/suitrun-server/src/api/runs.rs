@@ -1,5 +1,5 @@
 use super::prelude::*;
-use crate::auth::{CasesView, RunsManage};
+use crate::auth::{CasesEdit, CasesView, RunsManage};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::jobs;
+use crate::labeling;
 use crate::state::RunEvent;
 use crate::webhooks::enqueue_event_best_effort;
 
@@ -345,6 +346,16 @@ pub struct ClusterRecord {
     /// Data-only flake summary. Never gates CI.
     pub flake_stats: serde_json::Value,
     pub created_at: chrono::DateTime<Utc>,
+    /// Human override if present, else non-shadow model label.
+    pub effective_label: Option<String>,
+    pub label_source: Option<String>,
+    pub label_confidence: Option<f64>,
+    pub suggested_action: Option<String>,
+    pub label_evidence: Option<serde_json::Value>,
+    pub label_rationale: Option<String>,
+    pub label_model: Option<String>,
+    /// `labeled`, `pending`, or `shadow` (model-only prediction hidden from default).
+    pub label_status: String,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -363,6 +374,57 @@ pub struct ClusterDetail {
     pub members: Vec<ClusterMemberRecord>,
 }
 
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct OverrideClusterLabel {
+    pub label: crate::labeling::Label,
+    #[serde(default)]
+    pub rationale: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct OverrideClusterLabelResponse {
+    pub label_id: Uuid,
+    pub cluster_id: Uuid,
+    pub label: crate::labeling::Label,
+}
+
+/// Winning label row: human > non-shadow model > shadow.
+const CLUSTER_SELECT: &str = r#"
+    SELECT c.id, c.run_id, c.project_id, c.signature, c.size,
+           c.representative_result_id, c.representative_text, c.flake_stats, c.created_at,
+           l.effective_label, l.label_source, l.label_confidence, l.suggested_action,
+           l.label_evidence, l.label_rationale, l.label_model,
+           COALESCE(l.label_status, 'pending') AS label_status
+    FROM result_clusters c
+    LEFT JOIN LATERAL (
+        SELECT
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN label END AS effective_label,
+          CASE WHEN source = 'human' THEN 'human'
+               WHEN source = 'model' AND NOT shadow THEN 'model' END AS label_source,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN confidence END AS label_confidence,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN suggested_action END AS suggested_action,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN evidence END AS label_evidence,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow)
+               THEN rationale END AS label_rationale,
+          CASE WHEN source = 'model' AND NOT shadow THEN model END AS label_model,
+          CASE WHEN source = 'human' OR (source = 'model' AND NOT shadow) THEN 'labeled'
+               WHEN source = 'model' AND shadow THEN 'shadow'
+               ELSE 'pending' END AS label_status
+        FROM cluster_labels
+        WHERE cluster_id = c.id
+        ORDER BY
+          CASE WHEN source = 'human' THEN 0
+               WHEN source = 'model' AND NOT shadow THEN 1
+               ELSE 2 END,
+          created_at DESC
+        LIMIT 1
+    ) l ON TRUE
+"#;
+
 #[utoipa::path(get, path = "/api/v1/runs/{id}/clusters", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id"), ListQuery),
     responses( (status = 200, description = "Clusters for the run", body = Page<ClusterRecord>), (status = 404, description = "Run not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn list_run_clusters(
@@ -379,22 +441,25 @@ pub(crate) async fn list_run_clusters(
     {
         return Err(AppError::NotFound);
     }
-    Ok(Json(
-        list_scoped_page(
-            &state.db,
-            r#"
-            SELECT id, run_id, project_id, signature, size, representative_result_id,
-                   representative_text, flake_stats, created_at
-            FROM result_clusters WHERE run_id = $1
-            ORDER BY size DESC, signature
-            LIMIT $2 OFFSET $3
-            "#,
-            "SELECT count(*) FROM result_clusters WHERE run_id = $1",
-            run_id,
-            q,
-        )
-        .await?,
+    let (limit, offset) = q.bounds();
+    let items = sqlx::query_as::<_, ClusterRecord>(&format!(
+        "{CLUSTER_SELECT} WHERE c.run_id = $1 ORDER BY c.size DESC, c.signature LIMIT $2 OFFSET $3"
     ))
+    .bind(run_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
+        .bind(run_id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(Json(Page {
+        items,
+        total,
+        limit,
+        offset,
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/clusters/{id}", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Cluster id")),
@@ -404,16 +469,11 @@ pub(crate) async fn get_cluster(
     _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ClusterDetail>> {
-    let Some(cluster) = sqlx::query_as::<_, ClusterRecord>(
-        r#"
-        SELECT id, run_id, project_id, signature, size, representative_result_id,
-               representative_text, flake_stats, created_at
-        FROM result_clusters WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?
+    let Some(cluster) =
+        sqlx::query_as::<_, ClusterRecord>(&format!("{CLUSTER_SELECT} WHERE c.id = $1"))
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?
     else {
         return Err(AppError::NotFound);
     };
@@ -433,4 +493,32 @@ pub(crate) async fn get_cluster(
     .fetch_all(&state.db)
     .await?;
     Ok(Json(ClusterDetail { cluster, members }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/clusters/{id}/override",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Cluster id")),
+    request_body = OverrideClusterLabel,
+    responses(
+        (status = 200, description = "Override stored", body = OverrideClusterLabelResponse),
+        (status = 400, description = "Invalid label", body = crate::error::ErrorBody),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn override_cluster_label(
+    State(state): State<AppState>,
+    user: CasesEdit,
+    Path(id): Path<Uuid>,
+    Json(body): Json<OverrideClusterLabel>,
+) -> AppResult<Json<OverrideClusterLabelResponse>> {
+    let label_id =
+        labeling::override_label(&state.db, id, user.id, body.label, &body.rationale).await?;
+    Ok(Json(OverrideClusterLabelResponse {
+        label_id,
+        cluster_id: id,
+        label: body.label,
+    }))
 }
