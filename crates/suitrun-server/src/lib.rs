@@ -1,6 +1,8 @@
 #[cfg(test)]
 #[macro_use]
 mod test_db;
+#[cfg(test)]
+mod test_support;
 
 pub mod api;
 pub mod audit;

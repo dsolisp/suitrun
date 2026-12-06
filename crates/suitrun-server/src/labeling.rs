@@ -5,9 +5,11 @@ use thiserror::Error;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::api::RawFailure;
 use crate::audit;
 use crate::config::AiConfig;
 use crate::error::AppError;
+use crate::triage;
 
 pub const PROMPT_VERSION: &str = "v1";
 pub const LABEL_MODEL_ACTION: &str = "triage.label.model";
@@ -135,6 +137,7 @@ struct ClusterRow {
     signature: String,
     size: i32,
     representative_text: String,
+    flake_stats: Value,
 }
 
 pub async fn label_run(pool: &PgPool, http: &reqwest::Client, ai: &AiConfig, run_id: Uuid) {
@@ -142,7 +145,7 @@ pub async fn label_run(pool: &PgPool, http: &reqwest::Client, ai: &AiConfig, run
         return;
     }
     let Ok(clusters) = sqlx::query_as::<_, ClusterRow>(
-        "SELECT id, project_id, signature, size, representative_text \
+        "SELECT id, project_id, signature, size, representative_text, flake_stats \
          FROM result_clusters WHERE run_id = $1 ORDER BY size DESC, signature",
     )
     .bind(run_id)
@@ -178,10 +181,29 @@ async fn label_one(
         return Ok(());
     }
 
-    let user = format!(
-        "signature: {}\ncluster_size: {}\nrepresentative:\n{}\n",
-        c.signature, c.size, c.representative_text
+    let raws: Vec<(Option<Value>,)> = sqlx::query_as(
+        "SELECT r.raw_failure FROM result_cluster_members m JOIN results r ON r.id = m.result_id \
+         WHERE m.cluster_id = $1 ORDER BY r.created_at, r.id LIMIT 4",
+    )
+    .bind(c.id)
+    .fetch_all(pool)
+    .await?;
+    let extras: Vec<String> = raws
+        .into_iter()
+        .filter_map(|(raw,)| {
+            let t = triage::representative_text(&serde_json::from_value::<RawFailure>(raw?).ok()?);
+            (t != c.representative_text && !t.is_empty()).then_some(t)
+        })
+        .take(3)
+        .collect();
+    let mut user = format!(
+        "signature: {}\ncluster_size: {}\nflake_stats: {}\nrepresentative:\n{}\n",
+        c.signature, c.size, c.flake_stats, c.representative_text
     );
+    for (i, m) in extras.iter().enumerate() {
+        user.push_str(&format!("--- member {i} ---\n{m}\n"));
+    }
+    let failure_text = format!("{}\n{}", c.representative_text, extras.join("\n"));
 
     let cached: Option<Value> = sqlx::query_scalar(
         "SELECT response FROM label_cache WHERE signature=$1 AND model=$2 AND prompt_version=$3",
@@ -194,13 +216,13 @@ async fn label_one(
 
     let (suggestion, raw, from_cache) = if let Some(v) = cached {
         let suggestion: LabelSuggestion = serde_json::from_value(v)?;
-        validate_suggestion(&suggestion, &c.representative_text)?;
+        validate_suggestion(&suggestion, &failure_text)?;
         (suggestion, None, true)
     } else {
         let mut retried = false;
         let (suggestion, raw) = loop {
             let (s, r) = complete(http, ai, &user).await?;
-            match validate_suggestion(&s, &c.representative_text) {
+            match validate_suggestion(&s, &failure_text) {
                 Ok(()) => break (s, r),
                 Err(e) if retried => return Err(e.into()),
                 Err(_) => retried = true,
