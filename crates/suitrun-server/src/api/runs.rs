@@ -1,13 +1,12 @@
 use super::prelude::*;
 use crate::auth::{CasesView, RunsManage};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::StreamExt;
-use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
-use super::{clamp_limit, ListQuery};
+use super::{ListQuery, clamp_limit};
 use crate::jobs;
 use crate::state::RunEvent;
 use crate::webhooks::spawn_deliver_event;
@@ -29,23 +28,57 @@ pub(crate) struct CreateRun {
     include_all: bool,
 }
 
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct Run {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub build_label: String,
+    pub status: String,
+    pub plan_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
+    pub test_count: Option<i64>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RunCreated {
+    pub id: Uuid,
+    pub name: String,
+    pub project_id: Uuid,
+    pub test_count: usize,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct TestInRun {
+    pub id: Uuid,
+    pub case_id: Uuid,
+    pub external_key: String,
+    pub latest_status: String,
+    pub assignee_id: Option<Uuid>,
+    pub position: i32,
+    pub run_id: Uuid,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CaseVersionRef {
+    id: Uuid,
+    current_version: i32,
+}
+
 pub(crate) async fn runs_list(
     state: &AppState,
     project_id: Uuid,
     q: ListQuery,
-) -> AppResult<Value> {
+) -> AppResult<Page<Run>> {
     let limit = clamp_limit(q.limit);
     let offset = q.offset.max(0);
-    let rows: Vec<(
-        Uuid,
-        String,
-        String,
-        String,
-        Option<Uuid>,
-        chrono::DateTime<Utc>,
-    )> = sqlx::query_as(
+    let items = sqlx::query_as::<_, Run>(
         r#"
-            SELECT id, name, status, build_label, plan_id, created_at
+            SELECT id, project_id, name, NULL::text AS description, build_label, status, plan_id, created_at
             FROM runs WHERE project_id = $1
             ORDER BY created_at DESC
             LIMIT $2 OFFSET $3
@@ -60,21 +93,12 @@ pub(crate) async fn runs_list(
         .bind(project_id)
         .fetch_one(&state.db)
         .await?;
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|(id, name, status, build_label, plan_id, created_at)| {
-            json!({
-                "id": id, "name": name, "status": status, "build_label": build_label,
-                "plan_id": plan_id, "created_at": created_at, "project_id": project_id
-            })
-        })
-        .collect();
-    Ok(json!({
-        "items": items,
-        "total": total,
-        "limit": limit,
-        "offset": offset
-    }))
+    Ok(Page {
+        items,
+        total,
+        limit,
+        offset,
+    })
 }
 
 pub(crate) async fn list_runs(
@@ -82,7 +106,7 @@ pub(crate) async fn list_runs(
     _user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Page<Run>>> {
     Ok(Json(runs_list(&state, project_id, q).await?))
 }
 
@@ -91,7 +115,7 @@ pub(crate) async fn create_run(
     user: RunsManage,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateRun>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<RunCreated>)> {
     let mut tx = state.db.begin().await?;
 
     let run_id: Uuid = sqlx::query_scalar(
@@ -114,27 +138,27 @@ pub(crate) async fn create_run(
     let case_rows: Vec<(Uuid, Uuid)> = if !body.case_ids.is_empty() {
         let mut out = Vec::new();
         for case_id in &body.case_ids {
-            let row: Option<(Uuid, i32)> = sqlx::query_as(
+            let row: Option<CaseVersionRef> = sqlx::query_as(
                 "SELECT id, current_version FROM cases WHERE id = $1 AND project_id = $2",
             )
             .bind(case_id)
             .bind(project_id)
             .fetch_optional(&mut *tx)
             .await?;
-            if let Some((cid, ver)) = row {
+            if let Some(cvr) = row {
                 let version_id: Uuid = sqlx::query_scalar(
                     "SELECT id FROM case_versions WHERE case_id = $1 AND version = $2",
                 )
-                .bind(cid)
-                .bind(ver)
+                .bind(cvr.id)
+                .bind(cvr.current_version)
                 .fetch_one(&mut *tx)
                 .await?;
-                out.push((cid, version_id));
+                out.push((cvr.id, version_id));
             }
         }
         out
     } else {
-        let cases: Vec<(Uuid, i32)> = if let Some(folder_id) = body.folder_id {
+        let cases: Vec<CaseVersionRef> = if let Some(folder_id) = body.folder_id {
             sqlx::query_as(
                 "SELECT id, current_version FROM cases WHERE project_id = $1 AND folder_id = $2",
             )
@@ -151,15 +175,15 @@ pub(crate) async fn create_run(
             Vec::new()
         };
         let mut out = Vec::new();
-        for (cid, ver) in cases {
+        for cvr in cases {
             let version_id: Uuid = sqlx::query_scalar(
                 "SELECT id FROM case_versions WHERE case_id = $1 AND version = $2",
             )
-            .bind(cid)
-            .bind(ver)
+            .bind(cvr.id)
+            .bind(cvr.current_version)
             .fetch_one(&mut *tx)
             .await?;
-            out.push((cid, version_id));
+            out.push((cvr.id, version_id));
         }
         out
     };
@@ -189,54 +213,36 @@ pub(crate) async fn create_run(
 
     Ok((
         StatusCode::CREATED,
-        Json(json!({
-            "id": run_id,
-            "name": body.name,
-            "project_id": project_id,
-            "test_count": case_rows.len()
-        })),
+        Json(RunCreated {
+            id: run_id,
+            name: body.name,
+            project_id,
+            test_count: case_rows.len(),
+        }),
     ))
 }
 
-async fn run_get(state: &AppState, id: Uuid) -> AppResult<Value> {
-    let row: Option<(
-        Uuid,
-        Uuid,
-        String,
-        String,
-        String,
-        String,
-        Option<Uuid>,
-        chrono::DateTime<Utc>,
-    )> = sqlx::query_as(
-        r#"
-            SELECT id, project_id, name, description, build_label, status, plan_id, created_at
-            FROM runs WHERE id = $1
-            "#,
+async fn run_get(state: &AppState, id: Uuid) -> AppResult<Run> {
+    let mut row: Run = fetch_one(
+        &state.db,
+        r#"SELECT id, project_id, name, description, build_label, status, plan_id, created_at FROM runs WHERE id = $1"#,
+        id,
     )
-    .bind(id)
-    .fetch_optional(&state.db)
     .await?;
-    let Some((id, project_id, name, description, build_label, status, plan_id, created_at)) = row
-    else {
-        return Err(AppError::NotFound);
-    };
-    let test_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tests WHERE run_id = $1")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok(json!({
-        "id": id, "project_id": project_id, "name": name, "description": description,
-        "build_label": build_label, "status": status, "plan_id": plan_id,
-        "created_at": created_at, "test_count": test_count
-    }))
+    row.test_count = Some(
+        sqlx::query_scalar("SELECT COUNT(*) FROM tests WHERE run_id = $1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?,
+    );
+    Ok(row)
 }
 
 pub(crate) async fn get_run(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Run>> {
     Ok(Json(run_get(&state, id).await?))
 }
 
@@ -253,7 +259,7 @@ pub(crate) async fn update_run(
     _user: RunsManage,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateRun>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Run>> {
     let status = body.status.as_deref();
     let mut tx = state.db.begin().await?;
     let project_id: Option<Uuid> =
@@ -286,9 +292,6 @@ pub(crate) async fn update_run(
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    // `run.updated` also fires on every result ingest, which is not "run complete".
-    // The close request is the trigger. A second close while the job is still
-    // pending or running inserts nothing.
     let enqueued = if status == Some("closed") {
         jobs::enqueue_triage(&mut *tx, id).await?
     } else {
@@ -317,7 +320,7 @@ pub(crate) async fn run_events_sse(
     _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
-    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM runs WHERE id = $1")
+    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM runs WHERE id = $1")
         .bind(id)
         .fetch_optional(&state.db)
         .await?;
@@ -346,10 +349,10 @@ pub(crate) async fn list_tests(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
-    let rows: Vec<(Uuid, Uuid, String, String, Option<Uuid>, i32)> = sqlx::query_as(
+) -> AppResult<Json<Vec<TestInRun>>> {
+    let rows = sqlx::query_as::<_, TestInRun>(
         r#"
-        SELECT t.id, t.case_id, c.external_key, t.latest_status, t.assignee_id, t.position
+        SELECT t.id, t.case_id, c.external_key, t.latest_status, t.assignee_id, t.position, t.run_id
         FROM tests t
         JOIN cases c ON c.id = t.case_id
         WHERE t.run_id = $1
@@ -359,18 +362,7 @@ pub(crate) async fn list_tests(
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!(rows
-        .into_iter()
-        .map(
-            |(tid, case_id, external_key, latest_status, assignee_id, position)| {
-                json!({
-                    "id": tid, "case_id": case_id, "external_key": external_key,
-                    "latest_status": latest_status, "assignee_id": assignee_id,
-                    "position": position, "run_id": id
-                })
-            }
-        )
-        .collect::<Vec<_>>())))
+    Ok(Json(rows))
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]

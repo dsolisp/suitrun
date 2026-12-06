@@ -166,7 +166,7 @@ pub struct PageMeta {
     pub offset: i64,
 }
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct UnmatchedItem {
     pub index: i32,
     pub key: Option<String>,
@@ -174,7 +174,7 @@ pub struct UnmatchedItem {
 }
 
 /// One result row inserted by bulk ingest. Empty when `dry_run` is true.
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct CreatedResultRef {
     /// Index into the request `results` array.
     pub index: i32,
@@ -183,7 +183,7 @@ pub struct CreatedResultRef {
     pub key: String,
 }
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct BulkIngestResponse {
     pub created: i32,
     pub matched: i32,

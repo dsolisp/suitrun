@@ -2,11 +2,12 @@ use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView, ResultsEdit};
 use axum::extract::Multipart;
 use axum::response::Response;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::storage::{attachment_response, read_stored, remove_stored, safe_filename, store_bytes};
+use crate::openapi::{BulkIngestResponse, CreatedResultRef, UnmatchedItem};
 use crate::state::RunEvent;
 use crate::webhooks::spawn_deliver_event;
 
@@ -51,7 +52,51 @@ pub struct ResultRecord {
     pub raw_failure: Option<RawFailure>,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, sqlx::FromRow)]
+struct ResultRow {
+    id: Uuid,
+    test_id: Uuid,
+    status: String,
+    comment: String,
+    elapsed_ms: Option<i32>,
+    reporter_id: Option<Uuid>,
+    created_at: chrono::DateTime<Utc>,
+    error_signature: Option<String>,
+    env: Option<String>,
+    commit_sha: Option<String>,
+    branch: Option<String>,
+    attempt: Option<i32>,
+    raw_failure: Option<serde_json::Value>,
+}
+
+impl ResultRow {
+    fn into_record(self) -> AppResult<ResultRecord> {
+        let raw_failure = match self.raw_failure {
+            Some(value) if !value.is_null() => Some(
+                serde_json::from_value(value)
+                    .map_err(|e| AppError::Anyhow(anyhow::anyhow!("stored raw_failure: {e}")))?,
+            ),
+            _ => None,
+        };
+        Ok(ResultRecord {
+            id: self.id,
+            test_id: self.test_id,
+            status: self.status,
+            comment: self.comment,
+            elapsed_ms: self.elapsed_ms,
+            reporter_id: self.reporter_id,
+            created_at: self.created_at,
+            error_signature: self.error_signature,
+            env: self.env,
+            commit_sha: self.commit_sha,
+            branch: self.branch,
+            attempt: self.attempt,
+            raw_failure,
+        })
+    }
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ResultArtifactRecord {
     pub id: Uuid,
     pub result_id: Uuid,
@@ -146,6 +191,12 @@ fn evidence_write(
     })
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct TestRunProject {
+    run_id: Uuid,
+    project_id: Uuid,
+}
+
 pub(crate) async fn create_result(
     State(state): State<AppState>,
     user: ResultsEdit,
@@ -161,13 +212,13 @@ pub(crate) async fn create_result(
         body.raw_failure.as_ref(),
         &body.status,
     )?;
-    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+    let row: Option<TestRunProject> = sqlx::query_as(
         "SELECT t.run_id, r.project_id FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = $1",
     )
     .bind(test_id)
     .fetch_optional(&state.db)
     .await?;
-    let Some((run_id, project_id)) = row else {
+    let Some(TestRunProject { run_id, project_id }) = row else {
         return Err(AppError::NotFound);
     };
 
@@ -224,50 +275,6 @@ pub(crate) async fn create_result(
     Ok((StatusCode::CREATED, Json(record)))
 }
 
-#[derive(Debug, sqlx::FromRow)]
-pub(crate) struct ResultRow {
-    id: Uuid,
-    test_id: Uuid,
-    status: String,
-    comment: String,
-    elapsed_ms: Option<i32>,
-    reporter_id: Option<Uuid>,
-    created_at: chrono::DateTime<Utc>,
-    error_signature: Option<String>,
-    env: Option<String>,
-    commit_sha: Option<String>,
-    branch: Option<String>,
-    attempt: Option<i32>,
-    raw_failure: Option<serde_json::Value>,
-}
-
-impl ResultRow {
-    fn into_record(self) -> AppResult<ResultRecord> {
-        let raw_failure = match self.raw_failure {
-            Some(value) if !value.is_null() => Some(
-                serde_json::from_value(value)
-                    .map_err(|e| AppError::Anyhow(anyhow::anyhow!("stored raw_failure: {e}")))?,
-            ),
-            _ => None,
-        };
-        Ok(ResultRecord {
-            id: self.id,
-            test_id: self.test_id,
-            status: self.status,
-            comment: self.comment,
-            elapsed_ms: self.elapsed_ms,
-            reporter_id: self.reporter_id,
-            created_at: self.created_at,
-            error_signature: self.error_signature,
-            env: self.env,
-            commit_sha: self.commit_sha,
-            branch: self.branch,
-            attempt: self.attempt,
-            raw_failure,
-        })
-    }
-}
-
 pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultRecord> {
     let row: Option<ResultRow> = sqlx::query_as(
         r#"
@@ -291,7 +298,7 @@ pub(crate) async fn get_result(
     Ok(Json(load_result(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, utoipa::ToSchema)]
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct BulkResultItem {
     pub test_id: Option<Uuid>,
     pub case_external_key: Option<String>,
@@ -331,6 +338,19 @@ fn default_match_strategy() -> String {
     "external_key_then_title".into()
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct IdKey {
+    id: Uuid,
+    external_key: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct IdempotencyRow {
+    body_hash: String,
+    response: Value,
+    created_at: DateTime<Utc>,
+}
+
 async fn resolve_test_id(
     state: &AppState,
     run_id: Uuid,
@@ -352,7 +372,7 @@ async fn resolve_test_id(
     }
 
     if let Some(ref key) = item.case_external_key {
-        let found: Option<(Uuid, String)> = sqlx::query_as(
+        let found: Option<IdKey> = sqlx::query_as(
             r#"
             SELECT t.id, c.external_key FROM tests t
             JOIN cases c ON c.id = t.case_id
@@ -363,13 +383,13 @@ async fn resolve_test_id(
         .bind(key)
         .fetch_optional(&state.db)
         .await?;
-        if found.is_some() {
-            return Ok(found);
+        if let Some(IdKey { id, external_key }) = found {
+            return Ok(Some((id, external_key)));
         }
     }
 
     if let Some(ref title) = item.case_title {
-        let found: Option<(Uuid, String)> = sqlx::query_as(
+        let found: Option<IdKey> = sqlx::query_as(
             r#"
             SELECT t.id, c.external_key FROM tests t
             JOIN cases c ON c.id = t.case_id
@@ -380,7 +400,7 @@ async fn resolve_test_id(
         .bind(title)
         .fetch_optional(&state.db)
         .await?;
-        return Ok(found);
+        return Ok(found.map(|r| (r.id, r.external_key)));
     }
 
     Ok(None)
@@ -392,7 +412,7 @@ pub(crate) async fn bulk_ingest_results(
     Path(run_id): Path<Uuid>,
     headers: axum::http::HeaderMap,
     Json(body): Json<BulkResults>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<BulkIngestResponse>> {
     let body_hash = {
         let mut hasher = Sha256::new();
         hasher.update(serde_json::to_vec(&body).unwrap_or_default());
@@ -405,7 +425,7 @@ pub(crate) async fn bulk_ingest_results(
         .map(|s| s.to_string());
 
     if let Some(ref key) = idem_key {
-        let existing: Option<(String, Value, chrono::DateTime<Utc>)> = sqlx::query_as(
+        let existing: Option<IdempotencyRow> = sqlx::query_as(
             r#"
             SELECT body_hash, response, created_at FROM idempotency_keys
             WHERE key = $1 AND user_id = $2 AND route = $3
@@ -416,7 +436,12 @@ pub(crate) async fn bulk_ingest_results(
         .bind(&route)
         .fetch_optional(&state.db)
         .await?;
-        if let Some((stored_hash, response, created_at)) = existing {
+        if let Some(IdempotencyRow {
+            body_hash: stored_hash,
+            response,
+            created_at,
+        }) = existing
+        {
             if created_at + ChronoDuration::hours(24) < Utc::now() {
                 sqlx::query(
                     "DELETE FROM idempotency_keys WHERE key = $1 AND user_id = $2 AND route = $3",
@@ -431,7 +456,9 @@ pub(crate) async fn bulk_ingest_results(
                     "Idempotency-Key reused with different body".into(),
                 ));
             } else {
-                return Ok(Json(response));
+                let parsed: BulkIngestResponse = serde_json::from_value(response)
+                    .map_err(|e| AppError::Anyhow(anyhow::anyhow!("idempotency response: {e}")))?;
+                return Ok(Json(parsed));
             }
         }
     }
@@ -469,11 +496,11 @@ pub(crate) async fn bulk_ingest_results(
                 {
                     Ok((_, Json(record))) => {
                         created += 1;
-                        created_results.push(json!({
-                            "index": i32::try_from(idx).unwrap_or(i32::MAX),
-                            "result_id": record.id,
-                            "key": key,
-                        }));
+                        created_results.push(CreatedResultRef {
+                            index: i32::try_from(idx).unwrap_or(i32::MAX),
+                            result_id: record.id,
+                            key,
+                        });
                     }
                     Err(e) => errors.push(json!({
                         "index": idx,
@@ -483,28 +510,30 @@ pub(crate) async fn bulk_ingest_results(
                 }
             }
             Ok(None) => {
-                unmatched.push(json!({
-                    "index": idx,
-                    "key": item.case_external_key.clone().or(item.case_title.clone()),
-                    "reason": "test not found in run"
-                }));
+                unmatched.push(UnmatchedItem {
+                    index: i32::try_from(idx).unwrap_or(i32::MAX),
+                    key: item.case_external_key.clone().or(item.case_title.clone()),
+                    reason: "test not found in run".into(),
+                });
             }
             Err(e) => errors.push(json!({ "index": idx, "error": e.to_string() })),
         }
     }
 
-    let response = json!({
-        "created": created,
-        "matched": matched,
-        "unmatched": unmatched,
-        "errors": errors,
-        "dry_run": body.dry_run,
-        "match": body.r#match,
-        "created_results": created_results,
-    });
+    let response = BulkIngestResponse {
+        created: i32::try_from(created).unwrap_or(i32::MAX),
+        matched: i32::try_from(matched).unwrap_or(i32::MAX),
+        unmatched,
+        errors,
+        dry_run: body.dry_run,
+        r#match: body.r#match.clone(),
+        created_results,
+    };
 
     if let Some(ref key) = idem_key {
         if !body.dry_run {
+            let response_value = serde_json::to_value(&response)
+                .map_err(|e| AppError::Anyhow(anyhow::anyhow!("idempotency encode: {e}")))?;
             let _ = sqlx::query(
                 r#"
                 INSERT INTO idempotency_keys (key, user_id, route, body_hash, response)
@@ -519,7 +548,7 @@ pub(crate) async fn bulk_ingest_results(
             .bind(user.id)
             .bind(&route)
             .bind(&body_hash)
-            .bind(&response)
+            .bind(&response_value)
             .execute(&state.db)
             .await;
         }
@@ -562,34 +591,19 @@ pub(crate) async fn result_project_id(state: &AppState, result_id: Uuid) -> AppR
 }
 
 #[derive(Debug, sqlx::FromRow)]
-pub(crate) struct ArtifactRow {
-    id: Uuid,
-    result_id: Uuid,
-    project_id: Uuid,
-    kind: String,
+struct StoredFile {
     filename: String,
     content_type: String,
-    byte_size: i64,
-    sha256: String,
-    uploaded_by: Option<Uuid>,
-    created_at: chrono::DateTime<Utc>,
+    storage_key: String,
 }
 
-impl ArtifactRow {
-    fn into_record(self) -> ResultArtifactRecord {
-        ResultArtifactRecord {
-            id: self.id,
-            result_id: self.result_id,
-            project_id: self.project_id,
-            kind: self.kind,
-            filename: self.filename,
-            content_type: self.content_type,
-            byte_size: self.byte_size,
-            sha256: self.sha256,
-            uploaded_by: self.uploaded_by,
-            created_at: self.created_at,
-        }
-    }
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AttachmentCreated {
+    pub id: Uuid,
+    pub filename: String,
+    pub content_type: String,
+    pub byte_size: i64,
+    pub sha256: String,
 }
 
 pub(crate) async fn upload_result_artifact(
@@ -655,7 +669,7 @@ pub(crate) async fn upload_result_artifact(
     )
     .await?;
 
-    let row: ArtifactRow = sqlx::query_as(
+    let row = sqlx::query_as::<_, ResultArtifactRecord>(
         r#"
         INSERT INTO result_artifacts (
             result_id, project_id, kind, filename, content_type, byte_size, sha256, storage_key, uploaded_by
@@ -676,7 +690,7 @@ pub(crate) async fn upload_result_artifact(
     .fetch_one(&state.db)
     .await?;
 
-    Ok((StatusCode::CREATED, Json(row.into_record())))
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 pub(crate) async fn list_result_artifacts(
@@ -684,14 +698,14 @@ pub(crate) async fn list_result_artifacts(
     _user: CasesView,
     Path(result_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<ResultArtifactRecord>>> {
-    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM results WHERE id = $1")
+    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM results WHERE id = $1")
         .bind(result_id)
         .fetch_optional(&state.db)
         .await?;
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<ArtifactRow> = sqlx::query_as(
+    let rows = sqlx::query_as::<_, ResultArtifactRecord>(
         r#"
         SELECT id, result_id, project_id, kind, filename, content_type, byte_size, sha256, uploaded_by, created_at
         FROM result_artifacts
@@ -702,9 +716,7 @@ pub(crate) async fn list_result_artifacts(
     .bind(result_id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(
-        rows.into_iter().map(ArtifactRow::into_record).collect(),
-    ))
+    Ok(Json(rows))
 }
 
 pub(crate) async fn download_result_artifact(
@@ -712,7 +724,7 @@ pub(crate) async fn download_result_artifact(
     _user: CasesView,
     Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Response> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
+    let row: Option<StoredFile> = sqlx::query_as(
         r#"
         SELECT filename, content_type, storage_key
         FROM result_artifacts
@@ -723,7 +735,12 @@ pub(crate) async fn download_result_artifact(
     .bind(result_id)
     .fetch_optional(&state.db)
     .await?;
-    let Some((filename, content_type, storage_key)) = row else {
+    let Some(StoredFile {
+        filename,
+        content_type,
+        storage_key,
+    }) = row
+    else {
         return Err(AppError::NotFound);
     };
     let data = read_stored(&state, &storage_key).await?;
@@ -758,7 +775,7 @@ pub(crate) async fn upload_attachment(
     State(state): State<AppState>,
     user: CasesEdit,
     mut multipart: Multipart,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<AttachmentCreated>)> {
     let mut owner_type = String::from("case");
     let mut owner_id: Option<Uuid> = None;
     let mut project_id: Option<Uuid> = None;
@@ -850,13 +867,13 @@ pub(crate) async fn upload_attachment(
 
     Ok((
         StatusCode::CREATED,
-        Json(json!({
-            "id": id,
-            "filename": filename,
-            "content_type": content_type,
-            "byte_size": stored.byte_size,
-            "sha256": stored.sha256
-        })),
+        Json(AttachmentCreated {
+            id,
+            filename,
+            content_type,
+            byte_size: stored.byte_size,
+            sha256: stored.sha256,
+        }),
     ))
 }
 
@@ -865,13 +882,18 @@ pub(crate) async fn download_attachment(
     _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Response> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
+    let row: Option<StoredFile> = sqlx::query_as(
         r#"SELECT filename, content_type, storage_key FROM attachments WHERE id = $1"#,
     )
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
-    let Some((filename, content_type, storage_key)) = row else {
+    let Some(StoredFile {
+        filename,
+        content_type,
+        storage_key,
+    }) = row
+    else {
         return Err(AppError::NotFound);
     };
     let data = read_stored(&state, &storage_key).await?;
