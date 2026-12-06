@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { Schemas } from '@suitrun/api-client'
+import { api } from '@/api/client'
 
 type User = {
   id: string
@@ -35,10 +36,6 @@ function mapUser(raw: Schemas['AuthUser']): User {
   }
 }
 
-async function loadApi() {
-  return import('@/api/client')
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() =>
     localStorage.getItem('suitrun.token'),
@@ -50,25 +47,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(null)
       return
     }
-    let cancelled = false
-    void loadApi()
-      .then(({ api }) => api.me())
-      .then((u) => {
-        if (!cancelled) setUser(mapUser(u))
-      })
+    api
+      .me()
+      .then((u) => setUser(mapUser(u)))
       .catch(() => {
-        if (cancelled) return
         localStorage.removeItem('suitrun.token')
         setToken(null)
         setUser(null)
       })
-    return () => {
-      cancelled = true
-    }
   }, [token])
 
   const login = useCallback(async (email: string, password: string) => {
-    const { api } = await loadApi()
     const session = await api.login({ email, password })
     localStorage.setItem('suitrun.token', session.token)
     if (session.csrf_token) {
