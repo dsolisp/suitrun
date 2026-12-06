@@ -1,3 +1,6 @@
+use std::fmt::Write;
+
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -119,12 +122,18 @@ enum AdapterError {
     Db(#[from] sqlx::Error),
 }
 
-async fn chat_json(
+impl From<AdapterError> for AppError {
+    fn from(e: AdapterError) -> Self {
+        AppError::Unavailable(e.to_string())
+    }
+}
+
+async fn chat_json<T: DeserializeOwned>(
     http: &reqwest::Client,
     ai: &AiConfig,
     system: &str,
     user: &str,
-) -> Result<(Value, Value), AdapterError> {
+) -> Result<(T, Value), AdapterError> {
     let mut req = http
         .post(format!("{}/chat/completions", ai.base_url))
         .timeout(ai.timeout)
@@ -156,37 +165,33 @@ async fn chat_json(
     Ok((serde_json::from_str(content.trim())?, raw))
 }
 
-async fn complete(
-    http: &reqwest::Client,
-    ai: &AiConfig,
-    user: &str,
-) -> Result<(LabelSuggestion, Value), AdapterError> {
-    let (parsed, raw) = chat_json(http, ai, SYSTEM, user).await?;
-    Ok((serde_json::from_value(parsed)?, raw))
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DraftStep {
     pub action: String,
     pub expected: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct DraftSuggestion {
-    title: String,
-    summary: String,
-    preconditions: String,
-    steps: Vec<DraftStep>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct DraftCase {
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DraftBody {
     pub title: String,
     pub summary: String,
     pub preconditions: String,
     pub steps: Vec<DraftStep>,
-    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DraftCase {
+    #[serde(flatten)]
+    pub body: DraftBody,
+    pub source: &'static str,
     pub model: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct AiDraftSimilarCase {
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
 }
 
 /// Call the shared OpenAI-compatible adapter for a case draft. Does not write to the DB.
@@ -196,32 +201,27 @@ pub async fn draft_case(
     title: &str,
     context: &str,
     requirement: Option<&str>,
-    similar: &[(String, String)],
+    similar: &[AiDraftSimilarCase],
 ) -> Result<DraftCase, AppError> {
     if !ai.enabled {
         return Err(AppError::Unavailable(
             "AI adapter is not configured; set SUITRUN_AI_ENABLED=true".into(),
         ));
     }
-    let mut user = format!("title: {title}\n");
+    let mut user = String::new();
+    writeln!(user, "title: {title}").unwrap();
     if !context.trim().is_empty() {
-        user.push_str(&format!("context:\n{context}\n"));
+        writeln!(user, "context:\n{context}").unwrap();
     }
     if let Some(req) = requirement {
-        user.push_str(&format!("requirement:\n{req}\n"));
+        writeln!(user, "requirement:\n{req}").unwrap();
     }
-    for (i, (sim_title, sim_summary)) in similar.iter().enumerate() {
-        user.push_str(&format!(
-            "--- similar case {i}: {sim_title} ---\n{sim_summary}\n"
-        ));
+    for (i, c) in similar.iter().enumerate() {
+        writeln!(user, "--- similar case {i}: {} ---\n{}", c.title, c.summary).unwrap();
     }
-    let (parsed, _) = chat_json(http, ai, DRAFT_SYSTEM, &user)
-        .await
-        .map_err(|e| AppError::Unavailable(e.to_string()))?;
-    let suggestion: DraftSuggestion = serde_json::from_value(parsed)
-        .map_err(|e| AppError::Unavailable(format!("ai decode: {e}")))?;
-    if suggestion.steps.is_empty()
-        || suggestion
+    let (body, _) = chat_json::<DraftBody>(http, ai, DRAFT_SYSTEM, &user).await?;
+    if body.steps.is_empty()
+        || body
             .steps
             .iter()
             .any(|s| s.action.trim().is_empty() || s.expected.trim().is_empty())
@@ -231,11 +231,8 @@ pub async fn draft_case(
         ));
     }
     Ok(DraftCase {
-        title: suggestion.title,
-        summary: suggestion.summary,
-        preconditions: suggestion.preconditions,
-        steps: suggestion.steps,
-        source: "model".into(),
+        body,
+        source: "model",
         model: ai.model.clone(),
     })
 }
@@ -331,7 +328,7 @@ async fn label_one(
     } else {
         let mut retried = false;
         let (suggestion, raw) = loop {
-            let (s, r) = complete(http, ai, &user).await?;
+            let (s, r) = chat_json::<LabelSuggestion>(http, ai, SYSTEM, &user).await?;
             match validate_suggestion(&s, &failure_text) {
                 Ok(()) => break (s, r),
                 Err(e) if retried => return Err(e.into()),

@@ -1,5 +1,3 @@
-use std::sync::atomic::Ordering;
-
 use axum::http::StatusCode;
 use serde_json::json;
 
@@ -17,7 +15,7 @@ db_test!(draft_case_model_requirement_and_no_persist, |pool, dir| {
             {"action": "Confirm payment", "expected": "Order is placed"}
         ]
     });
-    let (base_url, hits, requests) = mock_openai(draft).await;
+    let (base_url, requests) = mock_openai(draft).await;
     let ai = AiConfig {
         enabled: true,
         base_url,
@@ -75,7 +73,7 @@ db_test!(draft_case_model_requirement_and_no_persist, |pool, dir| {
     assert_eq!(body["title"], "Checkout with saved card");
     assert_eq!(body["steps"].as_array().unwrap().len(), 3);
     assert_eq!(body["steps"][0]["action"], "Open checkout");
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.lock().unwrap().len(), 1);
 
     let prompt = requests.lock().unwrap()[0]["messages"][1]["content"]
         .as_str()

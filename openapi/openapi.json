@@ -4925,24 +4925,16 @@
           }
         }
       },
-      "DraftCase": {
+      "DraftBody": {
         "type": "object",
         "required": [
           "title",
           "summary",
           "preconditions",
-          "steps",
-          "source",
-          "model"
+          "steps"
         ],
         "properties": {
-          "model": {
-            "type": "string"
-          },
           "preconditions": {
-            "type": "string"
-          },
-          "source": {
             "type": "string"
           },
           "steps": {
@@ -4958,6 +4950,28 @@
             "type": "string"
           }
         }
+      },
+      "DraftCase": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DraftBody"
+          },
+          {
+            "type": "object",
+            "required": [
+              "source",
+              "model"
+            ],
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            }
+          }
+        ]
       },
       "DraftStep": {
         "type": "object",

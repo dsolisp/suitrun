@@ -1,7 +1,6 @@
 //! Shared HTTP helpers for crate integration tests.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -65,17 +64,14 @@ pub fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request
 
 #[derive(Clone)]
 struct MockOpenAi {
-    hits: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<Value>>>,
     body: Value,
 }
 
 /// OpenAI-compatible chat/completions mock. Returns base URL ending in `/v1`.
-pub async fn mock_openai(body: Value) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<Value>>>) {
-    let hits = Arc::new(AtomicUsize::new(0));
+pub async fn mock_openai(body: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let state = MockOpenAi {
-        hits: hits.clone(),
         requests: requests.clone(),
         body,
     };
@@ -84,7 +80,6 @@ pub async fn mock_openai(body: Value) -> (String, Arc<AtomicUsize>, Arc<Mutex<Ve
             "/v1/chat/completions",
             post(
                 |AxumState(state): AxumState<MockOpenAi>, Json(req): Json<Value>| async move {
-                    state.hits.fetch_add(1, Ordering::SeqCst);
                     state.requests.lock().unwrap().push(req);
                     Json(json!({"choices":[{"message":{"content": state.body.to_string()}}]}))
                         .into_response()
@@ -95,7 +90,7 @@ pub async fn mock_openai(body: Value) -> (String, Arc<AtomicUsize>, Arc<Mutex<Ve
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}/v1"), hits, requests)
+    (format!("http://{addr}/v1"), requests)
 }
 
 pub async fn boot(pool: sqlx::PgPool, dir: &Path, ai: AiConfig) -> (AppState, Router, String) {

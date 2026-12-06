@@ -570,13 +570,15 @@ export interface components {
       /** Format: uuid */
       result_id: string;
     };
-    DraftCase: {
-      model: string;
+    DraftBody: {
       preconditions: string;
-      source: string;
       steps: components["schemas"]["DraftStep"][];
       summary: string;
       title: string;
+    };
+    DraftCase: components["schemas"]["DraftBody"] & {
+      model: string;
+      source: string;
     };
     DraftStep: {
       action: string;

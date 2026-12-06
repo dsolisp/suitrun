@@ -232,13 +232,6 @@ pub(crate) async fn saml_docs() -> Json<Value> {
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
-pub struct AiDraftSimilarCase {
-    pub title: String,
-    #[serde(default)]
-    pub summary: String,
-}
-
-#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct AiDraftRequest {
     pub title: String,
     #[serde(default)]
@@ -246,7 +239,7 @@ pub struct AiDraftRequest {
     #[serde(default)]
     pub requirement_id: Option<Uuid>,
     #[serde(default)]
-    pub similar_cases: Vec<AiDraftSimilarCase>,
+    pub similar_cases: Vec<crate::labeling::AiDraftSimilarCase>,
 }
 
 #[utoipa::path(
@@ -266,35 +259,24 @@ pub(crate) async fn ai_draft_case(
     _user: CasesEdit,
     Json(body): Json<AiDraftRequest>,
 ) -> AppResult<Json<crate::labeling::DraftCase>> {
-    let requirement = if let Some(id) = body.requirement_id {
-        let row: Option<(String, String)> =
-            sqlx::query_as("SELECT title, description FROM requirements WHERE id = $1")
-                .bind(id)
-                .fetch_optional(&state.db)
-                .await?;
-        let Some((title, description)) = row else {
-            return Err(AppError::NotFound);
-        };
-        Some(if description.trim().is_empty() {
-            title
-        } else {
-            format!("{title}\n{description}")
-        })
-    } else {
-        None
+    let requirement = match body.requirement_id {
+        Some(id) => {
+            let r = super::plans::load_requirement(&state, id).await?;
+            Some(if r.description.trim().is_empty() {
+                r.title
+            } else {
+                format!("{}\n{}", r.title, r.description)
+            })
+        }
+        None => None,
     };
-    let similar: Vec<(String, String)> = body
-        .similar_cases
-        .into_iter()
-        .map(|c| (c.title, c.summary))
-        .collect();
     let draft = crate::labeling::draft_case(
         &state.http,
         &state.config.ai,
         &body.title,
         &body.context,
         requirement.as_deref(),
-        &similar,
+        &body.similar_cases,
     )
     .await?;
     Ok(Json(draft))

@@ -1,5 +1,3 @@
-use std::sync::atomic::Ordering;
-
 use axum::http::StatusCode;
 use serde_json::Value;
 use uuid::Uuid;
@@ -45,7 +43,7 @@ db_test!(labeling_outage_cache_override_audit, |pool, dir| {
         rationale: "locator".into(),
         suggested_action: SuggestedAction::FixTest,
     };
-    let (base_url, hits, _) = mock_openai(serde_json::to_value(&suggestion).unwrap()).await;
+    let (base_url, requests) = mock_openai(serde_json::to_value(&suggestion).unwrap()).await;
     let ai = AiConfig {
         enabled: true,
         base_url,
@@ -79,7 +77,7 @@ db_test!(labeling_outage_cache_override_audit, |pool, dir| {
     let run1 = seed_failed_run(&app, &token).await;
     triage::triage_run(&pool, run1).await.unwrap();
     labeling::label_run(&pool, &http, &ai, run1).await;
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.lock().unwrap().len(), 1);
     let cluster_id: Uuid = sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
         .bind(run1)
         .fetch_one(&pool)
@@ -97,7 +95,7 @@ db_test!(labeling_outage_cache_override_audit, |pool, dir| {
     let run2 = seed_failed_run(&app, &token).await;
     triage::triage_run(&pool, run2).await.unwrap();
     labeling::label_run(&pool, &http, &ai, run2).await;
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.lock().unwrap().len(), 1);
     let cluster2: Uuid = sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
         .bind(run2)
         .fetch_one(&pool)
@@ -237,7 +235,7 @@ db_test!(shadow_label_is_not_effective, |pool, dir| {
         rationale: "shadow".into(),
         suggested_action: SuggestedAction::InvestigateFlake,
     };
-    let (base_url, _, _) = mock_openai(serde_json::to_value(&suggestion).unwrap()).await;
+    let (base_url, _) = mock_openai(serde_json::to_value(&suggestion).unwrap()).await;
     let ai = AiConfig {
         enabled: true,
         base_url,

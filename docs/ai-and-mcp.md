@@ -29,6 +29,8 @@ Response: `title`, `summary`, `preconditions`, `steps` (`action` / `expected`), 
 
 The route never inserts or updates cases. The case editor remains the approval step. When `SUITRUN_AI_ENABLED` is off (or the model call fails), the API returns **503** with `code: unavailable` — there is no stub template.
 
+The SPA does not call this route yet (`rg` over `apps/web/src` finds no `/ai/draft-case`, `draftCase`, or “Draft with AI” wiring in `RepositoryPage.tsx` / `CaseEditorPage.tsx`). Clients can use the OpenAPI path directly until a UI entry point is added.
+
 ## Spec-to-test with Playwright agents (docs-only)
 
 Suitrun does not ship a `suitrun gen` command. After a human saves a case, use the existing export surfaces and Playwright Test Agents so generated tests stay tied to the case `external_key`.
