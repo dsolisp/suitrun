@@ -2,31 +2,29 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 
 use axum::{
-    Json, Router,
     body::Body,
-    extract::{Multipart, Path, Query, State},
-    http::{StatusCode, header},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
+    http::{header, StatusCode},
     response::{
-        Response,
         sse::{Event, KeepAlive, Sse},
+        Response,
     },
     routing::{get, post, put},
+    Json, Router,
 };
 use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio_stream::wrappers::BroadcastStream;
 use uuid::Uuid;
 
 use crate::{
-    auth::{
-        AuthUser, LoginRequest, create_api_token, list_api_tokens, login, revoke_api_token,
-    },
+    auth::{create_api_token, list_api_tokens, login, revoke_api_token, AuthUser, LoginRequest},
     error::{AppError, AppResult},
-    imports::{imported_case_to_json, parse_testrail_csv, parse_testlink_xml},
+    imports::{imported_case_to_json, parse_testlink_xml, parse_testrail_csv},
     state::{AppState, RunEvent},
     webhooks::{ping_webhook, spawn_deliver_event},
 };
@@ -50,10 +48,7 @@ pub fn router() -> Router<AppState> {
             "/projects/{project_id}/folders",
             get(list_folders).post(create_folder),
         )
-        .route(
-            "/folders/{id}",
-            put(update_folder).delete(delete_folder),
-        )
+        .route("/folders/{id}", put(update_folder).delete(delete_folder))
         // Cases
         .route(
             "/projects/{project_id}/cases",
@@ -63,8 +58,14 @@ pub fn router() -> Router<AppState> {
             "/cases/{id}",
             get(get_case).put(update_case).delete(delete_case),
         )
-        .route("/cases/{id}/versions", get(list_case_versions).post(create_case_version))
-        .route("/cases/{id}/steps", get(list_case_steps).put(replace_case_steps))
+        .route(
+            "/cases/{id}/versions",
+            get(list_case_versions).post(create_case_version),
+        )
+        .route(
+            "/cases/{id}/steps",
+            get(list_case_steps).put(replace_case_steps),
+        )
         // Shared steps
         .route(
             "/projects/{project_id}/shared-steps",
@@ -72,7 +73,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/shared-steps/{id}",
-            get(get_shared_step).put(update_shared_step).delete(delete_shared_step),
+            get(get_shared_step)
+                .put(update_shared_step)
+                .delete(delete_shared_step),
         )
         // Runs / tests / results
         .route(
@@ -84,6 +87,7 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}/tests", get(list_tests))
         .route("/tests/{id}/results", post(create_result))
         .route("/runs/{id}/results/bulk", post(bulk_ingest_results))
+        .merge(result_evidence_router())
         // Plans
         .route(
             "/projects/{project_id}/plans",
@@ -104,10 +108,7 @@ pub fn router() -> Router<AppState> {
             "/projects/{project_id}/milestones",
             get(list_milestones).post(create_milestone),
         )
-        .route(
-            "/milestones/{id}",
-            get(get_milestone).put(update_milestone),
-        )
+        .route("/milestones/{id}", get(get_milestone).put(update_milestone))
         // Requirements
         .route(
             "/projects/{project_id}/requirements",
@@ -115,7 +116,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/requirements/{id}",
-            get(get_requirement).put(update_requirement).delete(delete_requirement),
+            get(get_requirement)
+                .put(update_requirement)
+                .delete(delete_requirement),
         )
         .route(
             "/requirements/{id}/cases",
@@ -123,9 +126,15 @@ pub fn router() -> Router<AppState> {
         )
         // Attachments
         .route("/attachments", post(upload_attachment))
-        .route("/attachments/{id}", get(download_attachment).delete(delete_attachment))
+        .route(
+            "/attachments/{id}",
+            get(download_attachment).delete(delete_attachment),
+        )
         // Reports
-        .route("/projects/{project_id}/reports/summary", get(report_summary))
+        .route(
+            "/projects/{project_id}/reports/summary",
+            get(report_summary),
+        )
         .route("/runs/{id}/reports/summary", get(run_report_summary))
         // Search
         .route("/search", get(search))
@@ -134,10 +143,7 @@ pub fn router() -> Router<AppState> {
             "/projects/{project_id}/webhooks",
             get(list_webhooks).post(create_webhook),
         )
-        .route(
-            "/webhooks/{id}",
-            put(update_webhook).delete(delete_webhook),
-        )
+        .route("/webhooks/{id}", put(update_webhook).delete(delete_webhook))
         .route("/webhooks/{id}/ping", post(ping_webhook_handler))
         // Admin
         .route("/admin/users", get(list_users))
@@ -153,6 +159,26 @@ pub fn router() -> Router<AppState> {
         .route("/mcp/tools", get(mcp_tools))
         .route("/mcp/call", post(mcp_call))
 }
+
+/// Result reads and artifact uploads. The body limit is raised here so a trace
+/// can exceed the 2 MiB default without raising it for every JSON route.
+fn result_evidence_router() -> Router<AppState> {
+    Router::new()
+        .route("/results/{id}", get(get_result))
+        .route(
+            "/results/{id}/artifacts",
+            post(upload_result_artifact).get(list_result_artifacts),
+        )
+        .route(
+            "/results/{id}/artifacts/{artifact_id}",
+            get(download_result_artifact).delete(delete_result_artifact),
+        )
+        .layer(DefaultBodyLimit::max(MAX_ARTIFACT_BODY))
+}
+
+/// Largest accepted result-artifact file. Multipart overhead sits on top.
+const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ARTIFACT_BODY: usize = MAX_ARTIFACT_BYTES + 256 * 1024;
 
 // ---------------------------------------------------------------------------
 // Health / Auth
@@ -186,10 +212,7 @@ struct CreateProject {
     description: String,
 }
 
-async fn list_projects(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> AppResult<Json<Value>> {
+async fn list_projects(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
     user.require("cases.view")?;
     let rows: Vec<(Uuid, String, String, String, i64, chrono::DateTime<Utc>)> = sqlx::query_as(
         r#"SELECT id, key, name, description, case_counter, created_at FROM projects ORDER BY name"#,
@@ -367,7 +390,9 @@ async fn create_folder(
     .await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "id": id, "project_id": project_id, "name": body.name, "parent_id": body.parent_id })),
+        Json(
+            json!({ "id": id, "project_id": project_id, "name": body.name, "parent_id": body.parent_id }),
+        ),
     ))
 }
 
@@ -471,9 +496,17 @@ async fn list_cases(
     user.require("cases.view")?;
     let limit = clamp_limit(q.limit.unwrap_or(50));
     let offset = q.offset.unwrap_or(0).max(0);
-    let rows: Vec<(Uuid, Uuid, String, String, String, String, i32, chrono::DateTime<Utc>)> =
-        if let Some(folder_id) = q.folder_id {
-            sqlx::query_as(
+    let rows: Vec<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        i32,
+        chrono::DateTime<Utc>,
+    )> = if let Some(folder_id) = q.folder_id {
+        sqlx::query_as(
                 r#"
                 SELECT id, folder_id, external_key, title, priority, case_type, current_version, updated_at
                 FROM cases WHERE project_id = $1 AND folder_id = $2
@@ -487,8 +520,8 @@ async fn list_cases(
             .bind(offset)
             .fetch_all(&state.db)
             .await?
-        } else {
-            sqlx::query_as(
+    } else {
+        sqlx::query_as(
                 r#"
                 SELECT id, folder_id, external_key, title, priority, case_type, current_version, updated_at
                 FROM cases WHERE project_id = $1
@@ -501,16 +534,14 @@ async fn list_cases(
             .bind(offset)
             .fetch_all(&state.db)
             .await?
-        };
+    };
 
     let total: i64 = if let Some(folder_id) = q.folder_id {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM cases WHERE project_id = $1 AND folder_id = $2",
-        )
-        .bind(project_id)
-        .bind(folder_id)
-        .fetch_one(&state.db)
-        .await?
+        sqlx::query_scalar("SELECT count(*) FROM cases WHERE project_id = $1 AND folder_id = $2")
+            .bind(project_id)
+            .bind(folder_id)
+            .fetch_one(&state.db)
+            .await?
     } else {
         sqlx::query_scalar("SELECT count(*) FROM cases WHERE project_id = $1")
             .bind(project_id)
@@ -560,11 +591,10 @@ async fn create_case(
     .fetch_one(&mut *tx)
     .await?;
 
-    let project_key: String =
-        sqlx::query_scalar("SELECT key FROM projects WHERE id = $1")
-            .bind(project_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let project_key: String = sqlx::query_scalar("SELECT key FROM projects WHERE id = $1")
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
     let external_key = format!("{project_key}-{counter}");
 
     let case_id: Uuid = sqlx::query_scalar(
@@ -645,8 +675,17 @@ async fn get_case(
         .bind(id)
         .fetch_optional(&state.db)
         .await?;
-    let Some((id, project_id, folder_id, external_key, title, priority, case_type, tags, current_version)) =
-        row
+    let Some((
+        id,
+        project_id,
+        folder_id,
+        external_key,
+        title,
+        priority,
+        case_type,
+        tags,
+        current_version,
+    )) = row
     else {
         return Err(AppError::NotFound);
     };
@@ -675,9 +714,7 @@ async fn get_case(
             .collect();
     }
 
-    let (summary, preconditions) = version
-        .map(|(_, s, p)| (s, p))
-        .unwrap_or_default();
+    let (summary, preconditions) = version.map(|(_, s, p)| (s, p)).unwrap_or_default();
 
     Ok(Json(json!({
         "id": id,
@@ -955,12 +992,11 @@ async fn get_shared_step(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     user.require("cases.view")?;
-    let row: Option<(Uuid, Uuid, String, Value)> = sqlx::query_as(
-        r#"SELECT id, project_id, name, content FROM shared_steps WHERE id = $1"#,
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?;
+    let row: Option<(Uuid, Uuid, String, Value)> =
+        sqlx::query_as(r#"SELECT id, project_id, name, content FROM shared_steps WHERE id = $1"#)
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
     let Some((id, project_id, name, content)) = row else {
         return Err(AppError::NotFound);
     };
@@ -1038,25 +1074,30 @@ async fn list_runs(
     user.require("cases.view")?;
     let limit = clamp_limit(q.limit);
     let offset = q.offset.max(0);
-    let rows: Vec<(Uuid, String, String, String, Option<Uuid>, chrono::DateTime<Utc>)> =
-        sqlx::query_as(
-            r#"
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        String,
+        Option<Uuid>,
+        chrono::DateTime<Utc>,
+    )> = sqlx::query_as(
+        r#"
             SELECT id, name, status, build_label, plan_id, created_at
             FROM runs WHERE project_id = $1
             ORDER BY created_at DESC
             LIMIT $2 OFFSET $3
             "#,
-        )
+    )
+    .bind(project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM runs WHERE project_id = $1")
         .bind(project_id)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&state.db)
+        .fetch_one(&state.db)
         .await?;
-    let total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM runs WHERE project_id = $1")
-            .bind(project_id)
-            .fetch_one(&state.db)
-            .await?;
     let items: Vec<Value> = rows
         .into_iter()
         .map(|(id, name, status, build_label, plan_id, created_at)| {
@@ -1103,12 +1144,13 @@ async fn create_run(
     let case_rows: Vec<(Uuid, Uuid)> = if !body.case_ids.is_empty() {
         let mut out = Vec::new();
         for case_id in &body.case_ids {
-            let row: Option<(Uuid, i32)> =
-                sqlx::query_as("SELECT id, current_version FROM cases WHERE id = $1 AND project_id = $2")
-                    .bind(case_id)
-                    .bind(project_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
+            let row: Option<(Uuid, i32)> = sqlx::query_as(
+                "SELECT id, current_version FROM cases WHERE id = $1 AND project_id = $2",
+            )
+            .bind(case_id)
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?;
             if let Some((cid, ver)) = row {
                 let version_id: Uuid = sqlx::query_scalar(
                     "SELECT id FROM case_versions WHERE case_id = $1 AND version = $2",
@@ -1192,25 +1234,32 @@ async fn get_run(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     user.require("cases.view")?;
-    let row: Option<(Uuid, Uuid, String, String, String, String, Option<Uuid>, chrono::DateTime<Utc>)> =
-        sqlx::query_as(
-            r#"
+    let row: Option<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        Option<Uuid>,
+        chrono::DateTime<Utc>,
+    )> = sqlx::query_as(
+        r#"
             SELECT id, project_id, name, description, build_label, status, plan_id, created_at
             FROM runs WHERE id = $1
             "#,
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?;
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
     let Some((id, project_id, name, description, build_label, status, plan_id, created_at)) = row
     else {
         return Err(AppError::NotFound);
     };
-    let test_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM tests WHERE run_id = $1")
-            .bind(id)
-            .fetch_one(&state.db)
-            .await?;
+    let test_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tests WHERE run_id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
     Ok(Json(json!({
         "id": id, "project_id": project_id, "name": name, "description": description,
         "build_label": build_label, "status": status, "plan_id": plan_id,
@@ -1309,14 +1358,67 @@ async fn list_tests(
     .await?;
     Ok(Json(json!(rows
         .into_iter()
-        .map(|(tid, case_id, external_key, latest_status, assignee_id, position)| {
-            json!({
-                "id": tid, "case_id": case_id, "external_key": external_key,
-                "latest_status": latest_status, "assignee_id": assignee_id,
-                "position": position, "run_id": id
-            })
-        })
+        .map(
+            |(tid, case_id, external_key, latest_status, assignee_id, position)| {
+                json!({
+                    "id": tid, "case_id": case_id, "external_key": external_key,
+                    "latest_status": latest_status, "assignee_id": assignee_id,
+                    "position": position, "run_id": id
+                })
+            }
+        )
         .collect::<Vec<_>>())))
+}
+
+/// Failure payload as reported by the runner, separate from the human `comment`.
+#[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct RawFailure {
+    /// Exception or assertion type, for example `AssertionError`.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub failure_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
+}
+
+/// Stored result, including evidence columns added for triage.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ResultRecord {
+    pub id: Uuid,
+    pub test_id: Uuid,
+    pub status: String,
+    pub comment: String,
+    pub elapsed_ms: Option<i32>,
+    pub reporter_id: Option<Uuid>,
+    pub created_at: chrono::DateTime<Utc>,
+    /// Normalized fingerprint. Null until clustering fills it, unless the client sent one.
+    pub error_signature: Option<String>,
+    /// Environment name.
+    pub env: Option<String>,
+    pub commit_sha: Option<String>,
+    pub branch: Option<String>,
+    /// Retry number. `1` is the first execution; `0` is accepted.
+    pub attempt: Option<i32>,
+    pub raw_failure: Option<RawFailure>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ResultArtifactRecord {
+    pub id: Uuid,
+    pub result_id: Uuid,
+    pub project_id: Uuid,
+    pub kind: String,
+    pub filename: String,
+    pub content_type: String,
+    pub byte_size: i64,
+    pub sha256: String,
+    pub uploaded_by: Option<Uuid>,
+    pub created_at: chrono::DateTime<Utc>,
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -1325,6 +1427,70 @@ pub struct CreateResult {
     #[serde(default)]
     pub comment: String,
     pub elapsed_ms: Option<i32>,
+    /// Optional fingerprint. Clustering fills this later when omitted.
+    #[serde(default)]
+    pub error_signature: Option<String>,
+    /// Environment name. A formal environments table is deferred.
+    #[serde(default)]
+    pub env: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Retry number. `1` is the first execution. Negative values are rejected.
+    #[serde(default)]
+    pub attempt: Option<i32>,
+    #[serde(default)]
+    pub raw_failure: Option<RawFailure>,
+}
+
+struct EvidenceWrite {
+    error_signature: Option<String>,
+    env: Option<String>,
+    commit_sha: Option<String>,
+    branch: Option<String>,
+    attempt: Option<i32>,
+    raw_failure: Option<serde_json::Value>,
+}
+
+fn blank_to_none(value: Option<String>) -> Option<String> {
+    value.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+fn evidence_write(
+    error_signature: Option<String>,
+    env: Option<String>,
+    commit_sha: Option<String>,
+    branch: Option<String>,
+    attempt: Option<i32>,
+    raw_failure: Option<&RawFailure>,
+) -> AppResult<EvidenceWrite> {
+    if let Some(attempt) = attempt {
+        if attempt < 0 {
+            return Err(AppError::BadRequest(
+                "attempt must be zero or a positive integer".into(),
+            ));
+        }
+    }
+    let raw_failure = raw_failure
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| AppError::BadRequest(format!("raw_failure: {e}")))?;
+    Ok(EvidenceWrite {
+        error_signature: blank_to_none(error_signature),
+        env: blank_to_none(env),
+        commit_sha: blank_to_none(commit_sha),
+        branch: blank_to_none(branch),
+        attempt,
+        raw_failure,
+    })
 }
 
 async fn create_result(
@@ -1332,8 +1498,16 @@ async fn create_result(
     user: AuthUser,
     Path(test_id): Path<Uuid>,
     Json(body): Json<CreateResult>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<ResultRecord>)> {
     user.require("results.edit")?;
+    let evidence = evidence_write(
+        body.error_signature.clone(),
+        body.env.clone(),
+        body.commit_sha.clone(),
+        body.branch.clone(),
+        body.attempt,
+        body.raw_failure.as_ref(),
+    )?;
     let row: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT t.run_id, r.project_id FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = $1",
     )
@@ -1346,8 +1520,11 @@ async fn create_result(
 
     let result_id: Uuid = sqlx::query_scalar(
         r#"
-        INSERT INTO results (test_id, status, comment, elapsed_ms, reporter_id)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO results (
+            test_id, status, comment, elapsed_ms, reporter_id,
+            error_signature, env, commit_sha, branch, attempt, raw_failure
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         RETURNING id
         "#,
     )
@@ -1356,6 +1533,12 @@ async fn create_result(
     .bind(&body.comment)
     .bind(body.elapsed_ms)
     .bind(user.id)
+    .bind(&evidence.error_signature)
+    .bind(&evidence.env)
+    .bind(&evidence.commit_sha)
+    .bind(&evidence.branch)
+    .bind(evidence.attempt)
+    .bind(&evidence.raw_failure)
     .fetch_one(&state.db)
     .await?;
 
@@ -1378,16 +1561,82 @@ async fn create_result(
     });
     spawn_deliver_event(state.clone(), project_id, "result.created", payload);
     spawn_deliver_event(
-        state,
+        state.clone(),
         project_id,
         "run.updated",
         json!({ "run_id": run_id }),
     );
 
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "id": result_id, "test_id": test_id, "status": body.status })),
-    ))
+    let record = load_result(&state, result_id).await?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ResultRow {
+    id: Uuid,
+    test_id: Uuid,
+    status: String,
+    comment: String,
+    elapsed_ms: Option<i32>,
+    reporter_id: Option<Uuid>,
+    created_at: chrono::DateTime<Utc>,
+    error_signature: Option<String>,
+    env: Option<String>,
+    commit_sha: Option<String>,
+    branch: Option<String>,
+    attempt: Option<i32>,
+    raw_failure: Option<serde_json::Value>,
+}
+
+impl ResultRow {
+    fn into_record(self) -> AppResult<ResultRecord> {
+        let raw_failure = match self.raw_failure {
+            Some(value) if !value.is_null() => Some(
+                serde_json::from_value(value)
+                    .map_err(|e| AppError::Anyhow(anyhow::anyhow!("stored raw_failure: {e}")))?,
+            ),
+            _ => None,
+        };
+        Ok(ResultRecord {
+            id: self.id,
+            test_id: self.test_id,
+            status: self.status,
+            comment: self.comment,
+            elapsed_ms: self.elapsed_ms,
+            reporter_id: self.reporter_id,
+            created_at: self.created_at,
+            error_signature: self.error_signature,
+            env: self.env,
+            commit_sha: self.commit_sha,
+            branch: self.branch,
+            attempt: self.attempt,
+            raw_failure,
+        })
+    }
+}
+
+async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultRecord> {
+    let row: Option<ResultRow> = sqlx::query_as(
+        r#"
+        SELECT id, test_id, status, comment, elapsed_ms, reporter_id, created_at,
+               error_signature, env, commit_sha, branch, attempt, raw_failure
+        FROM results
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    row.ok_or(AppError::NotFound)?.into_record()
+}
+
+async fn get_result(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<ResultRecord>> {
+    user.require("cases.view")?;
+    Ok(Json(load_result(&state, id).await?))
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, utoipa::ToSchema)]
@@ -1399,6 +1648,21 @@ pub struct BulkResultItem {
     #[serde(default)]
     pub comment: String,
     pub elapsed_ms: Option<i32>,
+    /// Optional fingerprint. Clustering fills this later when omitted.
+    #[serde(default)]
+    pub error_signature: Option<String>,
+    /// Environment name.
+    #[serde(default)]
+    pub env: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Retry number. `1` is the first execution. Negative values are rejected.
+    #[serde(default)]
+    pub attempt: Option<i32>,
+    #[serde(default)]
+    pub raw_failure: Option<RawFailure>,
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -1558,6 +1822,12 @@ async fn bulk_ingest_results(
                         status: item.status.clone(),
                         comment: item.comment.clone(),
                         elapsed_ms: item.elapsed_ms,
+                        error_signature: item.error_signature.clone(),
+                        env: item.env.clone(),
+                        commit_sha: item.commit_sha.clone(),
+                        branch: item.branch.clone(),
+                        attempt: item.attempt,
+                        raw_failure: item.raw_failure.clone(),
                     }),
                 )
                 .await
@@ -1613,6 +1883,285 @@ async fn bulk_ingest_results(
     }
 
     Ok(Json(response))
+}
+
+fn parse_artifact_kind(raw: &str) -> AppResult<&'static str> {
+    let kind = raw.trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "screenshot" => Ok("screenshot"),
+        "trace" => Ok("trace"),
+        "video" => Ok("video"),
+        "log" => Ok("log"),
+        "other" => Ok("other"),
+        "" => Err(AppError::BadRequest(
+            "kind is required (screenshot, trace, video, log, or other)".into(),
+        )),
+        _ => Err(AppError::BadRequest(
+            "kind must be one of: screenshot, trace, video, log, other".into(),
+        )),
+    }
+}
+
+fn safe_filename(raw: &str) -> String {
+    let base = std::path::Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("upload.bin");
+    let mut out = String::new();
+    for c in base.chars() {
+        if out.len() >= 180 {
+            break;
+        }
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            out.push(c);
+        } else if c.is_whitespace() {
+            out.push('_');
+        }
+    }
+    let out = out.trim_matches('.').to_string();
+    if out.is_empty() {
+        "upload.bin".into()
+    } else {
+        out
+    }
+}
+
+async fn result_project_id(state: &AppState, result_id: Uuid) -> AppResult<Uuid> {
+    let project_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT r.project_id
+        FROM results res
+        JOIN tests t ON t.id = res.test_id
+        JOIN runs r ON r.id = t.run_id
+        WHERE res.id = $1
+        "#,
+    )
+    .bind(result_id)
+    .fetch_optional(&state.db)
+    .await?;
+    project_id.ok_or(AppError::NotFound)
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ArtifactRow {
+    id: Uuid,
+    result_id: Uuid,
+    project_id: Uuid,
+    kind: String,
+    filename: String,
+    content_type: String,
+    byte_size: i64,
+    sha256: String,
+    uploaded_by: Option<Uuid>,
+    created_at: chrono::DateTime<Utc>,
+}
+
+impl ArtifactRow {
+    fn into_record(self) -> ResultArtifactRecord {
+        ResultArtifactRecord {
+            id: self.id,
+            result_id: self.result_id,
+            project_id: self.project_id,
+            kind: self.kind,
+            filename: self.filename,
+            content_type: self.content_type,
+            byte_size: self.byte_size,
+            sha256: self.sha256,
+            uploaded_by: self.uploaded_by,
+            created_at: self.created_at,
+        }
+    }
+}
+
+async fn upload_result_artifact(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(result_id): Path<Uuid>,
+    mut multipart: Multipart,
+) -> AppResult<(StatusCode, Json<ResultArtifactRecord>)> {
+    user.require("results.edit")?;
+    let project_id = result_project_id(&state, result_id).await?;
+
+    let mut kind_raw: Option<String> = None;
+    let mut filename = String::from("upload.bin");
+    let mut content_type = String::from("application/octet-stream");
+    let mut data: Vec<u8> = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "kind" => {
+                kind_raw = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|e| AppError::BadRequest(e.to_string()))?,
+                );
+            }
+            "file" => {
+                if let Some(fname) = field.file_name() {
+                    filename = safe_filename(fname);
+                }
+                if let Some(ct) = field.content_type() {
+                    content_type = ct.to_string();
+                }
+                data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?
+                    .to_vec();
+            }
+            _ => {}
+        }
+    }
+
+    let kind = parse_artifact_kind(kind_raw.as_deref().unwrap_or(""))?;
+    if data.is_empty() {
+        return Err(AppError::BadRequest("file required".into()));
+    }
+    if data.len() > MAX_ARTIFACT_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "artifact exceeds {} MiB limit",
+            MAX_ARTIFACT_BYTES / (1024 * 1024)
+        )));
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(&data);
+    let sha256 = hex::encode(hasher.finalize());
+    let storage_key = format!(
+        "{project_id}/results/{result_id}/{}_{filename}",
+        Uuid::new_v4()
+    );
+    let path = state.config.attachment_dir.join(&storage_key);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| AppError::Anyhow(e.into()))?;
+    }
+    let mut file = tokio::fs::File::create(&path)
+        .await
+        .map_err(|e| AppError::Anyhow(e.into()))?;
+    file.write_all(&data)
+        .await
+        .map_err(|e| AppError::Anyhow(e.into()))?;
+
+    let row: ArtifactRow = sqlx::query_as(
+        r#"
+        INSERT INTO result_artifacts (
+            result_id, project_id, kind, filename, content_type, byte_size, sha256, storage_key, uploaded_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING id, result_id, project_id, kind, filename, content_type, byte_size, sha256, uploaded_by, created_at
+        "#,
+    )
+    .bind(result_id)
+    .bind(project_id)
+    .bind(kind)
+    .bind(&filename)
+    .bind(&content_type)
+    .bind(data.len() as i64)
+    .bind(&sha256)
+    .bind(&storage_key)
+    .bind(user.id)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(row.into_record())))
+}
+
+async fn list_result_artifacts(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(result_id): Path<Uuid>,
+) -> AppResult<Json<Vec<ResultArtifactRecord>>> {
+    user.require("cases.view")?;
+    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM results WHERE id = $1")
+        .bind(result_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let rows: Vec<ArtifactRow> = sqlx::query_as(
+        r#"
+        SELECT id, result_id, project_id, kind, filename, content_type, byte_size, sha256, uploaded_by, created_at
+        FROM result_artifacts
+        WHERE result_id = $1
+        ORDER BY created_at, id
+        "#,
+    )
+    .bind(result_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter().map(ArtifactRow::into_record).collect(),
+    ))
+}
+
+async fn download_result_artifact(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    user.require("cases.view")?;
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        r#"
+        SELECT filename, content_type, storage_key
+        FROM result_artifacts
+        WHERE id = $1 AND result_id = $2
+        "#,
+    )
+    .bind(artifact_id)
+    .bind(result_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((filename, content_type, storage_key)) = row else {
+        return Err(AppError::NotFound);
+    };
+    let path = state.config.attachment_dir.join(&storage_key);
+    let data = tokio::fs::read(&path)
+        .await
+        .map_err(|_| AppError::NotFound)?;
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .body(Body::from(data))
+        .unwrap())
+}
+
+async fn delete_result_artifact(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<StatusCode> {
+    user.require("results.edit")?;
+    let storage_key: Option<String> = sqlx::query_scalar(
+        "SELECT storage_key FROM result_artifacts WHERE id = $1 AND result_id = $2",
+    )
+    .bind(artifact_id)
+    .bind(result_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(storage_key) = storage_key else {
+        return Err(AppError::NotFound);
+    };
+    sqlx::query("DELETE FROM result_artifacts WHERE id = $1 AND result_id = $2")
+        .bind(artifact_id)
+        .bind(result_id)
+        .execute(&state.db)
+        .await?;
+    let path = state.config.attachment_dir.join(storage_key);
+    let _ = tokio::fs::remove_file(path).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn ping_webhook_handler(
@@ -1775,12 +2324,11 @@ async fn list_configurations(
     Path(group_id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     user.require("cases.view")?;
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT id, name FROM configurations WHERE group_id = $1 ORDER BY name"#,
-    )
-    .bind(group_id)
-    .fetch_all(&state.db)
-    .await?;
+    let rows: Vec<(Uuid, String)> =
+        sqlx::query_as(r#"SELECT id, name FROM configurations WHERE group_id = $1 ORDER BY name"#)
+            .bind(group_id)
+            .fetch_all(&state.db)
+            .await?;
     Ok(Json(json!(rows
         .into_iter()
         .map(|(id, name)| json!({ "id": id, "name": name, "group_id": group_id }))
@@ -1827,24 +2375,33 @@ async fn list_milestones(
     Path(project_id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     user.require("cases.view")?;
-    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool, Option<NaiveDate>, Option<NaiveDate>)> =
-        sqlx::query_as(
-            r#"
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        Option<Uuid>,
+        bool,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+    )> = sqlx::query_as(
+        r#"
             SELECT id, name, description, parent_id, is_completed, start_on, due_on
             FROM milestones WHERE project_id = $1 ORDER BY due_on NULLS LAST, name
             "#,
-        )
-        .bind(project_id)
-        .fetch_all(&state.db)
-        .await?;
+    )
+    .bind(project_id)
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(json!(rows
         .into_iter()
-        .map(|(id, name, description, parent_id, is_completed, start_on, due_on)| {
-            json!({
-                "id": id, "name": name, "description": description, "parent_id": parent_id,
-                "is_completed": is_completed, "start_on": start_on, "due_on": due_on
-            })
-        })
+        .map(
+            |(id, name, description, parent_id, is_completed, start_on, due_on)| {
+                json!({
+                    "id": id, "name": name, "description": description, "parent_id": parent_id,
+                    "is_completed": is_completed, "start_on": start_on, "due_on": due_on
+                })
+            }
+        )
         .collect::<Vec<_>>())))
 }
 
@@ -2293,16 +2850,14 @@ async fn report_summary(
     Path(project_id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     user.require("reports.view")?;
-    let case_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM cases WHERE project_id = $1")
-            .bind(project_id)
-            .fetch_one(&state.db)
-            .await?;
-    let run_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE project_id = $1")
-            .bind(project_id)
-            .fetch_one(&state.db)
-            .await?;
+    let case_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cases WHERE project_id = $1")
+        .bind(project_id)
+        .fetch_one(&state.db)
+        .await?;
+    let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE project_id = $1")
+        .bind(project_id)
+        .fetch_one(&state.db)
+        .await?;
     let status_rows: Vec<(String, i64)> = sqlx::query_as(
         r#"
         SELECT t.latest_status, COUNT(*)
@@ -2510,10 +3065,7 @@ async fn delete_webhook(
 // Admin
 // ---------------------------------------------------------------------------
 
-async fn list_users(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> AppResult<Json<Value>> {
+async fn list_users(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
     user.require("users.manage")?;
     let rows: Vec<(Uuid, String, String, String, bool, chrono::DateTime<Utc>)> = sqlx::query_as(
         r#"

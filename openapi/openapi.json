@@ -709,6 +709,256 @@
         ]
       }
     },
+    "/api/v1/results/{id}": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "get_result_doc",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Result id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/results/{id}/artifacts": {
+      "get": {
+        "tags": [
+          "artifacts"
+        ],
+        "operationId": "list_result_artifacts_doc",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Result id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artifacts for the result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ResultArtifactRecord"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "artifacts"
+        ],
+        "operationId": "upload_result_artifact_doc",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Result id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other) and file. Maximum file size is 64 MiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultArtifactRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid kind or empty file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/results/{id}/artifacts/{artifact_id}": {
+      "get": {
+        "tags": [
+          "artifacts"
+        ],
+        "operationId": "download_result_artifact_doc",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Result id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "description": "Artifact id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artifact bytes"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "artifacts"
+        ],
+        "operationId": "delete_result_artifact_doc",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Result id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "description": "Artifact id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/runs/{id}/results/bulk": {
       "post": {
         "tags": [
@@ -862,7 +1112,24 @@
         },
         "responses": {
           "201": {
-            "description": "Result recorded"
+            "description": "Result recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1030,6 +1297,20 @@
           "status"
         ],
         "properties": {
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Retry number. `1` is the first execution. Negative values are rejected."
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "case_external_key": {
             "type": [
               "string",
@@ -1045,12 +1326,42 @@
           "comment": {
             "type": "string"
           },
+          "commit_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "elapsed_ms": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int32"
+          },
+          "env": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Environment name."
+          },
+          "error_signature": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional fingerprint. Clustering fills this later when omitted."
+          },
+          "raw_failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RawFailure"
+              }
+            ]
           },
           "status": {
             "type": "string"
@@ -1175,8 +1486,28 @@
           "status"
         ],
         "properties": {
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Retry number. `1` is the first execution. Negative values are rejected."
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "comment": {
             "type": "string"
+          },
+          "commit_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "elapsed_ms": {
             "type": [
@@ -1184,6 +1515,30 @@
               "null"
             ],
             "format": "int32"
+          },
+          "env": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Environment name. A formal environments table is deferred."
+          },
+          "error_signature": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional fingerprint. Clustering fills this later when omitted."
+          },
+          "raw_failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RawFailure"
+              }
+            ]
           },
           "status": {
             "type": "string"
@@ -1310,6 +1665,187 @@
           }
         }
       },
+      "RawFailure": {
+        "type": "object",
+        "description": "Failure payload as reported by the runner, separate from the human `comment`.",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stack": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stderr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stdout": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exception or assertion type, for example `AssertionError`."
+          }
+        }
+      },
+      "ResultArtifactRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "result_id",
+          "project_id",
+          "kind",
+          "filename",
+          "content_type",
+          "byte_size",
+          "sha256",
+          "created_at"
+        ],
+        "properties": {
+          "byte_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "result_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "uploaded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "ResultRecord": {
+        "type": "object",
+        "description": "Stored result, including evidence columns added for triage.",
+        "required": [
+          "id",
+          "test_id",
+          "status",
+          "comment",
+          "created_at"
+        ],
+        "properties": {
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Retry number. `1` is the first execution; `0` is accepted."
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "commit_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "elapsed_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "env": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Environment name."
+          },
+          "error_signature": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Normalized fingerprint. Null until clustering fills it, unless the client sent one."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "raw_failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RawFailure"
+              }
+            ]
+          },
+          "reporter_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "test_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "RunBody": {
         "type": "object",
         "required": [
@@ -1413,7 +1949,11 @@
     },
     {
       "name": "attachments",
-      "description": "File attachments"
+      "description": "Case and step file attachments"
+    },
+    {
+      "name": "artifacts",
+      "description": "Per-result evidence files"
     },
     {
       "name": "reports",
