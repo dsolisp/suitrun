@@ -2,12 +2,12 @@ use super::prelude::*;
 use crate::auth::{CasesView, ProjectManage, RequirementsManage, RunsManage};
 use chrono::{DateTime, NaiveDate, Utc};
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreatePlan {
-    name: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreatePlan {
+    pub name: String,
     #[serde(default)]
-    description: String,
-    milestone_id: Option<Uuid>,
+    pub description: String,
+    pub milestone_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -101,6 +101,8 @@ pub struct LinkedCount {
     pub linked: usize,
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/plans", tag = "plans", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
+    responses((status = 200, description = "Plans", body = Vec<Plan>)))]
 pub(crate) async fn list_plans(
     State(state): State<AppState>,
     _user: CasesView,
@@ -109,6 +111,8 @@ pub(crate) async fn list_plans(
     Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, name, description, milestone_id, created_at FROM plans WHERE project_id = $1 ORDER BY created_at DESC"#, project_id).await?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/plans", tag = "plans", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreatePlan,
+    responses((status = 201, description = "Created", body = PlanCreated)))]
 pub(crate) async fn create_plan(
     State(state): State<AppState>,
     user: RunsManage,
@@ -137,6 +141,8 @@ async fn load_plan(state: &AppState, id: Uuid) -> AppResult<Plan> {
     .await
 }
 
+#[utoipa::path(get, path = "/api/v1/plans/{id}", tag = "plans", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Plan", body = Plan)))]
 pub(crate) async fn get_plan(
     State(state): State<AppState>,
     _user: CasesView,
@@ -145,6 +151,8 @@ pub(crate) async fn get_plan(
     Ok(Json(load_plan(&state, id).await?))
 }
 
+#[utoipa::path(put, path = "/api/v1/plans/{id}", tag = "plans", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreatePlan,
+    responses((status = 200, description = "Updated", body = Plan)))]
 pub(crate) async fn update_plan(
     State(state): State<AppState>,
     _user: RunsManage,
@@ -166,11 +174,13 @@ pub(crate) async fn update_plan(
     Ok(Json(load_plan(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct NamedBody {
-    name: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct NamedBody {
+    pub name: String,
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/configuration-groups", tag = "configurations", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
+    responses((status = 200, description = "Groups", body = Vec<ConfigGroup>)))]
 pub(crate) async fn list_config_groups(
     State(state): State<AppState>,
     _user: CasesView,
@@ -179,6 +189,8 @@ pub(crate) async fn list_config_groups(
     Ok(Json(list_scoped(&state.db, r#"SELECT id, name, project_id FROM configuration_groups WHERE project_id = $1 ORDER BY name"#, project_id).await?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/configuration-groups", tag = "configurations", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = NamedBody,
+    responses((status = 201, description = "Created", body = ConfigGroupCreated)))]
 pub(crate) async fn create_config_group(
     State(state): State<AppState>,
     _user: ProjectManage,
@@ -195,6 +207,8 @@ pub(crate) async fn create_config_group(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
+#[utoipa::path(get, path = "/api/v1/configuration-groups/{group_id}/configurations", tag = "configurations", security(("bearer" = [])), params(("group_id" = Uuid, Path)),
+    responses((status = 200, description = "Configurations", body = Vec<Configuration>)))]
 pub(crate) async fn list_configurations(
     State(state): State<AppState>,
     _user: CasesView,
@@ -210,6 +224,8 @@ pub(crate) async fn list_configurations(
     ))
 }
 
+#[utoipa::path(post, path = "/api/v1/configuration-groups/{group_id}/configurations", tag = "configurations", security(("bearer" = [])), params(("group_id" = Uuid, Path)), request_body = NamedBody,
+    responses((status = 201, description = "Created", body = ConfigurationCreated)))]
 pub(crate) async fn create_configuration(
     State(state): State<AppState>,
     _user: ProjectManage,
@@ -226,16 +242,18 @@ pub(crate) async fn create_configuration(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateMilestone {
-    name: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateMilestone {
+    pub name: String,
     #[serde(default)]
-    description: String,
-    parent_id: Option<Uuid>,
-    start_on: Option<NaiveDate>,
-    due_on: Option<NaiveDate>,
+    pub description: String,
+    pub parent_id: Option<Uuid>,
+    pub start_on: Option<NaiveDate>,
+    pub due_on: Option<NaiveDate>,
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/milestones", tag = "milestones", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
+    responses((status = 200, description = "Milestones", body = Vec<Milestone>)))]
 pub(crate) async fn list_milestones(
     State(state): State<AppState>,
     _user: CasesView,
@@ -244,6 +262,8 @@ pub(crate) async fn list_milestones(
     Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, name, description, is_completed, parent_id, start_on, due_on FROM milestones WHERE project_id = $1 ORDER BY due_on NULLS LAST, name"#, project_id).await?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/milestones", tag = "milestones", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateMilestone,
+    responses((status = 201, description = "Created", body = MilestoneCreated)))]
 pub(crate) async fn create_milestone(
     State(state): State<AppState>,
     _user: ProjectManage,
@@ -273,6 +293,8 @@ async fn load_milestone(state: &AppState, id: Uuid) -> AppResult<Milestone> {
     .await
 }
 
+#[utoipa::path(get, path = "/api/v1/milestones/{id}", tag = "milestones", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Milestone", body = Milestone)))]
 pub(crate) async fn get_milestone(
     State(state): State<AppState>,
     _user: CasesView,
@@ -281,15 +303,17 @@ pub(crate) async fn get_milestone(
     Ok(Json(load_milestone(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct UpdateMilestone {
-    name: Option<String>,
-    description: Option<String>,
-    is_completed: Option<bool>,
-    start_on: Option<NaiveDate>,
-    due_on: Option<NaiveDate>,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct UpdateMilestone {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub is_completed: Option<bool>,
+    pub start_on: Option<NaiveDate>,
+    pub due_on: Option<NaiveDate>,
 }
 
+#[utoipa::path(put, path = "/api/v1/milestones/{id}", tag = "milestones", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateMilestone,
+    responses((status = 200, description = "Updated", body = Milestone)))]
 pub(crate) async fn update_milestone(
     State(state): State<AppState>,
     _user: ProjectManage,
@@ -311,15 +335,17 @@ pub(crate) async fn update_milestone(
     Ok(Json(load_milestone(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateRequirement {
-    external_key: String,
-    title: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateRequirement {
+    pub external_key: String,
+    pub title: String,
     #[serde(default)]
-    description: String,
-    parent_id: Option<Uuid>,
+    pub description: String,
+    pub parent_id: Option<Uuid>,
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/requirements", tag = "requirements", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
+    responses((status = 200, description = "Requirements", body = Vec<Requirement>)))]
 pub(crate) async fn list_requirements(
     State(state): State<AppState>,
     _user: CasesView,
@@ -328,6 +354,8 @@ pub(crate) async fn list_requirements(
     Ok(Json(list_scoped(&state.db, r#"SELECT id, NULL::uuid AS project_id, external_key, title, description, parent_id, NULL::uuid[] AS case_ids FROM requirements WHERE project_id = $1 ORDER BY external_key"#, project_id).await?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/requirements", tag = "requirements", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateRequirement,
+    responses((status = 201, description = "Created", body = RequirementCreated)))]
 pub(crate) async fn create_requirement(
     State(state): State<AppState>,
     _user: RequirementsManage,
@@ -356,6 +384,8 @@ async fn load_requirement(state: &AppState, id: Uuid) -> AppResult<Requirement> 
     .await
 }
 
+#[utoipa::path(get, path = "/api/v1/requirements/{id}", tag = "requirements", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Requirement", body = Requirement)))]
 pub(crate) async fn get_requirement(
     State(state): State<AppState>,
     _user: CasesView,
@@ -364,6 +394,8 @@ pub(crate) async fn get_requirement(
     Ok(Json(load_requirement(&state, id).await?))
 }
 
+#[utoipa::path(put, path = "/api/v1/requirements/{id}", tag = "requirements", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreateRequirement,
+    responses((status = 200, description = "Updated", body = Requirement)))]
 pub(crate) async fn update_requirement(
     State(state): State<AppState>,
     _user: RequirementsManage,
@@ -384,6 +416,8 @@ pub(crate) async fn update_requirement(
     Ok(Json(load_requirement(&state, id).await?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/requirements/{id}", tag = "requirements", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_requirement(
     State(state): State<AppState>,
     _user: RequirementsManage,
@@ -392,11 +426,13 @@ pub(crate) async fn delete_requirement(
     delete_id(&state.db, "DELETE FROM requirements WHERE id = $1", id).await
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct LinkCases {
-    case_ids: Vec<Uuid>,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct LinkCases {
+    pub case_ids: Vec<Uuid>,
 }
 
+#[utoipa::path(post, path = "/api/v1/requirements/{id}/cases", tag = "requirements", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = LinkCases,
+    responses((status = 200, description = "Linked", body = LinkedCount)))]
 pub(crate) async fn link_requirement_cases(
     State(state): State<AppState>,
     _user: RequirementsManage,
@@ -422,6 +458,8 @@ pub(crate) struct UnlinkCaseQuery {
     case_id: Uuid,
 }
 
+#[utoipa::path(delete, path = "/api/v1/requirements/{id}/cases", tag = "requirements", security(("bearer" = [])), params( ("id" = Uuid, Path), ("case_id" = Uuid, Query, description = "Case to unlink") ),
+    responses((status = 204, description = "Unlinked")))]
 pub(crate) async fn unlink_requirement_case(
     State(state): State<AppState>,
     _user: RequirementsManage,

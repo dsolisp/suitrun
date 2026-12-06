@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 
 use super::clamp_limit;
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateCase {
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateCase {
     pub folder_id: Uuid,
     pub title: String,
     #[serde(default = "default_priority")]
@@ -113,8 +113,9 @@ pub struct SharedStepCreated {
     pub project_id: Uuid,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct ListCasesQuery {
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct ListCasesQuery {
     pub folder_id: Option<Uuid>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
@@ -167,6 +168,8 @@ pub(crate) async fn cases_list(
     })
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/cases", tag = "cases", security(("bearer" = [])), params( ("project_id" = Uuid, Path, description = "Project id"), ("limit" = Option<i64>, Query, description = "Page size (max 200)"), ("offset" = Option<i64>, Query, description = "Offset"), ("folder_id" = Option<Uuid>, Query, description = "Folder filter") ),
+    responses((status = 200, description = "Paginated cases", body = Page<Case>)))]
 pub(crate) async fn list_cases(
     State(state): State<AppState>,
     _user: CasesView,
@@ -238,6 +241,8 @@ pub(crate) async fn insert_case(
     })
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/cases", tag = "cases", security(("bearer" = [])), params(("project_id" = Uuid, Path, description = "Project id")), request_body = CreateCase,
+    responses((status = 201, description = "Created", body = CaseCreated)))]
 pub(crate) async fn create_case(
     State(state): State<AppState>,
     user: CasesEdit,
@@ -276,6 +281,8 @@ async fn load_case(state: &AppState, id: Uuid) -> AppResult<Case> {
     Ok(case)
 }
 
+#[utoipa::path(get, path = "/api/v1/cases/{id}", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Case id")),
+    responses((status = 200, description = "Case detail", body = Case)))]
 pub(crate) async fn get_case(
     State(state): State<AppState>,
     _user: CasesView,
@@ -284,15 +291,17 @@ pub(crate) async fn get_case(
     Ok(Json(load_case(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct UpdateCase {
-    title: Option<String>,
-    folder_id: Option<Uuid>,
-    priority: Option<String>,
-    case_type: Option<String>,
-    tags: Option<Vec<String>>,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct UpdateCase {
+    pub title: Option<String>,
+    pub folder_id: Option<Uuid>,
+    pub priority: Option<String>,
+    pub case_type: Option<String>,
+    pub tags: Option<Vec<String>>,
 }
 
+#[utoipa::path(put, path = "/api/v1/cases/{id}", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateCase,
+    responses((status = 200, description = "Updated", body = Case)))]
 pub(crate) async fn update_case(
     State(state): State<AppState>,
     _user: CasesEdit,
@@ -316,6 +325,8 @@ pub(crate) async fn update_case(
     Ok(Json(load_case(&state, id).await?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/cases/{id}", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_case(
     State(state): State<AppState>,
     _user: CasesEdit,
@@ -324,6 +335,8 @@ pub(crate) async fn delete_case(
     delete_id(&state.db, "DELETE FROM cases WHERE id = $1", id).await
 }
 
+#[utoipa::path(get, path = "/api/v1/cases/{id}/versions", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Versions", body = Vec<CaseVersion>)))]
 pub(crate) async fn list_case_versions(
     State(state): State<AppState>,
     _user: CasesView,
@@ -332,14 +345,14 @@ pub(crate) async fn list_case_versions(
     Ok(Json(list_scoped(&state.db, r#"SELECT id, version, summary, preconditions, created_at FROM case_versions WHERE case_id = $1 ORDER BY version DESC"#, id).await?))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateCaseVersion {
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateCaseVersion {
     #[serde(default)]
-    summary: String,
+    pub summary: String,
     #[serde(default)]
-    preconditions: String,
+    pub preconditions: String,
     #[serde(default)]
-    steps: Vec<CaseStepInput>,
+    pub steps: Vec<CaseStepInput>,
 }
 
 async fn insert_case_version(
@@ -385,6 +398,8 @@ async fn insert_case_version(
     Ok(row)
 }
 
+#[utoipa::path(post, path = "/api/v1/cases/{id}/versions", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreateCaseVersion,
+    responses((status = 201, description = "Created", body = CaseVersionCreated)))]
 pub(crate) async fn create_case_version(
     State(state): State<AppState>,
     user: CasesEdit,
@@ -397,6 +412,8 @@ pub(crate) async fn create_case_version(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/cases/{id}/steps", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Steps", body = Vec<CaseStep>)))]
 pub(crate) async fn list_case_steps(
     State(state): State<AppState>,
     _user: CasesView,
@@ -421,6 +438,8 @@ pub(crate) async fn list_case_steps(
     ))
 }
 
+#[utoipa::path(put, path = "/api/v1/cases/{id}/steps", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Case id")), request_body = Vec<CaseStepInput>,
+    responses((status = 200, description = "Steps replaced", body = CaseVersionCreated)))]
 pub(crate) async fn replace_case_steps(
     State(state): State<AppState>,
     user: CasesEdit,
@@ -442,13 +461,15 @@ pub(crate) async fn replace_case_steps(
     ))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateSharedStep {
-    name: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateSharedStep {
+    pub name: String,
     #[serde(default)]
-    content: Value,
+    pub content: Value,
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/shared-steps", tag = "shared-steps", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
+    responses((status = 200, description = "Shared steps", body = Vec<SharedStep>)))]
 pub(crate) async fn list_shared_steps(
     State(state): State<AppState>,
     _user: CasesView,
@@ -457,6 +478,8 @@ pub(crate) async fn list_shared_steps(
     Ok(Json(list_scoped(&state.db, r#"SELECT id, project_id, name, content, updated_at FROM shared_steps WHERE project_id = $1 ORDER BY name"#, project_id).await?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/shared-steps", tag = "shared-steps", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateSharedStep,
+    responses((status = 201, description = "Created", body = SharedStepCreated)))]
 pub(crate) async fn create_shared_step(
     State(state): State<AppState>,
     _user: CasesEdit,
@@ -488,6 +511,8 @@ async fn load_shared_step(state: &AppState, id: Uuid) -> AppResult<SharedStep> {
     .await
 }
 
+#[utoipa::path(get, path = "/api/v1/shared-steps/{id}", tag = "shared-steps", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Shared step", body = SharedStep)))]
 pub(crate) async fn get_shared_step(
     State(state): State<AppState>,
     _user: CasesView,
@@ -496,6 +521,8 @@ pub(crate) async fn get_shared_step(
     Ok(Json(load_shared_step(&state, id).await?))
 }
 
+#[utoipa::path(put, path = "/api/v1/shared-steps/{id}", tag = "shared-steps", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreateSharedStep,
+    responses((status = 200, description = "Updated", body = SharedStep)))]
 pub(crate) async fn update_shared_step(
     State(state): State<AppState>,
     _user: CasesEdit,
@@ -516,6 +543,8 @@ pub(crate) async fn update_shared_step(
     Ok(Json(load_shared_step(&state, id).await?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/shared-steps/{id}", tag = "shared-steps", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_shared_step(
     State(state): State<AppState>,
     _user: CasesEdit,

@@ -10,15 +10,134 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/admin/users": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "list_users",
+        "responses": {
+          "200": {
+            "description": "Users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminUser"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/draft-case": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "operationId": "ai_draft_case",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Draft case JSON stub"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/attachments": {
       "post": {
         "tags": [
           "attachments"
         ],
-        "operationId": "upload_attachment_doc",
+        "operationId": "upload_attachment",
         "responses": {
           "201": {
-            "description": "Uploaded — multipart owner_type, owner_id, project_id, file"
+            "description": "Uploaded — multipart owner_type, owner_id, project_id, file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentCreated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/attachments/{id}": {
+      "get": {
+        "tags": [
+          "attachments"
+        ],
+        "operationId": "download_attachment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Attachment bytes"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "attachments"
+        ],
+        "operationId": "delete_attachment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
           }
         },
         "security": [
@@ -33,7 +152,7 @@
         "tags": [
           "auth"
         ],
-        "operationId": "auth_login_doc",
+        "operationId": "auth_login",
         "requestBody": {
           "content": {
             "application/json": {
@@ -73,7 +192,7 @@
         "tags": [
           "auth"
         ],
-        "operationId": "auth_me_doc",
+        "operationId": "auth_me",
         "responses": {
           "200": {
             "description": "Current user",
@@ -98,7 +217,7 @@
         "tags": [
           "auth"
         ],
-        "operationId": "list_tokens_doc",
+        "operationId": "list_api_tokens",
         "responses": {
           "200": {
             "description": "Own tokens",
@@ -124,7 +243,7 @@
         "tags": [
           "auth"
         ],
-        "operationId": "create_token_doc",
+        "operationId": "create_api_token",
         "requestBody": {
           "content": {
             "application/json": {
@@ -179,7 +298,7 @@
         "tags": [
           "auth"
         ],
-        "operationId": "revoke_token_doc",
+        "operationId": "revoke_api_token",
         "parameters": [
           {
             "name": "id",
@@ -219,7 +338,7 @@
         "tags": [
           "cases"
         ],
-        "operationId": "get_case_doc",
+        "operationId": "get_case",
         "parameters": [
           {
             "name": "id",
@@ -234,7 +353,85 @@
         ],
         "responses": {
           "200": {
-            "description": "Case detail"
+            "description": "Case detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Case"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "cases"
+        ],
+        "operationId": "update_case",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCase"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Case"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "cases"
+        ],
+        "operationId": "delete_case",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
           }
         },
         "security": [
@@ -245,11 +442,48 @@
       }
     },
     "/api/v1/cases/{id}/steps": {
+      "get": {
+        "tags": [
+          "cases"
+        ],
+        "operationId": "list_case_steps",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Steps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CaseStep"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
       "put": {
         "tags": [
           "cases"
         ],
-        "operationId": "replace_steps_doc",
+        "operationId": "replace_case_steps",
         "parameters": [
           {
             "name": "id",
@@ -277,7 +511,97 @@
         },
         "responses": {
           "200": {
-            "description": "Steps replaced"
+            "description": "Steps replaced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseVersionCreated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/cases/{id}/versions": {
+      "get": {
+        "tags": [
+          "cases"
+        ],
+        "operationId": "list_case_versions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CaseVersion"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "cases"
+        ],
+        "operationId": "create_case_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCaseVersion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseVersionCreated"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -292,7 +616,7 @@
         "tags": [
           "triage"
         ],
-        "operationId": "get_cluster_doc",
+        "operationId": "get_cluster",
         "parameters": [
           {
             "name": "id",
@@ -334,12 +658,181 @@
         ]
       }
     },
+    "/api/v1/configuration-groups/{group_id}/configurations": {
+      "get": {
+        "tags": [
+          "configurations"
+        ],
+        "operationId": "list_configurations",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Configurations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Configuration"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "configurations"
+        ],
+        "operationId": "create_configuration",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigurationCreated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/docs/saml": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "saml_docs",
+        "responses": {
+          "200": {
+            "description": "SAML docs stub JSON"
+          }
+        }
+      }
+    },
+    "/api/v1/folders/{id}": {
+      "put": {
+        "tags": [
+          "folders"
+        ],
+        "operationId": "update_folder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateFolder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdUpdated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "folders"
+        ],
+        "operationId": "delete_folder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/health": {
       "get": {
         "tags": [
           "health"
         ],
-        "operationId": "health_doc",
+        "operationId": "health",
         "responses": {
           "200": {
             "description": "OK",
@@ -354,15 +847,309 @@
         }
       }
     },
+    "/api/v1/imports/testlink-xml": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "operationId": "import_testlink_xml",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Import result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/imports/testrail-csv": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "operationId": "import_testrail_csv",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Import result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/integrations/oidc": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "operationId": "oidc_status",
+        "responses": {
+          "200": {
+            "description": "OIDC status JSON"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/call": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "mcp_call",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpCall"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tool call result JSON"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/mcp/tools": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "mcp_tools",
+        "responses": {
+          "200": {
+            "description": "Available MCP tools JSON"
+          }
+        }
+      }
+    },
+    "/api/v1/milestones/{id}": {
+      "get": {
+        "tags": [
+          "milestones"
+        ],
+        "operationId": "get_milestone",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Milestone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Milestone"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "milestones"
+        ],
+        "operationId": "update_milestone",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMilestone"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Milestone"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plans/{id}": {
+      "get": {
+        "tags": [
+          "plans"
+        ],
+        "operationId": "get_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "plans"
+        ],
+        "operationId": "update_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePlan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/projects": {
       "get": {
         "tags": [
           "projects"
         ],
-        "operationId": "list_projects_doc",
+        "operationId": "list_projects",
         "responses": {
           "200": {
-            "description": "Project list"
+            "description": "Project list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Project"
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -375,12 +1162,12 @@
         "tags": [
           "projects"
         ],
-        "operationId": "create_project_doc",
+        "operationId": "create_project",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ProjectBody"
+                "$ref": "#/components/schemas/CreateProject"
               }
             }
           },
@@ -388,7 +1175,121 @@
         },
         "responses": {
           "201": {
-            "description": "Created"
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectCreated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/projects/{id}": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "get_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "update_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "delete_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
           }
         },
         "security": [
@@ -403,7 +1304,7 @@
         "tags": [
           "cases"
         ],
-        "operationId": "list_cases_doc",
+        "operationId": "list_cases",
         "parameters": [
           {
             "name": "project_id",
@@ -448,7 +1349,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Paginated cases"
+            "description": "Paginated cases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Case"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -461,7 +1369,7 @@
         "tags": [
           "cases"
         ],
-        "operationId": "create_case_doc",
+        "operationId": "create_case",
         "parameters": [
           {
             "name": "project_id",
@@ -478,7 +1386,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CaseBody"
+                "$ref": "#/components/schemas/CreateCase"
               }
             }
           },
@@ -486,7 +1394,180 @@
         },
         "responses": {
           "201": {
-            "description": "Created"
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseCreated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/configuration-groups": {
+      "get": {
+        "tags": [
+          "configurations"
+        ],
+        "operationId": "list_config_groups",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConfigGroup"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "configurations"
+        ],
+        "operationId": "create_config_group",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigGroupCreated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/folders": {
+      "get": {
+        "tags": [
+          "folders"
+        ],
+        "operationId": "list_folders",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Folders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Folder"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "folders"
+        ],
+        "operationId": "create_folder",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFolder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderCreated"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -501,7 +1582,7 @@
         "tags": [
           "milestones"
         ],
-        "operationId": "list_milestones_doc",
+        "operationId": "list_milestones",
         "parameters": [
           {
             "name": "project_id",
@@ -515,7 +1596,61 @@
         ],
         "responses": {
           "200": {
-            "description": "Milestones"
+            "description": "Milestones",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Milestone"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "milestones"
+        ],
+        "operationId": "create_milestone",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMilestone"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MilestoneCreated"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -530,7 +1665,7 @@
         "tags": [
           "plans"
         ],
-        "operationId": "list_plans_doc",
+        "operationId": "list_plans",
         "parameters": [
           {
             "name": "project_id",
@@ -544,7 +1679,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Plans"
+            "description": "Plans",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Plan"
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -557,7 +1702,7 @@
         "tags": [
           "plans"
         ],
-        "operationId": "create_plan_doc",
+        "operationId": "create_plan",
         "parameters": [
           {
             "name": "project_id",
@@ -569,9 +1714,26 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePlan"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "201": {
-            "description": "Created"
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanCreated"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -586,7 +1748,7 @@
         "tags": [
           "reports"
         ],
-        "operationId": "report_summary_doc",
+        "operationId": "report_summary",
         "parameters": [
           {
             "name": "project_id",
@@ -600,7 +1762,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Summary"
+            "description": "Summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectReportSummary"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -615,7 +1784,7 @@
         "tags": [
           "requirements"
         ],
-        "operationId": "list_requirements_doc",
+        "operationId": "list_requirements",
         "parameters": [
           {
             "name": "project_id",
@@ -629,7 +1798,61 @@
         ],
         "responses": {
           "200": {
-            "description": "Requirements"
+            "description": "Requirements",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Requirement"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "requirements"
+        ],
+        "operationId": "create_requirement",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequirement"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementCreated"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -644,7 +1867,7 @@
         "tags": [
           "runs"
         ],
-        "operationId": "list_runs_doc",
+        "operationId": "list_runs",
         "parameters": [
           {
             "name": "project_id",
@@ -679,7 +1902,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Paginated runs"
+            "description": "Paginated runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Run"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -692,7 +1922,7 @@
         "tags": [
           "runs"
         ],
-        "operationId": "create_run_doc",
+        "operationId": "create_run",
         "parameters": [
           {
             "name": "project_id",
@@ -709,7 +1939,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RunBody"
+                "$ref": "#/components/schemas/CreateRun"
               }
             }
           },
@@ -717,7 +1947,97 @@
         },
         "responses": {
           "201": {
-            "description": "Created"
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunCreated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/shared-steps": {
+      "get": {
+        "tags": [
+          "shared-steps"
+        ],
+        "operationId": "list_shared_steps",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Shared steps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SharedStep"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "shared-steps"
+        ],
+        "operationId": "create_shared_step",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSharedStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedStepCreated"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -732,7 +2052,7 @@
         "tags": [
           "webhooks"
         ],
-        "operationId": "list_webhooks_doc",
+        "operationId": "list_webhooks",
         "parameters": [
           {
             "name": "project_id",
@@ -746,7 +2066,251 @@
         ],
         "responses": {
           "200": {
-            "description": "Webhooks"
+            "description": "Webhooks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Webhook"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "operationId": "create_webhook",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWebhook"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookCreated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/requirements/{id}": {
+      "get": {
+        "tags": [
+          "requirements"
+        ],
+        "operationId": "get_requirement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Requirement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Requirement"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "requirements"
+        ],
+        "operationId": "update_requirement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequirement"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Requirement"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "requirements"
+        ],
+        "operationId": "delete_requirement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/requirements/{id}/cases": {
+      "post": {
+        "tags": [
+          "requirements"
+        ],
+        "operationId": "link_requirement_cases",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkCases"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedCount"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "requirements"
+        ],
+        "operationId": "unlink_requirement_case",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "case_id",
+            "in": "query",
+            "description": "Case to unlink",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unlinked"
           }
         },
         "security": [
@@ -761,7 +2325,7 @@
         "tags": [
           "runs"
         ],
-        "operationId": "get_result_doc",
+        "operationId": "get_result",
         "parameters": [
           {
             "name": "id",
@@ -808,7 +2372,7 @@
         "tags": [
           "artifacts"
         ],
-        "operationId": "list_result_artifacts_doc",
+        "operationId": "list_result_artifacts",
         "parameters": [
           {
             "name": "id",
@@ -856,7 +2420,7 @@
         "tags": [
           "artifacts"
         ],
-        "operationId": "upload_result_artifact_doc",
+        "operationId": "upload_result_artifact",
         "parameters": [
           {
             "name": "id",
@@ -913,7 +2477,7 @@
         "tags": [
           "artifacts"
         ],
-        "operationId": "download_result_artifact_doc",
+        "operationId": "download_result_artifact",
         "parameters": [
           {
             "name": "id",
@@ -961,7 +2525,7 @@
         "tags": [
           "artifacts"
         ],
-        "operationId": "delete_result_artifact_doc",
+        "operationId": "delete_result_artifact",
         "parameters": [
           {
             "name": "id",
@@ -1006,12 +2570,92 @@
         ]
       }
     },
+    "/api/v1/runs/{id}": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "get_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "update_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRun"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/runs/{id}/clusters": {
       "get": {
         "tags": [
           "triage"
         ],
-        "operationId": "list_run_clusters_doc",
+        "operationId": "list_run_clusters",
         "parameters": [
           {
             "name": "id",
@@ -1056,12 +2700,77 @@
         ]
       }
     },
+    "/api/v1/runs/{id}/events": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "run_events_sse",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent event stream (text/event-stream) of run events"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/runs/{id}/reports/summary": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "run_report_summary",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunReportSummary"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/runs/{id}/results/bulk": {
       "post": {
         "tags": [
           "runs"
         ],
-        "operationId": "bulk_results_doc",
+        "operationId": "bulk_ingest_results",
         "parameters": [
           {
             "name": "id",
@@ -1118,7 +2827,7 @@
         "tags": [
           "runs"
         ],
-        "operationId": "list_tests_doc",
+        "operationId": "list_tests",
         "parameters": [
           {
             "name": "id",
@@ -1133,7 +2842,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Tests in run"
+            "description": "Tests in run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TestInRun"
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1148,7 +2867,7 @@
         "tags": [
           "search"
         ],
-        "operationId": "search_doc",
+        "operationId": "search",
         "parameters": [
           {
             "name": "q",
@@ -1158,6 +2877,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Optional project filter",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -1166,10 +2895,117 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SearchResponse"
+                  "$ref": "#/components/schemas/SearchOut"
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/shared-steps/{id}": {
+      "get": {
+        "tags": [
+          "shared-steps"
+        ],
+        "operationId": "get_shared_step",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Shared step",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedStep"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "shared-steps"
+        ],
+        "operationId": "update_shared_step",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSharedStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedStep"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "shared-steps"
+        ],
+        "operationId": "delete_shared_step",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
           }
         },
         "security": [
@@ -1184,7 +3020,7 @@
         "tags": [
           "runs"
         ],
-        "operationId": "create_result_doc",
+        "operationId": "create_result",
         "parameters": [
           {
             "name": "id",
@@ -1236,12 +3072,85 @@
         ]
       }
     },
+    "/api/v1/webhooks/{id}": {
+      "put": {
+        "tags": [
+          "webhooks"
+        ],
+        "operationId": "update_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWebhook"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdUpdated"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "webhooks"
+        ],
+        "operationId": "delete_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/webhooks/{id}/ping": {
       "post": {
         "tags": [
           "webhooks"
         ],
-        "operationId": "ping_webhook_doc",
+        "operationId": "ping_webhook_handler",
         "parameters": [
           {
             "name": "id",
@@ -1268,6 +3177,53 @@
   },
   "components": {
     "schemas": {
+      "AdminUser": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "role",
+          "is_active",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string"
+          }
+        }
+      },
+      "AiDraftRequest": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "context": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "ApiTokenInfo": {
         "type": "object",
         "required": [
@@ -1307,6 +3263,35 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "AttachmentCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "content_type",
+          "byte_size",
+          "sha256"
+        ],
+        "properties": {
+          "byte_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": "string"
           }
         }
       },
@@ -1501,28 +3486,147 @@
           }
         }
       },
-      "CaseBody": {
+      "Case": {
         "type": "object",
         "required": [
+          "id",
+          "project_id",
           "folder_id",
-          "title"
+          "external_key",
+          "title",
+          "priority",
+          "case_type",
+          "current_version"
         ],
         "properties": {
+          "case_type": {
+            "type": "string"
+          },
+          "current_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "external_key": {
+            "type": "string"
+          },
           "folder_id": {
             "type": "string",
             "format": "uuid"
           },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "preconditions": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "priority": {
             "type": "string"
           },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
           "steps": {
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
-              "$ref": "#/components/schemas/CaseStepInput"
+              "$ref": "#/components/schemas/CaseStep"
+            }
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
             }
           },
           "title": {
             "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "CaseCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "external_key",
+          "title",
+          "project_id",
+          "current_version"
+        ],
+        "properties": {
+          "current_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CaseStep": {
+        "type": "object",
+        "required": [
+          "position",
+          "action",
+          "expected"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "expected": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "shared_step_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -1541,6 +3645,58 @@
               "null"
             ],
             "format": "uuid"
+          }
+        }
+      },
+      "CaseVersion": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "summary",
+          "preconditions",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "preconditions": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "CaseVersionCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "case_id"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -1651,6 +3807,85 @@
           }
         }
       },
+      "ConfigGroup": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "project_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ConfigGroupCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Configuration": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "group_id"
+        ],
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ConfigurationCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "group_id"
+        ],
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "CreateApiTokenRequest": {
         "type": "object",
         "properties": {
@@ -1688,6 +3923,184 @@
             }
           },
           "token": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateCase": {
+        "type": "object",
+        "required": [
+          "folder_id",
+          "title"
+        ],
+        "properties": {
+          "case_type": {
+            "type": "string"
+          },
+          "folder_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "preconditions": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CaseStepInput"
+            }
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateCaseVersion": {
+        "type": "object",
+        "properties": {
+          "preconditions": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CaseStepInput"
+            }
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateFolder": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "CreateMilestone": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "due_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "start_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
+      "CreatePlan": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "milestone_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateProject": {
+        "type": "object",
+        "required": [
+          "key",
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateRequirement": {
+        "type": "object",
+        "required": [
+          "external_key",
+          "title"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "title": {
             "type": "string"
           }
         }
@@ -1757,6 +4170,89 @@
           }
         }
       },
+      "CreateRun": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "build_label": {
+            "type": "string"
+          },
+          "case_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "include_all": {
+            "type": "boolean"
+          },
+          "milestone_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plan_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "CreateSharedStep": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "content": {},
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateWebhook": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "CreatedResultRef": {
         "type": "object",
         "description": "One result row inserted by bulk ingest. Empty when `dry_run` is true.",
@@ -1812,6 +4308,67 @@
           }
         }
       },
+      "Folder": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "position",
+          "project_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "FolderCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "HealthResponse": {
         "type": "object",
         "required": [
@@ -1824,6 +4381,113 @@
           },
           "status": {
             "type": "string"
+          }
+        }
+      },
+      "IdUpdated": {
+        "type": "object",
+        "required": [
+          "id",
+          "updated"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ImportBody": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ImportCaseItem": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CaseCreated"
+          },
+          {
+            "type": "object",
+            "required": [
+              "error",
+              "title"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "ImportResult": {
+        "type": "object",
+        "required": [
+          "created",
+          "cases"
+        ],
+        "properties": {
+          "cases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportCaseItem"
+            }
+          },
+          "created": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "LinkCases": {
+        "type": "object",
+        "required": [
+          "case_ids"
+        ],
+        "properties": {
+          "case_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "LinkedCount": {
+        "type": "object",
+        "required": [
+          "linked"
+        ],
+        "properties": {
+          "linked": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -1861,14 +4525,194 @@
           }
         }
       },
-      "PageMeta": {
+      "McpCall": {
         "type": "object",
         "required": [
+          "name"
+        ],
+        "properties": {
+          "arguments": {},
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Milestone": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "is_completed"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "due_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_completed": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "start_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
+      "MilestoneCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "project_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "NamedBody": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Page_Case": {
+        "type": "object",
+        "required": [
+          "items",
           "total",
           "limit",
           "offset"
         ],
         "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "project_id",
+                "folder_id",
+                "external_key",
+                "title",
+                "priority",
+                "case_type",
+                "current_version"
+              ],
+              "properties": {
+                "case_type": {
+                  "type": "string"
+                },
+                "current_version": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "external_key": {
+                  "type": "string"
+                },
+                "folder_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "preconditions": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "priority": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "steps": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "$ref": "#/components/schemas/CaseStep"
+                  }
+                },
+                "summary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tags": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "title": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              }
+            }
+          },
           "limit": {
             "type": "integer",
             "format": "int64"
@@ -1883,15 +4727,175 @@
           }
         }
       },
-      "ProjectBody": {
+      "Page_Run": {
         "type": "object",
         "required": [
-          "key",
-          "name"
+          "items",
+          "total",
+          "limit",
+          "offset"
         ],
         "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "project_id",
+                "name",
+                "build_label",
+                "status",
+                "created_at"
+              ],
+              "properties": {
+                "build_label": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "plan_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "project_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "test_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Plan": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description"
+        ],
+        "properties": {
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "description": {
             "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "milestone_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "PlanCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "project_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "Project": {
+        "type": "object",
+        "required": [
+          "id",
+          "key",
+          "name",
+          "description",
+          "case_counter"
+        ],
+        "properties": {
+          "case_counter": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
           },
           "key": {
             "type": "string"
@@ -1899,6 +4903,50 @@
           "name": {
             "type": "string"
           }
+        }
+      },
+      "ProjectCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "key",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ProjectReportSummary": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "case_count",
+          "run_count",
+          "tests_by_status"
+        ],
+        "properties": {
+          "case_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tests_by_status": {}
         }
       },
       "RawFailure": {
@@ -1935,6 +4983,74 @@
               "null"
             ],
             "description": "Exception or assertion type, for example `AssertionError`."
+          }
+        }
+      },
+      "Requirement": {
+        "type": "object",
+        "required": [
+          "id",
+          "external_key",
+          "title",
+          "description"
+        ],
+        "properties": {
+          "case_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "RequirementCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "external_key",
+          "title"
+        ],
+        "properties": {
+          "external_key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
           }
         }
       },
@@ -2082,28 +5198,135 @@
           }
         }
       },
-      "RunBody": {
+      "Run": {
         "type": "object",
         "required": [
-          "name"
+          "id",
+          "project_id",
+          "name",
+          "build_label",
+          "status",
+          "created_at"
         ],
         "properties": {
-          "case_ids": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            }
+          "build_label": {
+            "type": "string"
           },
-          "include_all": {
-            "type": "boolean"
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
+            "type": "string"
+          },
+          "plan_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "test_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "RunCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "project_id",
+          "test_count"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "test_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "RunReportSummary": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "total",
+          "by_status"
+        ],
+        "properties": {
+          "by_status": {},
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "SearchHit": {
+        "type": "object",
+        "required": [
+          "type",
+          "id",
+          "project_id",
+          "external_key",
+          "title"
+        ],
+        "properties": {
+          "external_key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
             "type": "string"
           }
         }
       },
-      "SearchResponse": {
+      "SearchOut": {
         "type": "object",
         "required": [
           "query",
@@ -2115,7 +5338,102 @@
           },
           "results": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            }
+          }
+        }
+      },
+      "SharedStep": {
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "content"
+        ],
+        "properties": {
+          "content": {},
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SharedStepCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "project_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "TestInRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "case_id",
+          "external_key",
+          "latest_status",
+          "position",
+          "run_id"
+        ],
+        "properties": {
+          "assignee_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "latest_status": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -2137,6 +5455,214 @@
             ]
           },
           "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateCase": {
+        "type": "object",
+        "properties": {
+          "case_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "priority": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateFolder": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "UpdateMilestone": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "is_completed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
+      "UpdateProject": {
+        "type": "object",
+        "properties": {
+          "defect_url_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateRun": {
+        "type": "object",
+        "properties": {
+          "build_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Webhook": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "events",
+          "is_active",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "WebhookCreated": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "url": {
             "type": "string"
           }
         }
@@ -2164,8 +5690,16 @@
       "description": "Projects"
     },
     {
+      "name": "folders",
+      "description": "Case folders"
+    },
+    {
       "name": "cases",
       "description": "Test cases"
+    },
+    {
+      "name": "shared-steps",
+      "description": "Shared steps"
     },
     {
       "name": "runs",
@@ -2178,6 +5712,10 @@
     {
       "name": "plans",
       "description": "Test plans"
+    },
+    {
+      "name": "configurations",
+      "description": "Configuration groups"
     },
     {
       "name": "milestones",
@@ -2206,6 +5744,26 @@
     {
       "name": "search",
       "description": "Search"
+    },
+    {
+      "name": "admin",
+      "description": "Administration"
+    },
+    {
+      "name": "imports",
+      "description": "Case imports"
+    },
+    {
+      "name": "integrations",
+      "description": "SSO and identity integrations"
+    },
+    {
+      "name": "ai",
+      "description": "AI helpers"
+    },
+    {
+      "name": "mcp",
+      "description": "MCP tool bridge"
     }
   ]
 }

@@ -6,26 +6,26 @@ use futures::StreamExt;
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
-use super::{ListQuery, clamp_limit};
+use super::{clamp_limit, ListQuery};
 use crate::jobs;
 use crate::state::RunEvent;
 use crate::webhooks::spawn_deliver_event;
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateRun {
-    name: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateRun {
+    pub name: String,
     #[serde(default)]
-    description: String,
+    pub description: String,
     #[serde(default)]
-    build_label: String,
-    plan_id: Option<Uuid>,
-    milestone_id: Option<Uuid>,
+    pub build_label: String,
+    pub plan_id: Option<Uuid>,
+    pub milestone_id: Option<Uuid>,
     #[serde(default)]
-    case_ids: Vec<Uuid>,
+    pub case_ids: Vec<Uuid>,
     #[serde(default)]
-    folder_id: Option<Uuid>,
+    pub folder_id: Option<Uuid>,
     #[serde(default)]
-    include_all: bool,
+    pub include_all: bool,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -101,6 +101,8 @@ pub(crate) async fn runs_list(
     })
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/runs", tag = "runs", security(("bearer" = [])), params( ("project_id" = Uuid, Path, description = "Project id"), ("limit" = Option<i64>, Query, description = "Page size"), ("offset" = Option<i64>, Query, description = "Offset") ),
+    responses((status = 200, description = "Paginated runs", body = Page<Run>)))]
 pub(crate) async fn list_runs(
     State(state): State<AppState>,
     _user: CasesView,
@@ -110,6 +112,8 @@ pub(crate) async fn list_runs(
     Ok(Json(runs_list(&state, project_id, q).await?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/runs", tag = "runs", security(("bearer" = [])), params(("project_id" = Uuid, Path, description = "Project id")), request_body = CreateRun,
+    responses((status = 201, description = "Created", body = RunCreated)))]
 pub(crate) async fn create_run(
     State(state): State<AppState>,
     user: RunsManage,
@@ -238,6 +242,8 @@ async fn run_get(state: &AppState, id: Uuid) -> AppResult<Run> {
     Ok(row)
 }
 
+#[utoipa::path(get, path = "/api/v1/runs/{id}", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Run", body = Run)))]
 pub(crate) async fn get_run(
     State(state): State<AppState>,
     _user: CasesView,
@@ -246,14 +252,16 @@ pub(crate) async fn get_run(
     Ok(Json(run_get(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct UpdateRun {
-    name: Option<String>,
-    description: Option<String>,
-    status: Option<String>,
-    build_label: Option<String>,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct UpdateRun {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub build_label: Option<String>,
 }
 
+#[utoipa::path(put, path = "/api/v1/runs/{id}", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateRun,
+    responses((status = 200, description = "Updated", body = Run)))]
 pub(crate) async fn update_run(
     State(state): State<AppState>,
     _user: RunsManage,
@@ -315,6 +323,8 @@ pub(crate) async fn update_run(
     Ok(Json(run_get(&state, id).await?))
 }
 
+#[utoipa::path(get, path = "/api/v1/runs/{id}/events", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Server-sent event stream (text/event-stream) of run events")))]
 pub(crate) async fn run_events_sse(
     State(state): State<AppState>,
     _user: CasesView,
@@ -345,6 +355,8 @@ pub(crate) async fn run_events_sse(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
+#[utoipa::path(get, path = "/api/v1/runs/{id}/tests", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id")),
+    responses((status = 200, description = "Tests in run", body = Vec<TestInRun>)))]
 pub(crate) async fn list_tests(
     State(state): State<AppState>,
     _user: CasesView,
@@ -395,6 +407,8 @@ pub struct ClusterDetail {
     pub members: Vec<ClusterMemberRecord>,
 }
 
+#[utoipa::path(get, path = "/api/v1/runs/{id}/clusters", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id")),
+    responses( (status = 200, description = "Clusters for the run", body = Vec<ClusterRecord>), (status = 404, description = "Run not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn list_run_clusters(
     State(state): State<AppState>,
     _user: CasesView,
@@ -422,6 +436,8 @@ pub(crate) async fn list_run_clusters(
     Ok(Json(rows))
 }
 
+#[utoipa::path(get, path = "/api/v1/clusters/{id}", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Cluster id")),
+    responses( (status = 200, description = "Cluster with members", body = ClusterDetail), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn get_cluster(
     State(state): State<AppState>,
     _user: CasesView,

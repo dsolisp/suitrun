@@ -2,12 +2,12 @@ use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView, ProjectManage};
 use chrono::{DateTime, Utc};
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateProject {
-    key: String,
-    name: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateProject {
+    pub key: String,
+    pub name: String,
     #[serde(default)]
-    description: String,
+    pub description: String,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -53,6 +53,8 @@ pub(crate) async fn projects_list(state: &AppState) -> AppResult<Vec<Project>> {
     .await?)
 }
 
+#[utoipa::path(get, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])),
+    responses((status = 200, description = "Project list", body = Vec<Project>)))]
 pub(crate) async fn list_projects(
     State(state): State<AppState>,
     _user: CasesView,
@@ -60,6 +62,8 @@ pub(crate) async fn list_projects(
     Ok(Json(projects_list(&state).await?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])), request_body = CreateProject,
+    responses((status = 201, description = "Created", body = ProjectCreated)))]
 pub(crate) async fn create_project(
     State(state): State<AppState>,
     _user: ProjectManage,
@@ -97,6 +101,8 @@ async fn load_project(state: &AppState, id: Uuid) -> AppResult<Project> {
     .await
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{id}", tag = "projects", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Project", body = Project)))]
 pub(crate) async fn get_project(
     State(state): State<AppState>,
     _user: CasesView,
@@ -105,13 +111,15 @@ pub(crate) async fn get_project(
     Ok(Json(load_project(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct UpdateProject {
-    name: Option<String>,
-    description: Option<String>,
-    defect_url_template: Option<String>,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct UpdateProject {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub defect_url_template: Option<String>,
 }
 
+#[utoipa::path(put, path = "/api/v1/projects/{id}", tag = "projects", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateProject,
+    responses((status = 200, description = "Updated", body = Project)))]
 pub(crate) async fn update_project(
     State(state): State<AppState>,
     _user: ProjectManage,
@@ -133,6 +141,8 @@ pub(crate) async fn update_project(
     Ok(Json(load_project(&state, id).await?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/projects/{id}", tag = "projects", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_project(
     State(state): State<AppState>,
     _user: ProjectManage,
@@ -141,14 +151,16 @@ pub(crate) async fn delete_project(
     delete_id(&state.db, "DELETE FROM projects WHERE id = $1", id).await
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CreateFolder {
-    name: String,
-    parent_id: Option<Uuid>,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreateFolder {
+    pub name: String,
+    pub parent_id: Option<Uuid>,
     #[serde(default)]
-    position: i32,
+    pub position: i32,
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/folders", tag = "folders", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
+    responses((status = 200, description = "Folders", body = Vec<Folder>)))]
 pub(crate) async fn list_folders(
     State(state): State<AppState>,
     _user: CasesView,
@@ -157,6 +169,8 @@ pub(crate) async fn list_folders(
     Ok(Json(list_scoped(&state.db, r#"SELECT id, parent_id, name, position, project_id FROM folders WHERE project_id = $1 ORDER BY position, name"#, project_id).await?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{project_id}/folders", tag = "folders", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateFolder,
+    responses((status = 201, description = "Created", body = FolderCreated)))]
 pub(crate) async fn create_folder(
     State(state): State<AppState>,
     _user: CasesEdit,
@@ -183,13 +197,15 @@ pub(crate) async fn create_folder(
     ))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct UpdateFolder {
-    name: Option<String>,
-    parent_id: Option<Uuid>,
-    position: Option<i32>,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct UpdateFolder {
+    pub name: Option<String>,
+    pub parent_id: Option<Uuid>,
+    pub position: Option<i32>,
 }
 
+#[utoipa::path(put, path = "/api/v1/folders/{id}", tag = "folders", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateFolder,
+    responses((status = 200, description = "Updated", body = IdUpdated)))]
 pub(crate) async fn update_folder(
     State(state): State<AppState>,
     _user: CasesEdit,
@@ -211,6 +227,8 @@ pub(crate) async fn update_folder(
     Ok(Json(IdUpdated { id, updated: true }))
 }
 
+#[utoipa::path(delete, path = "/api/v1/folders/{id}", tag = "folders", security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_folder(
     State(state): State<AppState>,
     _user: CasesEdit,

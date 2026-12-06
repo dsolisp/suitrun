@@ -3,14 +3,14 @@ use crate::auth::{CasesEdit, CasesView, UsersManage};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::cases::{CaseStepInput, CreateCase, insert_case};
+use super::cases::{insert_case, CaseStepInput, CreateCase};
 use crate::imports::{parse_testlink_xml, parse_testrail_csv};
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct ImportBody {
-    project_id: Uuid,
-    folder_id: Option<Uuid>,
-    content: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct ImportBody {
+    pub project_id: Uuid,
+    pub folder_id: Option<Uuid>,
+    pub content: String,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -98,6 +98,8 @@ pub(crate) async fn import_cases_into_project(
     }))
 }
 
+#[utoipa::path(post, path = "/api/v1/imports/testlink-xml", tag = "imports", security(("bearer" = [])), request_body = ImportBody,
+    responses((status = 200, description = "Import result", body = ImportResult)))]
 pub(crate) async fn import_testlink_xml(
     State(state): State<AppState>,
     user: CasesEdit,
@@ -108,6 +110,8 @@ pub(crate) async fn import_testlink_xml(
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
 }
 
+#[utoipa::path(post, path = "/api/v1/imports/testrail-csv", tag = "imports", security(("bearer" = [])), request_body = ImportBody,
+    responses((status = 200, description = "Import result", body = ImportResult)))]
 pub(crate) async fn import_testrail_csv(
     State(state): State<AppState>,
     user: CasesEdit,
@@ -118,6 +122,8 @@ pub(crate) async fn import_testrail_csv(
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
 }
 
+#[utoipa::path(get, path = "/api/v1/admin/users", tag = "admin", security(("bearer" = [])),
+    responses((status = 200, description = "Users", body = Vec<AdminUser>)))]
 pub(crate) async fn list_users(
     State(state): State<AppState>,
     _user: UsersManage,
@@ -131,6 +137,7 @@ pub(crate) async fn list_users(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/integrations/oidc", tag = "integrations", responses((status = 200, description = "OIDC status JSON")))]
 pub(crate) async fn oidc_status(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "enabled": state.config.oidc_issuer.is_some() && state.config.oidc_client_id.is_some(),
@@ -139,6 +146,7 @@ pub(crate) async fn oidc_status(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
+#[utoipa::path(get, path = "/api/v1/docs/saml", tag = "integrations", responses((status = 200, description = "SAML docs stub JSON")))]
 pub(crate) async fn saml_docs() -> Json<Value> {
     Json(json!({
         "status": "planned",
@@ -147,13 +155,15 @@ pub(crate) async fn saml_docs() -> Json<Value> {
     }))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct AiDraftRequest {
-    title: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct AiDraftRequest {
+    pub title: String,
     #[serde(default)]
-    context: String,
+    pub context: String,
 }
 
+#[utoipa::path(post, path = "/api/v1/ai/draft-case", tag = "ai", security(("bearer" = [])), request_body = AiDraftRequest,
+    responses((status = 200, description = "Draft case JSON stub")))]
 pub(crate) async fn ai_draft_case(
     _user: CasesEdit,
     Json(body): Json<AiDraftRequest>,
@@ -171,6 +181,7 @@ pub(crate) async fn ai_draft_case(
     })))
 }
 
+#[utoipa::path(get, path = "/api/v1/mcp/tools", tag = "mcp", responses((status = 200, description = "Available MCP tools JSON")))]
 pub(crate) async fn mcp_tools() -> Json<Value> {
     Json(json!({
         "tools": [
@@ -181,11 +192,11 @@ pub(crate) async fn mcp_tools() -> Json<Value> {
     }))
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct McpCall {
-    name: String,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct McpCall {
+    pub name: String,
     #[serde(default)]
-    arguments: Value,
+    pub arguments: Value,
 }
 
 fn mcp_project_id(args: &Value) -> AppResult<Uuid> {
@@ -195,6 +206,8 @@ fn mcp_project_id(args: &Value) -> AppResult<Uuid> {
         .ok_or_else(|| AppError::BadRequest("project_id required".into()))
 }
 
+#[utoipa::path(post, path = "/api/v1/mcp/call", tag = "mcp", security(("bearer" = [])), request_body = McpCall,
+    responses((status = 200, description = "Tool call result JSON")))]
 pub(crate) async fn mcp_call(
     State(state): State<AppState>,
     _user: CasesView,
