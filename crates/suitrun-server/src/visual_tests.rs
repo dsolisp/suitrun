@@ -223,6 +223,5 @@ db_test!(
         .await;
         assert!(ro["visual"]["model_verdict"].is_null(), "{ro}");
         assert!(ro["visual"]["diff_ratio"].as_f64().unwrap() > 0.0);
-        let _ = VisualVerdict::Regression;
     }
 );
