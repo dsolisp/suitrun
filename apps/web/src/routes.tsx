@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import {
   Outlet,
   createRootRoute,
@@ -5,27 +6,84 @@ import {
   createRouter,
   redirect,
 } from '@tanstack/react-router'
-import { AppShell } from '@/components/layout/AppShell'
-import { AdminPage } from '@/pages/AdminPage'
-import { CaseDetailPage } from '@/pages/CaseDetailPage'
-import { CaseEditorPage } from '@/pages/CaseEditorPage'
-import { CreateRunPage } from '@/pages/CreateRunPage'
-import { DashboardPage } from '@/pages/DashboardPage'
-import { ExecutionPage } from '@/pages/ExecutionPage'
+import { RouteFallback } from '@/components/layout/RouteFallback'
 import { LoginPage } from '@/pages/LoginPage'
-import { MilestoneDetailPage } from '@/pages/MilestoneDetailPage'
-import { MilestonesPage } from '@/pages/MilestonesPage'
-import { PlanDetailPage } from '@/pages/PlanDetailPage'
-import { PlansPage } from '@/pages/PlansPage'
-import { ReportsPage } from '@/pages/ReportsPage'
-import { RepositoryPage } from '@/pages/RepositoryPage'
-import { RequirementDetailPage } from '@/pages/RequirementDetailPage'
-import { RequirementsPage } from '@/pages/RequirementsPage'
-import { RunsPage } from '@/pages/RunsPage'
 import type { ExecutionStatus } from '@/api/types'
 
+const AppLayout = lazy(() =>
+  import('@/components/layout/AppLayout').then((m) => ({
+    default: m.AppLayout,
+  })),
+)
+
+const DashboardPage = lazy(() =>
+  import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
+)
+const RepositoryPage = lazy(() =>
+  import('@/pages/RepositoryPage').then((m) => ({
+    default: m.RepositoryPage,
+  })),
+)
+const CaseDetailPage = lazy(() =>
+  import('@/pages/CaseDetailPage').then((m) => ({
+    default: m.CaseDetailPage,
+  })),
+)
+const CaseEditorPage = lazy(() =>
+  import('@/pages/CaseEditorPage').then((m) => ({
+    default: m.CaseEditorPage,
+  })),
+)
+const RunsPage = lazy(() =>
+  import('@/pages/RunsPage').then((m) => ({ default: m.RunsPage })),
+)
+const CreateRunPage = lazy(() =>
+  import('@/pages/CreateRunPage').then((m) => ({ default: m.CreateRunPage })),
+)
+const ExecutionPage = lazy(() =>
+  import('@/pages/ExecutionPage').then((m) => ({ default: m.ExecutionPage })),
+)
+const PlansPage = lazy(() =>
+  import('@/pages/PlansPage').then((m) => ({ default: m.PlansPage })),
+)
+const PlanDetailPage = lazy(() =>
+  import('@/pages/PlanDetailPage').then((m) => ({
+    default: m.PlanDetailPage,
+  })),
+)
+const MilestonesPage = lazy(() =>
+  import('@/pages/MilestonesPage').then((m) => ({
+    default: m.MilestonesPage,
+  })),
+)
+const MilestoneDetailPage = lazy(() =>
+  import('@/pages/MilestoneDetailPage').then((m) => ({
+    default: m.MilestoneDetailPage,
+  })),
+)
+const RequirementsPage = lazy(() =>
+  import('@/pages/RequirementsPage').then((m) => ({
+    default: m.RequirementsPage,
+  })),
+)
+const RequirementDetailPage = lazy(() =>
+  import('@/pages/RequirementDetailPage').then((m) => ({
+    default: m.RequirementDetailPage,
+  })),
+)
+const ReportsPage = lazy(() =>
+  import('@/pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
+)
+const AdminPage = lazy(() =>
+  import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })),
+)
+
 function RootComponent() {
-  return <Outlet />
+  return (
+    <Suspense fallback={<RouteFallback />}>
+      <Outlet />
+    </Suspense>
+  )
 }
 
 const rootRoute = createRootRoute({
@@ -42,14 +100,6 @@ const loginRoute = createRoute({
   },
   component: LoginPage,
 })
-
-function AppLayout() {
-  return (
-    <AppShell>
-      <Outlet />
-    </AppShell>
-  )
-}
 
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
