@@ -112,9 +112,7 @@ pub struct BulkIngestResponse {
 }
 
 /// Allowed artifact kinds on upload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactKind {
     Screenshot,
     Trace,
@@ -170,14 +168,14 @@ impl std::fmt::Display for ArtifactKindError {
 impl std::error::Error for ArtifactKindError {}
 
 /// Minimal artifact list row used by the CLI duplicate check.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct ArtifactSha {
     pub kind: String,
     pub sha256: String,
 }
 
 /// Paginated list envelope (matches server `Page<T>` JSON).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub total: i64,

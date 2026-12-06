@@ -22,13 +22,9 @@ impl ApiClient {
         }
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
-    }
-
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http
-            .request(method, self.url(path))
+            .request(method, format!("{}{path}", self.base))
             .bearer_auth(&self.token)
     }
 

@@ -304,7 +304,7 @@ async fn artifact_part(
     artifact: &PlannedArtifact,
 ) -> Result<(String, reqwest::multipart::Part)> {
     let content_type = sanitize_content_type(&artifact.content_type);
-    match &artifact.body {
+    let (sha256, part) = match &artifact.body {
         ArtifactBody::Bytes(bytes) => {
             if bytes.is_empty() {
                 bail!("artifact is empty: {}", artifact.filename);
@@ -312,39 +312,42 @@ async fn artifact_part(
             if bytes.len() > MAX_ARTIFACT_BYTES {
                 bail!("artifact exceeds 64 MiB limit: {}", artifact.filename);
             }
-            let sha256 = sha256_hex(bytes);
-            let part = reqwest::multipart::Part::bytes(bytes.clone())
-                .file_name(artifact.filename.clone())
-                .mime_str(&content_type)
-                .with_context(|| format!("content type {content_type}"))?;
-            Ok((sha256, part))
+            (
+                sha256_hex(bytes),
+                reqwest::multipart::Part::bytes(bytes.clone()),
+            )
         }
         ArtifactBody::Path(path) => {
+            use tokio::io::{AsyncSeekExt, SeekFrom};
+
             if !path.is_file() {
                 bail!("artifact not found: {}", path.display());
             }
-            let (len, sha256) = hash_file(path).await?;
-            let file = tokio::fs::File::open(path)
+            let mut file = tokio::fs::File::open(path)
                 .await
                 .with_context(|| format!("open {}", path.display()))?;
-            let stream = ReaderStream::new(file);
-            let body = reqwest::Body::wrap_stream(stream);
-            let part = reqwest::multipart::Part::stream_with_length(body, len)
-                .file_name(artifact.filename.clone())
-                .mime_str(&content_type)
-                .with_context(|| format!("content type {content_type}"))?;
-            Ok((sha256, part))
+            let (len, sha256) = hash_file(path, &mut file).await?;
+            file.seek(SeekFrom::Start(0))
+                .await
+                .with_context(|| format!("seek {}", path.display()))?;
+            let body = reqwest::Body::wrap_stream(ReaderStream::new(file));
+            (
+                sha256,
+                reqwest::multipart::Part::stream_with_length(body, len),
+            )
         }
-    }
+    };
+    let part = part
+        .file_name(artifact.filename.clone())
+        .mime_str(&content_type)
+        .with_context(|| format!("content type {content_type}"))?;
+    Ok((sha256, part))
 }
 
-async fn hash_file(path: &Path) -> Result<(u64, String)> {
+async fn hash_file(path: &Path, file: &mut tokio::fs::File) -> Result<(u64, String)> {
     use sha2::{Digest, Sha256};
     use tokio::io::AsyncReadExt;
 
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .with_context(|| format!("open {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut total = 0u64;
