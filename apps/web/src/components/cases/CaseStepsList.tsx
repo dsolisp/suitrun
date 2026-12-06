@@ -51,7 +51,7 @@ export function CaseStepsList({ steps, compact = false }: CaseStepsListProps) {
                 compact ? 'text-[11px]' : 'text-xs',
               )}
             >
-              {step.position}
+              {i + 1}
             </div>
             <div className="min-w-0">
               {compact && (

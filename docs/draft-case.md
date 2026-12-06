@@ -21,7 +21,7 @@ When `SUITRUN_AI_ENABLED` is off or the model call fails, the API returns **503*
 
 ## Spec → Playwright (optional workflow)
 
-Suitrun does not ship a `suitrun gen` command. After you save a case:
+After you save a case:
 
 1. Export the case (HTTP or MCP `find_cases`) into a Markdown plan under your Playwright repo’s `specs/`, keeping `external_key`.
 2. Use Playwright Test Agents (`npx playwright init-agents`) to plan/generate tests tagged with that key.

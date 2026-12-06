@@ -15,6 +15,11 @@ use client::ApiClient;
 use context::ContextFlags;
 use ingest::IngestOptions;
 use model::CiContext;
+use suitrun_api_types::ArtifactKind;
+
+fn parse_artifact_kind(s: &str) -> Result<ArtifactKind, String> {
+    ArtifactKind::parse(s).map_err(|e| e.to_string())
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "suitrun-cli", about = "Suitrun CI helper CLI")]
@@ -78,9 +83,8 @@ enum ResultsCmd {
     UploadArtifact {
         #[arg(long)]
         result_id: Uuid,
-        /// screenshot, trace, video, log, or other
-        #[arg(long)]
-        kind: String,
+        #[arg(long, value_parser = parse_artifact_kind)]
+        kind: ArtifactKind,
         #[arg(long)]
         file: PathBuf,
         #[arg(long)]
@@ -185,7 +189,7 @@ async fn main() -> Result<()> {
             let body = ingest::upload_artifact_file(
                 &client,
                 result_id,
-                &kind,
+                kind.as_str(),
                 &file,
                 content_type.as_deref(),
             )

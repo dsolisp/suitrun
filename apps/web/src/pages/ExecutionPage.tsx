@@ -119,7 +119,7 @@ export function ExecutionPage() {
   const detail = caseQuery.data
   const steps = (detail?.steps ?? []).map((s, i) => ({
     id: s.id,
-    position: s.position ?? i + 1,
+    position: s.position ?? i,
     action: s.action,
     expected: s.expected,
   }))
