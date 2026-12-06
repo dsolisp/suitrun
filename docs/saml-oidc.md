@@ -9,8 +9,6 @@ Set:
 ```bash
 SUITRUN_OIDC_ISSUER=https://keycloak.example/realms/suitrun
 SUITRUN_OIDC_CLIENT_ID=suitrun
-SUITRUN_OIDC_CLIENT_SECRET=...
-SUITRUN_PUBLIC_URL=https://suitrun.example
 ```
 
 Check status: `GET /api/v1/integrations/oidc`.

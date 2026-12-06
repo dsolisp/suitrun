@@ -152,9 +152,6 @@ struct TestRailCsvRow {
     steps: Option<String>,
     #[serde(alias = "Expected Result", alias = "expected", default)]
     expected: Option<String>,
-    #[serde(alias = "Priority", default)]
-    #[allow(dead_code)]
-    priority: Option<String>,
 }
 
 /// Parse a TestRail CSV export into imported cases.
