@@ -15,6 +15,8 @@ const client = createSuitrunClient({
       : localStorage.getItem('suitrun.token'),
 })
 
+type PageQuery = { limit?: number; offset?: number }
+
 /** Live API calls used by the SPA. Types come from the generated OpenAPI schema. */
 export const api = {
   login: (body: Schemas['LoginRequest']) =>
@@ -22,11 +24,34 @@ export const api = {
 
   me: () => unwrap(client.GET('/api/v1/auth/me')),
 
-  createRun: (projectId: string, body: Schemas['CreateRun']) =>
+  listProjects: (query?: PageQuery) =>
     unwrap(
-      client.POST('/api/v1/projects/{project_id}/runs', {
-        params: { path: { project_id: projectId } },
-        body,
+      client.GET('/api/v1/projects', {
+        params: { query },
+      }),
+    ),
+
+  listFolders: (projectId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/projects/{project_id}/folders', {
+        params: { path: { project_id: projectId }, query },
+      }),
+    ),
+
+  listCases: (
+    projectId: string,
+    query?: PageQuery & { folder_id?: string },
+  ) =>
+    unwrap(
+      client.GET('/api/v1/projects/{project_id}/cases', {
+        params: { path: { project_id: projectId }, query },
+      }),
+    ),
+
+  getCase: (id: string) =>
+    unwrap(
+      client.GET('/api/v1/cases/{id}', {
+        params: { path: { id } },
       }),
     ),
 
@@ -37,4 +62,157 @@ export const api = {
         body,
       }),
     ),
+
+  createCaseVersion: (caseId: string, body: Schemas['CreateCaseVersion']) =>
+    unwrap(
+      client.POST('/api/v1/cases/{id}/versions', {
+        params: { path: { id: caseId } },
+        body,
+      }),
+    ),
+
+  listCaseVersions: (caseId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/cases/{id}/versions', {
+        params: { path: { id: caseId }, query },
+      }),
+    ),
+
+  listRuns: (projectId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/projects/{project_id}/runs', {
+        params: { path: { project_id: projectId }, query },
+      }),
+    ),
+
+  getRun: (id: string) =>
+    unwrap(
+      client.GET('/api/v1/runs/{id}', {
+        params: { path: { id } },
+      }),
+    ),
+
+  createRun: (projectId: string, body: Schemas['CreateRun']) =>
+    unwrap(
+      client.POST('/api/v1/projects/{project_id}/runs', {
+        params: { path: { project_id: projectId } },
+        body,
+      }),
+    ),
+
+  listRunTests: (runId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/runs/{id}/tests', {
+        params: { path: { id: runId }, query },
+      }),
+    ),
+
+  createResult: (testId: string, body: Schemas['CreateResult']) =>
+    unwrap(
+      client.POST('/api/v1/tests/{id}/results', {
+        params: { path: { id: testId } },
+        body,
+      }),
+    ),
+
+  runReportSummary: (runId: string) =>
+    unwrap(
+      client.GET('/api/v1/runs/{id}/reports/summary', {
+        params: { path: { id: runId } },
+      }),
+    ),
+
+  projectReportSummary: (projectId: string) =>
+    unwrap(
+      client.GET('/api/v1/projects/{project_id}/reports/summary', {
+        params: { path: { project_id: projectId } },
+      }),
+    ),
+
+  listPlans: (projectId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/projects/{project_id}/plans', {
+        params: { path: { project_id: projectId }, query },
+      }),
+    ),
+
+  getPlan: (id: string) =>
+    unwrap(
+      client.GET('/api/v1/plans/{id}', {
+        params: { path: { id } },
+      }),
+    ),
+
+  createPlan: (projectId: string, body: Schemas['CreatePlan']) =>
+    unwrap(
+      client.POST('/api/v1/projects/{project_id}/plans', {
+        params: { path: { project_id: projectId } },
+        body,
+      }),
+    ),
+
+  listMilestones: (projectId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/projects/{project_id}/milestones', {
+        params: { path: { project_id: projectId }, query },
+      }),
+    ),
+
+  getMilestone: (id: string) =>
+    unwrap(
+      client.GET('/api/v1/milestones/{id}', {
+        params: { path: { id } },
+      }),
+    ),
+
+  createMilestone: (projectId: string, body: Schemas['CreateMilestone']) =>
+    unwrap(
+      client.POST('/api/v1/projects/{project_id}/milestones', {
+        params: { path: { project_id: projectId } },
+        body,
+      }),
+    ),
+
+  listRequirements: (projectId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/projects/{project_id}/requirements', {
+        params: { path: { project_id: projectId }, query },
+      }),
+    ),
+
+  getRequirement: (id: string) =>
+    unwrap(
+      client.GET('/api/v1/requirements/{id}', {
+        params: { path: { id } },
+      }),
+    ),
+
+  createRequirement: (
+    projectId: string,
+    body: Schemas['CreateRequirement'],
+  ) =>
+    unwrap(
+      client.POST('/api/v1/projects/{project_id}/requirements', {
+        params: { path: { project_id: projectId } },
+        body,
+      }),
+    ),
+
+  linkRequirementCases: (id: string, body: Schemas['LinkCases']) =>
+    unwrap(
+      client.POST('/api/v1/requirements/{id}/cases', {
+        params: { path: { id } },
+        body,
+      }),
+    ),
+
+  listUsers: (query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/admin/users', {
+        params: { query },
+      }),
+    ),
+
+  oidcStatus: () =>
+    unwrap(client.GET('/api/v1/integrations/oidc')),
 }

@@ -1,25 +1,42 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { Badge } from '@/components/ui/badge'
+import {
+  useCases,
+  useLinkRequirementCases,
+  useRequirement,
+} from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { workspace } from '@/lib/store'
-import { useWorkspace } from '@/lib/useWorkspace'
+import { useProject } from '@/lib/project'
 
 export function RequirementDetailPage() {
   const { t } = useTranslation()
   const { requirementId } = useParams({
     from: '/_app/requirements/$requirementId',
   })
-  const data = useWorkspace()
-  const req = data.requirements.find((r) => r.id === requirementId)
-  const linked = useMemo(
-    () => data.cases.filter((c) => req?.linkedCaseIds.includes(c.id)),
-    [data.cases, req],
-  )
+  const { projectId } = useProject()
+  const { data: req, isLoading } = useRequirement(requirementId)
+  const casesQuery = useCases(projectId)
+  const linkCases = useLinkRequirementCases(requirementId)
   const [picking, setPicking] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+
+  const linkedIds = req?.case_ids
+  const linked = useMemo(() => {
+    const ids = linkedIds ?? []
+    return (casesQuery.data?.items ?? []).filter((c) => ids.includes(c.id))
+  }, [casesQuery.data?.items, linkedIds])
+  const candidates = useMemo(() => {
+    const ids = linkedIds ?? []
+    return (casesQuery.data?.items ?? [])
+      .filter((c) => !ids.includes(c.id))
+      .slice(0, 40)
+  }, [casesQuery.data?.items, linkedIds])
+
+  if (isLoading) {
+    return <div className="p-4 text-sm text-fg-muted">{t('common.loading')}</div>
+  }
 
   if (!req) {
     return (
@@ -35,12 +52,6 @@ export function RequirementDetailPage() {
     )
   }
 
-  const coverage = linked.length > 0 ? 100 : 0
-  const linkedIds = req.linkedCaseIds
-  const candidates = data.cases
-    .filter((c) => !linkedIds.includes(c.id))
-    .slice(0, 40)
-
   function toggle(id: string) {
     setSelected((prev) => {
       const next = new Set(prev)
@@ -50,8 +61,8 @@ export function RequirementDetailPage() {
     })
   }
 
-  function linkSelected() {
-    workspace.linkCasesToRequirement(requirementId, [...selected])
+  async function linkSelected() {
+    await linkCases.mutateAsync([...selected])
     setSelected(new Set())
     setPicking(false)
   }
@@ -66,14 +77,10 @@ export function RequirementDetailPage() {
           >
             ← {t('nav.requirements')}
           </Link>
-          <div className="mt-1 font-mono text-xs text-accent">{req.key}</div>
-          <h1 className="text-lg font-semibold">{req.title}</h1>
-          <div className="mt-1 flex items-center gap-2">
-            <Badge>{req.status}</Badge>
-            <span className="text-xs text-fg-muted">
-              {t('requirements.coverage', { pct: coverage })}
-            </span>
+          <div className="mt-1 font-mono text-xs text-accent">
+            {req.external_key}
           </div>
+          <h1 className="text-lg font-semibold">{req.title}</h1>
           <p className="mt-2 text-sm text-fg-muted">
             {req.description || t('common.noDescription')}
           </p>
@@ -95,15 +102,17 @@ export function RequirementDetailPage() {
                   checked={selected.has(c.id)}
                   onChange={() => toggle(c.id)}
                 />
-                <span className="font-mono text-xs text-accent">{c.key}</span>
+                <span className="font-mono text-xs text-accent">
+                  {c.external_key}
+                </span>
                 <span className="truncate text-sm">{c.title}</span>
               </label>
             ))}
           </div>
           <Button
             size="sm"
-            disabled={selected.size === 0}
-            onClick={linkSelected}
+            disabled={selected.size === 0 || linkCases.isPending}
+            onClick={() => void linkSelected()}
           >
             {t('requirements.addSelected', { count: selected.size })}
           </Button>
@@ -125,7 +134,9 @@ export function RequirementDetailPage() {
                 params={{ caseId: c.id }}
                 className="flex h-9 items-center gap-2 border-b border-border px-3 last:border-b-0 hover:bg-border/30"
               >
-                <span className="font-mono text-xs text-accent">{c.key}</span>
+                <span className="font-mono text-xs text-accent">
+                  {c.external_key}
+                </span>
                 <span className="truncate text-sm">{c.title}</span>
               </Link>
             ))

@@ -1,10 +1,15 @@
 import { useTranslation } from 'react-i18next'
-import type { TestStep } from '@/api/types'
-import { StepFieldImages } from '@/components/cases/StepFieldImages'
 import { cn } from '@/lib/utils'
 
+export type StepRow = {
+  id?: string | null
+  position: number
+  action: string
+  expected: string
+}
+
 type CaseStepsListProps = {
-  steps: TestStep[]
+  steps: StepRow[]
   compact?: boolean
 }
 
@@ -30,9 +35,9 @@ export function CaseStepsList({ steps, compact = false }: CaseStepsListProps) {
         </div>
       )}
       <ol>
-        {steps.map((step) => (
+        {steps.map((step, i) => (
           <li
-            key={step.id}
+            key={step.id ?? `${step.position}-${i}`}
             className={cn(
               'grid gap-2 border-b border-border last:border-b-0',
               compact
@@ -46,7 +51,7 @@ export function CaseStepsList({ steps, compact = false }: CaseStepsListProps) {
                 compact ? 'text-[11px]' : 'text-xs',
               )}
             >
-              {step.index}
+              {step.position}
             </div>
             <div className="min-w-0">
               {compact && (
@@ -57,10 +62,6 @@ export function CaseStepsList({ steps, compact = false }: CaseStepsListProps) {
               <div className={cn('leading-snug', !compact && 'text-sm')}>
                 {step.action}
               </div>
-              <StepFieldImages
-                attachments={step.actionAttachments}
-                compact={compact}
-              />
             </div>
             <div className="min-w-0">
               {compact && (
@@ -76,10 +77,6 @@ export function CaseStepsList({ steps, compact = false }: CaseStepsListProps) {
               >
                 {step.expected}
               </div>
-              <StepFieldImages
-                attachments={step.expectedAttachments}
-                compact={compact}
-              />
             </div>
           </li>
         ))}

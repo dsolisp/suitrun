@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import type { Requirement } from '@/api/types'
-import { Badge } from '@/components/ui/badge'
+import { useCreateRequirement, useRequirements } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -14,42 +13,41 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { workspace } from '@/lib/store'
-import { useWorkspace } from '@/lib/useWorkspace'
+import { useProject } from '@/lib/project'
 
 export function RequirementsPage() {
   const { t } = useTranslation()
-  const { requirements } = useWorkspace()
+  const { projectId } = useProject()
+  const { data, isLoading } = useRequirements(projectId)
+  const createRequirement = useCreateRequirement(projectId)
+  const requirements = data?.items ?? []
   const [open, setOpen] = useState(false)
   const [key, setKey] = useState('')
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [status, setStatus] = useState<Requirement['status']>('draft')
   const [error, setError] = useState<string | null>(null)
 
-  function onCreate(e: FormEvent) {
+  async function onCreate(e: FormEvent) {
     e.preventDefault()
     if (!key.trim() || !title.trim()) {
       setError(t('requirements.fieldsRequired'))
       return
     }
-    workspace.upsertRequirement({
-      id: `req-${Date.now()}`,
-      projectId: 'p-1',
-      key: key.trim(),
-      title: title.trim(),
-      description: description.trim(),
-      status,
-      linkedCaseIds: [],
-    })
-    setKey('')
-    setTitle('')
-    setDescription('')
-    setStatus('draft')
-    setError(null)
-    setOpen(false)
+    try {
+      await createRequirement.mutateAsync({
+        external_key: key.trim(),
+        title: title.trim(),
+        description: description.trim() || undefined,
+      })
+      setKey('')
+      setTitle('')
+      setDescription('')
+      setError(null)
+      setOpen(false)
+    } catch {
+      setError(t('requirements.fieldsRequired'))
+    }
   }
 
   return (
@@ -59,14 +57,15 @@ export function RequirementsPage() {
         <Button onClick={() => setOpen(true)}>{t('common.create')}</Button>
       </div>
 
-      {requirements.length === 0 ? (
+      {isLoading ? (
+        <p className="text-sm text-fg-muted">{t('common.loading')}</p>
+      ) : requirements.length === 0 ? (
         <p className="text-sm text-fg-muted">{t('common.empty')}</p>
       ) : (
         <div className="overflow-hidden rounded-lg border border-border">
-          <div className="grid h-8 grid-cols-[100px_minmax(0,1fr)_100px_80px] items-center border-b border-border bg-bg px-3 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+          <div className="grid h-8 grid-cols-[100px_minmax(0,1fr)_80px] items-center border-b border-border bg-bg px-3 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
             <span>Key</span>
             <span>Title</span>
-            <span>Status</span>
             <span>Links</span>
           </div>
           {requirements.map((req) => (
@@ -74,13 +73,14 @@ export function RequirementsPage() {
               key={req.id}
               to="/requirements/$requirementId"
               params={{ requirementId: req.id }}
-              className="grid h-10 grid-cols-[100px_minmax(0,1fr)_100px_80px] items-center border-b border-border px-3 last:border-b-0 hover:bg-border/30"
+              className="grid h-10 grid-cols-[100px_minmax(0,1fr)_80px] items-center border-b border-border px-3 last:border-b-0 hover:bg-border/30"
             >
-              <span className="font-mono text-xs text-accent">{req.key}</span>
+              <span className="font-mono text-xs text-accent">
+                {req.external_key}
+              </span>
               <div className="min-w-0 truncate text-sm">{req.title}</div>
-              <Badge>{req.status}</Badge>
               <span className="text-xs text-fg-muted">
-                {req.linkedCaseIds.length}
+                {(req.case_ids ?? []).length}
               </span>
             </Link>
           ))}
@@ -92,7 +92,7 @@ export function RequirementsPage() {
           <DialogTitle>{t('requirements.create')}</DialogTitle>
           <DialogClose onClose={() => setOpen(false)} />
         </DialogHeader>
-        <form onSubmit={onCreate}>
+        <form onSubmit={(e) => void onCreate(e)}>
           <DialogBody className="space-y-3">
             {error && (
               <p role="alert" className="text-sm text-status-failed">
@@ -118,22 +118,6 @@ export function RequirementsPage() {
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="req-status">Status</Label>
-              <Select
-                id="req-status"
-                value={status}
-                onChange={(e) =>
-                  setStatus(e.target.value as Requirement['status'])
-                }
-              >
-                {(['draft', 'approved', 'obsolete'] as const).map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="space-y-1">
               <Label htmlFor="req-desc">{t('common.description')}</Label>
               <Textarea
                 id="req-desc"
@@ -150,7 +134,9 @@ export function RequirementsPage() {
             >
               {t('common.cancel')}
             </Button>
-            <Button type="submit">{t('common.create')}</Button>
+            <Button type="submit" disabled={createRequirement.isPending}>
+              {t('common.create')}
+            </Button>
           </DialogFooter>
         </form>
       </Dialog>

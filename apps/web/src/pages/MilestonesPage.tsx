@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { useCreateMilestone, useMilestones } from '@/api/queries'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,38 +15,40 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { workspace } from '@/lib/store'
-import { useWorkspace } from '@/lib/useWorkspace'
+import { useProject } from '@/lib/project'
 
 export function MilestonesPage() {
   const { t } = useTranslation()
-  const { milestones } = useWorkspace()
+  const { projectId } = useProject()
+  const { data, isLoading } = useMilestones(projectId)
+  const createMilestone = useCreateMilestone(projectId)
+  const milestones = data?.items ?? []
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [dueDate, setDueDate] = useState('')
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
 
-  function onCreate(e: FormEvent) {
+  async function onCreate(e: FormEvent) {
     e.preventDefault()
     if (!name.trim()) {
       setError(t('common.nameRequired'))
       return
     }
-    workspace.upsertMilestone({
-      id: `ms-${Date.now()}`,
-      projectId: 'p-1',
-      name: name.trim(),
-      description: description.trim(),
-      dueDate: dueDate || undefined,
-      status: 'open',
-      progressPct: 0,
-    })
-    setName('')
-    setDueDate('')
-    setDescription('')
-    setError(null)
-    setOpen(false)
+    try {
+      await createMilestone.mutateAsync({
+        name: name.trim(),
+        description: description.trim() || undefined,
+        due_on: dueDate || undefined,
+      })
+      setName('')
+      setDueDate('')
+      setDescription('')
+      setError(null)
+      setOpen(false)
+    } catch {
+      setError(t('common.nameRequired'))
+    }
   }
 
   return (
@@ -55,7 +58,9 @@ export function MilestonesPage() {
         <Button onClick={() => setOpen(true)}>{t('common.create')}</Button>
       </div>
 
-      {milestones.length === 0 ? (
+      {isLoading ? (
+        <p className="text-sm text-fg-muted">{t('common.loading')}</p>
+      ) : milestones.length === 0 ? (
         <p className="text-sm text-fg-muted">{t('common.empty')}</p>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
@@ -73,19 +78,12 @@ export function MilestonesPage() {
                     {ms.description || t('common.noDescription')}
                   </div>
                 </div>
-                <Badge>{ms.status}</Badge>
+                <Badge>{ms.is_completed ? 'closed' : 'open'}</Badge>
               </div>
               <div className="mt-3 text-xs text-fg-muted">
-                {ms.dueDate
-                  ? t('milestones.due', { date: ms.dueDate })
-                  : t('milestones.noDue')}{' '}
-                · {ms.progressPct}%
-              </div>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-border">
-                <div
-                  className="h-full bg-accent"
-                  style={{ width: `${ms.progressPct}%` }}
-                />
+                {ms.due_on
+                  ? t('milestones.due', { date: ms.due_on })
+                  : t('milestones.noDue')}
               </div>
             </Link>
           ))}
@@ -97,7 +95,7 @@ export function MilestonesPage() {
           <DialogTitle>{t('milestones.create')}</DialogTitle>
           <DialogClose onClose={() => setOpen(false)} />
         </DialogHeader>
-        <form onSubmit={onCreate}>
+        <form onSubmit={(e) => void onCreate(e)}>
           <DialogBody className="space-y-3">
             {error && (
               <p role="alert" className="text-sm text-status-failed">
@@ -139,7 +137,9 @@ export function MilestonesPage() {
             >
               {t('common.cancel')}
             </Button>
-            <Button type="submit">{t('common.create')}</Button>
+            <Button type="submit" disabled={createMilestone.isPending}>
+              {t('common.create')}
+            </Button>
           </DialogFooter>
         </form>
       </Dialog>

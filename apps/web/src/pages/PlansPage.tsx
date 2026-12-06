@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { useCreatePlan, usePlans } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -13,35 +14,37 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { workspace } from '@/lib/store'
-import { useWorkspace } from '@/lib/useWorkspace'
+import { useProject } from '@/lib/project'
 
 export function PlansPage() {
   const { t } = useTranslation()
-  const { plans } = useWorkspace()
+  const { projectId } = useProject()
+  const { data, isLoading } = usePlans(projectId)
+  const createPlan = useCreatePlan(projectId)
+  const plans = data?.items ?? []
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
 
-  function onCreate(e: FormEvent) {
+  async function onCreate(e: FormEvent) {
     e.preventDefault()
     if (!name.trim()) {
       setError(t('common.nameRequired'))
       return
     }
-    workspace.upsertPlan({
-      id: `plan-${Date.now()}`,
-      projectId: 'p-1',
-      name: name.trim(),
-      description: description.trim(),
-      caseIds: [],
-      updatedAt: new Date().toISOString(),
-    })
-    setName('')
-    setDescription('')
-    setError(null)
-    setOpen(false)
+    try {
+      await createPlan.mutateAsync({
+        name: name.trim(),
+        description: description.trim() || undefined,
+      })
+      setName('')
+      setDescription('')
+      setError(null)
+      setOpen(false)
+    } catch {
+      setError(t('common.nameRequired'))
+    }
   }
 
   return (
@@ -51,7 +54,9 @@ export function PlansPage() {
         <Button onClick={() => setOpen(true)}>{t('common.create')}</Button>
       </div>
 
-      {plans.length === 0 ? (
+      {isLoading ? (
+        <p className="text-sm text-fg-muted">{t('common.loading')}</p>
+      ) : plans.length === 0 ? (
         <p className="text-sm text-fg-muted">{t('common.empty')}</p>
       ) : (
         <div className="overflow-hidden rounded-lg border border-border">
@@ -65,12 +70,13 @@ export function PlansPage() {
               <div className="min-w-0">
                 <div className="truncate font-medium">{plan.name}</div>
                 <div className="truncate text-xs text-fg-muted">
-                  {plan.description || t('common.noDescription')} ·{' '}
-                  {plan.caseIds.length} cases
+                  {plan.description || t('common.noDescription')}
                 </div>
               </div>
               <span className="text-xs text-fg-muted">
-                {new Date(plan.updatedAt).toLocaleDateString()}
+                {plan.created_at
+                  ? new Date(plan.created_at).toLocaleDateString()
+                  : '—'}
               </span>
             </Link>
           ))}
@@ -82,7 +88,7 @@ export function PlansPage() {
           <DialogTitle>{t('plans.create')}</DialogTitle>
           <DialogClose onClose={() => setOpen(false)} />
         </DialogHeader>
-        <form onSubmit={onCreate}>
+        <form onSubmit={(e) => void onCreate(e)}>
           <DialogBody className="space-y-3">
             {error && (
               <p role="alert" className="text-sm text-status-failed">
@@ -115,7 +121,9 @@ export function PlansPage() {
             >
               {t('common.cancel')}
             </Button>
-            <Button type="submit">{t('common.create')}</Button>
+            <Button type="submit" disabled={createPlan.isPending}>
+              {t('common.create')}
+            </Button>
           </DialogFooter>
         </form>
       </Dialog>

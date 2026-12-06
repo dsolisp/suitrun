@@ -1,88 +1,62 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { api, ApiError } from '@/api/client'
-import type { Attachment, TestStep } from '@/api/types'
-import { CaseAttachments } from '@/components/cases/CaseAttachments'
-import { StepFieldImages } from '@/components/cases/StepFieldImages'
+import { ApiError } from '@/api/client'
+import { useCase, useUpdateCase } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { workspace } from '@/lib/store'
-import { useWorkspace } from '@/lib/useWorkspace'
 
-function emptyStep(index: number): TestStep {
-  return {
-    id: `s-new-${index}-${Date.now()}`,
-    index,
-    action: '',
-    expected: '',
-    actionAttachments: [],
-    expectedAttachments: [],
-  }
+type EditorStep = {
+  key: string
+  action: string
+  expected: string
+}
+
+function emptyStep(): EditorStep {
+  return { key: `s-${Date.now()}-${Math.random()}`, action: '', expected: '' }
 }
 
 export function CaseEditorPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { caseId } = useParams({ from: '/_app/cases/$caseId/edit' })
-  const data = useWorkspace()
-  const initial = useMemo(
-    () => data.cases.find((c) => c.id === caseId) ?? data.cases[0]!,
-    [caseId, data.cases],
-  )
-  const [title, setTitle] = useState(initial.title)
-  const [precondition, setPrecondition] = useState(initial.precondition ?? '')
-  const [priority, setPriority] = useState(initial.priority)
-  const [steps, setSteps] = useState<TestStep[]>(() =>
-    initial.steps.map((step) => ({
-      ...step,
-      actionAttachments: [...step.actionAttachments],
-      expectedAttachments: [...step.expectedAttachments],
-    })),
-  )
+  const caseQuery = useCase(caseId)
+  const update = useUpdateCase(caseId)
+  const initial = caseQuery.data
+
+  const [title, setTitle] = useState('')
+  const [precondition, setPrecondition] = useState('')
+  const [priority, setPriority] = useState('medium')
+  const [steps, setSteps] = useState<EditorStep[]>([])
   const [tab, setTab] = useState('steps')
-  const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<string | null>(null)
+  const [hydrated, setHydrated] = useState(false)
 
-  function updateStep(index: number, patch: Partial<TestStep>) {
+  useEffect(() => {
+    if (!initial || hydrated) return
+    setTitle(initial.title)
+    setPrecondition(initial.preconditions ?? '')
+    setPriority(initial.priority || 'medium')
+    setSteps(
+      (initial.steps ?? []).map((s) => ({
+        key: s.id ?? `s-${s.position}`,
+        action: s.action,
+        expected: s.expected,
+      })),
+    )
+    setHydrated(true)
+  }, [initial, hydrated])
+
+  function updateStep(index: number, patch: Partial<EditorStep>) {
     setSteps((prev) => {
       const next = [...prev]
       next[index] = { ...next[index]!, ...patch }
-      return next
-    })
-  }
-
-  function addAttachment(
-    index: number,
-    field: 'actionAttachments' | 'expectedAttachments',
-    file: Attachment,
-  ) {
-    setSteps((prev) => {
-      const next = [...prev]
-      const step = next[index]!
-      next[index] = { ...step, [field]: [...step[field], file] }
-      return next
-    })
-  }
-
-  function removeAttachment(
-    index: number,
-    field: 'actionAttachments' | 'expectedAttachments',
-    attachmentId: string,
-  ) {
-    setSteps((prev) => {
-      const next = [...prev]
-      const step = next[index]!
-      next[index] = {
-        ...step,
-        [field]: step[field].filter((a) => a.id !== attachmentId),
-      }
       return next
     })
   }
@@ -95,16 +69,12 @@ export function CaseEditorPage() {
       const tmp = next[index]!
       next[index] = next[target]!
       next[target] = tmp
-      return next.map((step, i) => ({ ...step, index: i + 1 }))
+      return next
     })
   }
 
   function removeStep(index: number) {
-    setSteps((prev) =>
-      prev
-        .filter((_, i) => i !== index)
-        .map((step, i) => ({ ...step, index: i + 1 })),
-    )
+    setSteps((prev) => prev.filter((_, i) => i !== index))
   }
 
   async function onSave() {
@@ -125,34 +95,47 @@ export function CaseEditorPage() {
       return
     }
 
-    setSaving(true)
-    const payload = {
-      title: title.trim(),
-      precondition: precondition.trim(),
-      priority,
-      steps,
-    }
-
     try {
-      try {
-        await api.updateCase(initial.id, {
-          title: payload.title,
-          priority: payload.priority,
-        })
-      } catch (err) {
-        if (!(err instanceof ApiError)) throw err
-      }
-      workspace.updateCase(initial.id, payload)
+      await update.mutateAsync({
+        patch: {
+          title: title.trim(),
+          priority,
+        },
+        version: {
+          preconditions: precondition.trim() || undefined,
+          steps: steps.map((s) => ({
+            action: s.action.trim(),
+            expected: s.expected.trim(),
+          })),
+        },
+      })
       setSavedAt(new Date().toLocaleTimeString())
       void navigate({
         to: '/cases/$caseId',
-        params: { caseId: initial.id },
+        params: { caseId },
       })
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(t('caseEditor.saveFailed'))
+        return
+      }
       setError(t('caseEditor.saveFailed'))
-    } finally {
-      setSaving(false)
     }
+  }
+
+  if (caseQuery.isLoading || !hydrated) {
+    return <div className="p-4 text-sm text-fg-muted">{t('common.loading')}</div>
+  }
+
+  if (!initial) {
+    return (
+      <div className="space-y-2 p-4">
+        <Link to="/repository" className="text-xs text-accent hover:underline">
+          ← {t('nav.repository')}
+        </Link>
+        <p className="text-fg-muted">{t('common.empty')}</p>
+      </div>
+    )
   }
 
   return (
@@ -164,10 +147,12 @@ export function CaseEditorPage() {
             params={{ caseId: initial.id }}
             className="text-xs text-accent hover:underline"
           >
-            ← {initial.key}
+            ← {initial.external_key}
           </Link>
           <h1 className="text-lg font-semibold">{t('caseEditor.title')}</h1>
-          <div className="font-mono text-xs text-fg-muted">{initial.key}</div>
+          <div className="font-mono text-xs text-fg-muted">
+            {initial.external_key}
+          </div>
         </div>
         <div className="flex items-center gap-2">
           {savedAt && (
@@ -175,8 +160,8 @@ export function CaseEditorPage() {
               {t('caseEditor.savedAt', { time: savedAt })}
             </span>
           )}
-          <Button disabled={saving} onClick={() => void onSave()}>
-            {saving ? t('common.loading') : t('common.save')}
+          <Button disabled={update.isPending} onClick={() => void onSave()}>
+            {update.isPending ? t('common.loading') : t('common.save')}
           </Button>
         </div>
       </div>
@@ -205,11 +190,9 @@ export function CaseEditorPage() {
           <Select
             id="priority"
             value={priority}
-            onChange={(e) =>
-              setPriority(e.target.value as typeof priority)
-            }
+            onChange={(e) => setPriority(e.target.value)}
           >
-            {['P0', 'P1', 'P2', 'P3'].map((p) => (
+            {['P0', 'P1', 'P2', 'P3', 'medium', 'high', 'low'].map((p) => (
               <option key={p} value={p}>
                 {p}
               </option>
@@ -230,10 +213,6 @@ export function CaseEditorPage() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="steps">{t('caseEditor.steps')}</TabsTrigger>
-          <TabsTrigger value="attachments">
-            {t('caseEditor.attachments')}
-          </TabsTrigger>
-          <TabsTrigger value="versions">{t('caseEditor.versions')}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="steps" className="mt-3 space-y-2">
@@ -242,30 +221,18 @@ export function CaseEditorPage() {
           ) : (
             steps.map((step, index) => (
               <div
-                key={step.id}
+                key={step.key}
                 className="grid gap-2 rounded-md border border-border p-3 sm:grid-cols-[40px_1fr_1fr_auto]"
               >
                 <div className="pt-2 font-mono text-xs text-fg-muted">
                   {index + 1}
                 </div>
                 <div className="space-y-1">
-                  <Label className="sm:sr-only">
-                    {t('caseEditor.action')}
-                  </Label>
+                  <Label className="sm:sr-only">{t('caseEditor.action')}</Label>
                   <Input
                     value={step.action}
                     onChange={(e) =>
                       updateStep(index, { action: e.target.value })
-                    }
-                  />
-                  <StepFieldImages
-                    attachments={step.actionAttachments}
-                    editable
-                    onAdd={(file) =>
-                      addAttachment(index, 'actionAttachments', file)
-                    }
-                    onRemove={(id) =>
-                      removeAttachment(index, 'actionAttachments', id)
                     }
                   />
                 </div>
@@ -277,16 +244,6 @@ export function CaseEditorPage() {
                     value={step.expected}
                     onChange={(e) =>
                       updateStep(index, { expected: e.target.value })
-                    }
-                  />
-                  <StepFieldImages
-                    attachments={step.expectedAttachments}
-                    editable
-                    onAdd={(file) =>
-                      addAttachment(index, 'expectedAttachments', file)
-                    }
-                    onRemove={(id) =>
-                      removeAttachment(index, 'expectedAttachments', id)
                     }
                   />
                 </div>
@@ -326,35 +283,10 @@ export function CaseEditorPage() {
           )}
           <Button
             variant="outline"
-            onClick={() =>
-              setSteps((prev) => [...prev, emptyStep(prev.length + 1)])
-            }
+            onClick={() => setSteps((prev) => [...prev, emptyStep()])}
           >
             {t('caseEditor.addStep')}
           </Button>
-        </TabsContent>
-
-        <TabsContent value="attachments" className="mt-3">
-          <CaseAttachments attachments={initial.attachments} />
-        </TabsContent>
-
-        <TabsContent value="versions" className="mt-3 space-y-1">
-          {initial.versions.map((version) => (
-            <div
-              key={version.id}
-              className="rounded-md border border-border px-3 py-2"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-medium">v{version.version}</span>
-                <span className="text-xs text-fg-muted">
-                  {new Date(version.createdAt).toLocaleString()}
-                </span>
-              </div>
-              <div className="text-xs text-fg-muted">
-                {version.createdBy} · {version.summary}
-              </div>
-            </div>
-          ))}
         </TabsContent>
       </Tabs>
     </div>
