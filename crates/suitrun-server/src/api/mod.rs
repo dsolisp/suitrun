@@ -1,13 +1,15 @@
 use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::auth::{
     create_api_token, list_api_tokens, login, revoke_api_token, AuthUser, LoginRequest,
+    LoginResponse,
 };
 use crate::error::AppResult;
+use crate::openapi::HealthResponse;
 use crate::state::AppState;
 
 mod admin;
@@ -25,6 +27,21 @@ pub use results::{
     BulkResultItem, BulkResults, CreateResult, RawFailure, ResultArtifactRecord, ResultRecord,
 };
 pub use runs::{ClusterDetail, ClusterMemberRecord, ClusterRecord};
+
+/// Paginated list envelope used by cases/runs list endpoints.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct IdUpdated {
+    pub id: Uuid,
+    pub updated: bool,
+}
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ListQuery {
@@ -207,18 +224,20 @@ fn result_evidence_router() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(results::MAX_ARTIFACT_BODY))
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "service": "suitrun" }))
+async fn health() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok".into(),
+        service: "suitrun".into(),
+    })
 }
 
 async fn auth_login(
     State(state): State<AppState>,
     Json(body): Json<LoginRequest>,
-) -> AppResult<Json<Value>> {
-    let resp = login(&state, body).await?;
-    Ok(Json(json!(resp)))
+) -> AppResult<Json<LoginResponse>> {
+    Ok(Json(login(&state, body).await?))
 }
 
-async fn auth_me(user: AuthUser) -> Json<Value> {
-    Json(json!(user))
+async fn auth_me(user: AuthUser) -> Json<AuthUser> {
+    Json(user)
 }

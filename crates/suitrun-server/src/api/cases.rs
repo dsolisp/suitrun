@@ -1,7 +1,6 @@
 use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView};
-use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Utc};
 
 use super::clamp_limit;
 
@@ -39,51 +38,212 @@ pub struct CaseStepInput {
     pub shared_step_id: Option<Uuid>,
 }
 
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct CaseStep {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
+    pub position: i32,
+    pub action: String,
+    pub expected: String,
+    pub shared_step_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct Case {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub folder_id: Uuid,
+    pub external_key: String,
+    pub title: String,
+    pub priority: String,
+    pub case_type: String,
+    pub current_version: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preconditions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<CaseStep>>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CaseListRow {
+    id: Uuid,
+    project_id: Uuid,
+    folder_id: Uuid,
+    external_key: String,
+    title: String,
+    priority: String,
+    case_type: String,
+    current_version: i32,
+    updated_at: DateTime<Utc>,
+}
+
+impl From<CaseListRow> for Case {
+    fn from(row: CaseListRow) -> Self {
+        Self {
+            id: row.id,
+            project_id: row.project_id,
+            folder_id: row.folder_id,
+            external_key: row.external_key,
+            title: row.title,
+            priority: row.priority,
+            case_type: row.case_type,
+            current_version: row.current_version,
+            updated_at: Some(row.updated_at),
+            tags: None,
+            summary: None,
+            preconditions: None,
+            steps: None,
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CaseRow {
+    id: Uuid,
+    project_id: Uuid,
+    folder_id: Uuid,
+    external_key: String,
+    title: String,
+    priority: String,
+    case_type: String,
+    tags: Vec<String>,
+    current_version: i32,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CaseVersionContentRow {
+    id: Uuid,
+    summary: String,
+    preconditions: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CaseStepDetailRow {
+    position: i32,
+    action: String,
+    expected: String,
+    shared_step_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct CaseCreated {
+    pub id: Uuid,
+    pub external_key: String,
+    pub title: String,
+    pub project_id: Uuid,
+    pub current_version: i32,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct CaseVersion {
+    pub id: Uuid,
+    pub version: i32,
+    pub summary: String,
+    pub preconditions: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct CaseVersionCreated {
+    pub id: Uuid,
+    pub version: i32,
+    pub case_id: Uuid,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CaseStepRow {
+    id: Uuid,
+    position: i32,
+    action: String,
+    expected: String,
+    shared_step_id: Option<Uuid>,
+}
+
+impl From<CaseStepRow> for CaseStep {
+    fn from(row: CaseStepRow) -> Self {
+        Self {
+            id: Some(row.id),
+            position: row.position,
+            action: row.action,
+            expected: row.expected,
+            shared_step_id: row.shared_step_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct SharedStepListItem {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub content: Value,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct SharedStep {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub content: Value,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct SharedStepCreated {
+    pub id: Uuid,
+    pub name: String,
+    pub project_id: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ListCasesQuery {
+    pub folder_id: Option<Uuid>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
 pub(crate) async fn cases_list(
     state: &AppState,
     project_id: Uuid,
     q: ListCasesQuery,
-) -> AppResult<Value> {
+) -> AppResult<Page<Case>> {
     let limit = clamp_limit(q.limit.unwrap_or(50));
     let offset = q.offset.unwrap_or(0).max(0);
-    let rows: Vec<(
-        Uuid,
-        Uuid,
-        String,
-        String,
-        String,
-        String,
-        i32,
-        chrono::DateTime<Utc>,
-    )> = if let Some(folder_id) = q.folder_id {
+    let rows: Vec<CaseListRow> = if let Some(folder_id) = q.folder_id {
         sqlx::query_as(
-                r#"
-                SELECT id, folder_id, external_key, title, priority, case_type, current_version, updated_at
-                FROM cases WHERE project_id = $1 AND folder_id = $2
-                ORDER BY external_key
-                LIMIT $3 OFFSET $4
-                "#,
-            )
-            .bind(project_id)
-            .bind(folder_id)
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&state.db)
-            .await?
+            r#"
+            SELECT id, project_id, folder_id, external_key, title, priority, case_type, current_version, updated_at
+            FROM cases WHERE project_id = $1 AND folder_id = $2
+            ORDER BY external_key
+            LIMIT $3 OFFSET $4
+            "#,
+        )
+        .bind(project_id)
+        .bind(folder_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await?
     } else {
         sqlx::query_as(
-                r#"
-                SELECT id, folder_id, external_key, title, priority, case_type, current_version, updated_at
-                FROM cases WHERE project_id = $1
-                ORDER BY external_key
-                LIMIT $2 OFFSET $3
-                "#,
-            )
-            .bind(project_id)
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&state.db)
-            .await?
+            r#"
+            SELECT id, project_id, folder_id, external_key, title, priority, case_type, current_version, updated_at
+            FROM cases WHERE project_id = $1
+            ORDER BY external_key
+            LIMIT $2 OFFSET $3
+            "#,
+        )
+        .bind(project_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await?
     };
 
     let total: i64 = if let Some(folder_id) = q.folder_id {
@@ -99,23 +259,12 @@ pub(crate) async fn cases_list(
             .await?
     };
 
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|(id, folder_id, external_key, title, priority, case_type, current_version, updated_at)| {
-            json!({
-                "id": id, "folder_id": folder_id, "external_key": external_key, "title": title,
-                "priority": priority, "case_type": case_type, "current_version": current_version,
-                "updated_at": updated_at, "project_id": project_id
-            })
-        })
-        .collect();
-
-    Ok(json!({
-        "items": items,
-        "total": total,
-        "limit": limit,
-        "offset": offset
-    }))
+    Ok(Page {
+        items: rows.into_iter().map(Case::from).collect(),
+        total,
+        limit,
+        offset,
+    })
 }
 
 pub(crate) async fn list_cases(
@@ -123,15 +272,8 @@ pub(crate) async fn list_cases(
     _user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListCasesQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Page<Case>>> {
     Ok(Json(cases_list(&state, project_id, q).await?))
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct ListCasesQuery {
-    pub folder_id: Option<Uuid>,
-    pub limit: Option<i64>,
-    pub offset: Option<i64>,
 }
 
 pub(crate) async fn insert_case(
@@ -139,7 +281,7 @@ pub(crate) async fn insert_case(
     user_id: Uuid,
     project_id: Uuid,
     body: &CreateCase,
-) -> AppResult<Value> {
+) -> AppResult<CaseCreated> {
     let mut tx = state.db.begin().await?;
 
     let counter: i64 = sqlx::query_scalar(
@@ -205,13 +347,13 @@ pub(crate) async fn insert_case(
 
     tx.commit().await?;
 
-    Ok(json!({
-        "id": case_id,
-        "external_key": external_key,
-        "title": body.title,
-        "project_id": project_id,
-        "current_version": 1
-    }))
+    Ok(CaseCreated {
+        id: case_id,
+        external_key,
+        title: body.title.clone(),
+        project_id,
+        current_version: 1,
+    })
 }
 
 pub(crate) async fn create_case(
@@ -219,84 +361,82 @@ pub(crate) async fn create_case(
     user: CasesEdit,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateCase>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    Ok((StatusCode::CREATED, Json(insert_case(&state, user.id, project_id, &body).await?)))
+) -> AppResult<(StatusCode, Json<CaseCreated>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(insert_case(&state, user.id, project_id, &body).await?),
+    ))
 }
 
-async fn case_json(state: &AppState, id: Uuid) -> AppResult<Value> {
-    let row: Option<(Uuid, Uuid, Uuid, String, String, String, String, Vec<String>, i32)> =
-        sqlx::query_as(
-            r#"
-            SELECT id, project_id, folder_id, external_key, title, priority, case_type, tags, current_version
-            FROM cases WHERE id = $1
-            "#,
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?;
-    let Some((
-        id,
-        project_id,
-        folder_id,
-        external_key,
-        title,
-        priority,
-        case_type,
-        tags,
-        current_version,
-    )) = row
-    else {
+async fn load_case(state: &AppState, id: Uuid) -> AppResult<Case> {
+    let row: Option<CaseRow> = sqlx::query_as(
+        r#"
+        SELECT id, project_id, folder_id, external_key, title, priority, case_type, tags, current_version
+        FROM cases WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(row) = row else {
         return Err(AppError::NotFound);
     };
 
-    let version: Option<(Uuid, String, String)> = sqlx::query_as(
+    let version: Option<CaseVersionContentRow> = sqlx::query_as(
         r#"SELECT id, summary, preconditions FROM case_versions WHERE case_id = $1 AND version = $2"#,
     )
-    .bind(id)
-    .bind(current_version)
+    .bind(row.id)
+    .bind(row.current_version)
     .fetch_optional(&state.db)
     .await?;
 
     let mut steps = Vec::new();
-    if let Some((version_id, _, _)) = &version {
-        let step_rows: Vec<(i32, String, String, Option<Uuid>)> = sqlx::query_as(
+    if let Some(ref version) = version {
+        let step_rows: Vec<CaseStepDetailRow> = sqlx::query_as(
             r#"SELECT position, action, expected, shared_step_id FROM case_steps WHERE case_version_id = $1 ORDER BY position"#,
         )
-        .bind(version_id)
+        .bind(version.id)
         .fetch_all(&state.db)
         .await?;
         steps = step_rows
             .into_iter()
-            .map(|(position, action, expected, shared_step_id)| {
-                json!({ "position": position, "action": action, "expected": expected, "shared_step_id": shared_step_id })
+            .map(|s| CaseStep {
+                id: None,
+                position: s.position,
+                action: s.action,
+                expected: s.expected,
+                shared_step_id: s.shared_step_id,
             })
             .collect();
     }
 
-    let (summary, preconditions) = version.map(|(_, s, p)| (s, p)).unwrap_or_default();
+    let (summary, preconditions) = version
+        .map(|v| (v.summary, v.preconditions))
+        .unwrap_or_default();
 
-    Ok(json!({
-        "id": id,
-        "project_id": project_id,
-        "folder_id": folder_id,
-        "external_key": external_key,
-        "title": title,
-        "priority": priority,
-        "case_type": case_type,
-        "tags": tags,
-        "current_version": current_version,
-        "summary": summary,
-        "preconditions": preconditions,
-        "steps": steps
-    }))
+    Ok(Case {
+        id: row.id,
+        project_id: row.project_id,
+        folder_id: row.folder_id,
+        external_key: row.external_key,
+        title: row.title,
+        priority: row.priority,
+        case_type: row.case_type,
+        current_version: row.current_version,
+        updated_at: None,
+        tags: Some(row.tags),
+        summary: Some(summary),
+        preconditions: Some(preconditions),
+        steps: Some(steps),
+    })
 }
 
 pub(crate) async fn get_case(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(case_json(&state, id).await?))
+) -> AppResult<Json<Case>> {
+    Ok(Json(load_case(&state, id).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -313,7 +453,7 @@ pub(crate) async fn update_case(
     _user: CasesEdit,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateCase>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Case>> {
     let n = sqlx::query(
         r#"
         UPDATE cases SET
@@ -338,7 +478,7 @@ pub(crate) async fn update_case(
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    Ok(Json(case_json(&state, id).await?))
+    Ok(Json(load_case(&state, id).await?))
 }
 
 pub(crate) async fn delete_case(
@@ -361,19 +501,14 @@ pub(crate) async fn list_case_versions(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
-    let rows: Vec<(Uuid, i32, String, String, chrono::DateTime<Utc>)> = sqlx::query_as(
+) -> AppResult<Json<Vec<CaseVersion>>> {
+    let rows = sqlx::query_as::<_, CaseVersion>(
         r#"SELECT id, version, summary, preconditions, created_at FROM case_versions WHERE case_id = $1 ORDER BY version DESC"#,
     )
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!(rows
-        .into_iter()
-        .map(|(vid, version, summary, preconditions, created_at)| {
-            json!({ "id": vid, "version": version, "summary": summary, "preconditions": preconditions, "created_at": created_at })
-        })
-        .collect::<Vec<_>>())))
+    Ok(Json(rows))
 }
 
 #[derive(Debug, Deserialize)]
@@ -391,7 +526,7 @@ async fn insert_case_version(
     user_id: Uuid,
     id: Uuid,
     body: CreateCaseVersion,
-) -> AppResult<Value> {
+) -> AppResult<CaseVersionCreated> {
     let mut tx = state.db.begin().await?;
     let next: i32 = sqlx::query_scalar(
         r#"UPDATE cases SET current_version = current_version + 1, updated_at = now() WHERE id = $1 RETURNING current_version"#,
@@ -431,7 +566,11 @@ async fn insert_case_version(
         .await?;
     }
     tx.commit().await?;
-    Ok(json!({ "id": version_id, "version": next, "case_id": id }))
+    Ok(CaseVersionCreated {
+        id: version_id,
+        version: next,
+        case_id: id,
+    })
 }
 
 pub(crate) async fn create_case_version(
@@ -439,15 +578,18 @@ pub(crate) async fn create_case_version(
     user: CasesEdit,
     Path(id): Path<Uuid>,
     Json(body): Json<CreateCaseVersion>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    Ok((StatusCode::CREATED, Json(insert_case_version(&state, user.id, id, body).await?)))
+) -> AppResult<(StatusCode, Json<CaseVersionCreated>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(insert_case_version(&state, user.id, id, body).await?),
+    ))
 }
 
 pub(crate) async fn list_case_steps(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Vec<CaseStep>>> {
     let version_id: Option<Uuid> = sqlx::query_scalar(
         r#"
         SELECT cv.id FROM case_versions cv
@@ -461,18 +603,13 @@ pub(crate) async fn list_case_steps(
     let Some(version_id) = version_id else {
         return Err(AppError::NotFound);
     };
-    let rows: Vec<(Uuid, i32, String, String, Option<Uuid>)> = sqlx::query_as(
+    let rows: Vec<CaseStepRow> = sqlx::query_as(
         r#"SELECT id, position, action, expected, shared_step_id FROM case_steps WHERE case_version_id = $1 ORDER BY position"#,
     )
     .bind(version_id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!(rows
-        .into_iter()
-        .map(|(sid, position, action, expected, shared_step_id)| {
-            json!({ "id": sid, "position": position, "action": action, "expected": expected, "shared_step_id": shared_step_id })
-        })
-        .collect::<Vec<_>>())))
+    Ok(Json(rows.into_iter().map(CaseStep::from).collect()))
 }
 
 pub(crate) async fn replace_case_steps(
@@ -480,18 +617,20 @@ pub(crate) async fn replace_case_steps(
     user: CasesEdit,
     Path(id): Path<Uuid>,
     Json(body): Json<Vec<CaseStepInput>>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(insert_case_version(
-        &state,
-        user.id,
-        id,
-        CreateCaseVersion {
-            summary: String::new(),
-            preconditions: String::new(),
-            steps: body,
-        },
-    )
-    .await?))
+) -> AppResult<Json<CaseVersionCreated>> {
+    Ok(Json(
+        insert_case_version(
+            &state,
+            user.id,
+            id,
+            CreateCaseVersion {
+                summary: String::new(),
+                preconditions: String::new(),
+                steps: body,
+            },
+        )
+        .await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -505,19 +644,14 @@ pub(crate) async fn list_shared_steps(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
-    let rows: Vec<(Uuid, String, Value, chrono::DateTime<Utc>)> = sqlx::query_as(
-        r#"SELECT id, name, content, updated_at FROM shared_steps WHERE project_id = $1 ORDER BY name"#,
+) -> AppResult<Json<Vec<SharedStepListItem>>> {
+    let rows = sqlx::query_as::<_, SharedStepListItem>(
+        r#"SELECT id, project_id, name, content, updated_at FROM shared_steps WHERE project_id = $1 ORDER BY name"#,
     )
     .bind(project_id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!(rows
-        .into_iter()
-        .map(|(id, name, content, updated_at)| {
-            json!({ "id": id, "name": name, "content": content, "updated_at": updated_at, "project_id": project_id })
-        })
-        .collect::<Vec<_>>())))
+    Ok(Json(rows))
 }
 
 pub(crate) async fn create_shared_step(
@@ -525,7 +659,7 @@ pub(crate) async fn create_shared_step(
     _user: CasesEdit,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateSharedStep>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<SharedStepCreated>)> {
     let content = if body.content.is_null() {
         json!([])
     } else {
@@ -541,30 +675,30 @@ pub(crate) async fn create_shared_step(
     .await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "id": id, "name": body.name, "project_id": project_id })),
+        Json(SharedStepCreated {
+            id,
+            name: body.name,
+            project_id,
+        }),
     ))
 }
 
-async fn shared_step_json(state: &AppState, id: Uuid) -> AppResult<Value> {
-    let row: Option<(Uuid, Uuid, String, Value)> =
-        sqlx::query_as(r#"SELECT id, project_id, name, content FROM shared_steps WHERE id = $1"#)
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?;
-    let Some((id, project_id, name, content)) = row else {
-        return Err(AppError::NotFound);
-    };
-    Ok(
-        json!({ "id": id, "project_id": project_id, "name": name, "content": content }),
+async fn load_shared_step(state: &AppState, id: Uuid) -> AppResult<SharedStep> {
+    sqlx::query_as::<_, SharedStep>(
+        r#"SELECT id, project_id, name, content FROM shared_steps WHERE id = $1"#,
     )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::NotFound)
 }
 
 pub(crate) async fn get_shared_step(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(shared_step_json(&state, id).await?))
+) -> AppResult<Json<SharedStep>> {
+    Ok(Json(load_shared_step(&state, id).await?))
 }
 
 pub(crate) async fn update_shared_step(
@@ -572,7 +706,7 @@ pub(crate) async fn update_shared_step(
     _user: CasesEdit,
     Path(id): Path<Uuid>,
     Json(body): Json<CreateSharedStep>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<SharedStep>> {
     let n = sqlx::query(
         r#"UPDATE shared_steps SET name = $2, content = $3, updated_at = now() WHERE id = $1"#,
     )
@@ -585,7 +719,7 @@ pub(crate) async fn update_shared_step(
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    Ok(Json(shared_step_json(&state, id).await?))
+    Ok(Json(load_shared_step(&state, id).await?))
 }
 
 pub(crate) async fn delete_shared_step(

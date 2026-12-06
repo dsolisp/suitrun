@@ -1,6 +1,6 @@
 use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView, UsersManage};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use super::cases::{insert_case, CaseStepInput, CreateCase};
@@ -11,6 +11,73 @@ pub(crate) struct ImportBody {
     project_id: Uuid,
     folder_id: Option<Uuid>,
     content: String,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct ImportResult {
+    pub created: usize,
+    pub cases: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct AdminUser {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct OidcStatus {
+    pub enabled: bool,
+    pub issuer: Option<String>,
+    pub client_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct SamlDocs {
+    pub status: String,
+    pub docs: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct AiDraftStep {
+    pub action: String,
+    pub expected: String,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct AiDraftCase {
+    pub title: String,
+    pub summary: String,
+    pub preconditions: String,
+    pub steps: Vec<AiDraftStep>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct McpToolInputSchema {
+    #[serde(rename = "type")]
+    pub schema_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct McpTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: McpToolInputSchema,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct McpToolsCatalog {
+    pub tools: Vec<McpTool>,
 }
 
 pub(crate) async fn ensure_import_folder(
@@ -36,7 +103,7 @@ pub(crate) async fn import_cases_into_project(
     project_id: Uuid,
     folder_id: Uuid,
     cases: Vec<crate::imports::ImportedCase>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<ImportResult>> {
     let mut created = 0usize;
     let mut imported = Vec::new();
     for c in cases {
@@ -68,14 +135,17 @@ pub(crate) async fn import_cases_into_project(
             }
         }
     }
-    Ok(Json(json!({ "created": created, "cases": imported })))
+    Ok(Json(ImportResult {
+        created,
+        cases: imported,
+    }))
 }
 
 pub(crate) async fn import_testlink_xml(
     State(state): State<AppState>,
     user: CasesEdit,
     Json(body): Json<ImportBody>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<ImportResult>> {
     let cases = parse_testlink_xml(&body.content)?;
     let folder_id = ensure_import_folder(&state, body.project_id, body.folder_id).await?;
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
@@ -85,48 +155,43 @@ pub(crate) async fn import_testrail_csv(
     State(state): State<AppState>,
     user: CasesEdit,
     Json(body): Json<ImportBody>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<ImportResult>> {
     let cases = parse_testrail_csv(&body.content)?;
     let folder_id = ensure_import_folder(&state, body.project_id, body.folder_id).await?;
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
 }
 
-pub(crate) async fn list_users(State(state): State<AppState>, _user: UsersManage) -> AppResult<Json<Value>> {
-    let rows: Vec<(Uuid, String, String, String, bool, chrono::DateTime<Utc>)> = sqlx::query_as(
+pub(crate) async fn list_users(
+    State(state): State<AppState>,
+    _user: UsersManage,
+) -> AppResult<Json<Vec<AdminUser>>> {
+    let rows = sqlx::query_as::<_, AdminUser>(
         r#"
-        SELECT u.id, u.email, u.display_name, r.name, u.is_active, u.created_at
+        SELECT u.id, u.email, u.display_name, r.name AS role, u.is_active, u.created_at
         FROM users u JOIN roles r ON r.id = u.global_role_id
         ORDER BY u.email
         "#,
     )
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!(rows
-        .into_iter()
-        .map(|(id, email, display_name, role, is_active, created_at)| {
-            json!({
-                "id": id, "email": email, "display_name": display_name,
-                "role": role, "is_active": is_active, "created_at": created_at
-            })
-        })
-        .collect::<Vec<_>>())))
+    Ok(Json(rows))
 }
 
-pub(crate) async fn oidc_status(State(state): State<AppState>) -> Json<Value> {
+pub(crate) async fn oidc_status(State(state): State<AppState>) -> Json<OidcStatus> {
     let enabled = state.config.oidc_issuer.is_some() && state.config.oidc_client_id.is_some();
-    Json(json!({
-        "enabled": enabled,
-        "issuer": state.config.oidc_issuer,
-        "client_id": state.config.oidc_client_id,
-    }))
+    Json(OidcStatus {
+        enabled,
+        issuer: state.config.oidc_issuer.clone(),
+        client_id: state.config.oidc_client_id.clone(),
+    })
 }
 
-pub(crate) async fn saml_docs() -> Json<Value> {
-    Json(json!({
-        "status": "planned",
-        "docs": "https://docs.suitrun.dev/integrations/saml",
-        "message": "SAML SSO is documented; enable via enterprise config when available."
-    }))
+pub(crate) async fn saml_docs() -> Json<SamlDocs> {
+    Json(SamlDocs {
+        status: "planned".into(),
+        docs: "https://docs.suitrun.dev/integrations/saml".into(),
+        message: "SAML SSO is documented; enable via enterprise config when available.".into(),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,49 +201,69 @@ pub(crate) struct AiDraftRequest {
     context: String,
 }
 
-pub(crate) async fn ai_draft_case(_user: CasesEdit, Json(body): Json<AiDraftRequest>) -> AppResult<Json<Value>> {
+pub(crate) async fn ai_draft_case(
+    _user: CasesEdit,
+    Json(body): Json<AiDraftRequest>,
+) -> AppResult<Json<AiDraftCase>> {
     let steps = vec![
-        json!({ "action": format!("Prepare environment for: {}", body.title), "expected": "Environment is ready" }),
-        json!({ "action": format!("Execute primary flow for: {}", body.title), "expected": "Flow completes without errors" }),
-        json!({ "action": "Verify side effects and cleanup", "expected": "System state matches expectations" }),
+        AiDraftStep {
+            action: format!("Prepare environment for: {}", body.title),
+            expected: "Environment is ready".into(),
+        },
+        AiDraftStep {
+            action: format!("Execute primary flow for: {}", body.title),
+            expected: "Flow completes without errors".into(),
+        },
+        AiDraftStep {
+            action: "Verify side effects and cleanup".into(),
+            expected: "System state matches expectations".into(),
+        },
     ];
-    Ok(Json(json!({
-        "title": body.title,
-        "summary": format!("Draft generated for '{}'. {}", body.title, body.context),
-        "preconditions": "User is authenticated with appropriate permissions.",
-        "steps": steps,
-        "source": "stub"
-    })))
+    Ok(Json(AiDraftCase {
+        title: body.title.clone(),
+        summary: format!("Draft generated for '{}'. {}", body.title, body.context),
+        preconditions: "User is authenticated with appropriate permissions.".into(),
+        steps,
+        source: "stub".into(),
+    }))
 }
 
-pub(crate) async fn mcp_tools() -> Json<Value> {
-    Json(json!({
-        "tools": [
-            {
-                "name": "list_projects",
-                "description": "List Suitrun projects",
-                "inputSchema": { "type": "object", "properties": {} }
+pub(crate) async fn mcp_tools() -> Json<McpToolsCatalog> {
+    Json(McpToolsCatalog {
+        tools: vec![
+            McpTool {
+                name: "list_projects".into(),
+                description: "List Suitrun projects".into(),
+                input_schema: McpToolInputSchema {
+                    schema_type: "object".into(),
+                    properties: Some(json!({})),
+                    required: None,
+                },
             },
-            {
-                "name": "list_cases",
-                "description": "List cases in a project",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "project_id": { "type": "string", "format": "uuid" } },
-                    "required": ["project_id"]
-                }
+            McpTool {
+                name: "list_cases".into(),
+                description: "List cases in a project".into(),
+                input_schema: McpToolInputSchema {
+                    schema_type: "object".into(),
+                    properties: Some(json!({
+                        "project_id": { "type": "string", "format": "uuid" }
+                    })),
+                    required: Some(vec!["project_id".into()]),
+                },
             },
-            {
-                "name": "list_runs",
-                "description": "List runs in a project",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": { "project_id": { "type": "string", "format": "uuid" } },
-                    "required": ["project_id"]
-                }
-            }
-        ]
-    }))
+            McpTool {
+                name: "list_runs".into(),
+                description: "List runs in a project".into(),
+                input_schema: McpToolInputSchema {
+                    schema_type: "object".into(),
+                    properties: Some(json!({
+                        "project_id": { "type": "string", "format": "uuid" }
+                    })),
+                    required: Some(vec!["project_id".into()]),
+                },
+            },
+        ],
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -194,7 +279,10 @@ pub(crate) async fn mcp_call(
     Json(body): Json<McpCall>,
 ) -> AppResult<Json<Value>> {
     match body.name.as_str() {
-        "list_projects" => Ok(Json(super::projects::projects_list(&state).await?)),
+        "list_projects" => {
+            let list = super::projects::projects_list(&state).await?;
+            Ok(Json(serde_json::to_value(list)?))
+        }
         "list_cases" => {
             let project_id = body
                 .arguments
@@ -202,18 +290,17 @@ pub(crate) async fn mcp_call(
                 .and_then(|v| v.as_str())
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .ok_or_else(|| AppError::BadRequest("project_id required".into()))?;
-            Ok(Json(
-                super::cases::cases_list(
-                    &state,
-                    project_id,
-                    super::cases::ListCasesQuery {
-                        folder_id: None,
-                        limit: Some(50),
-                        offset: Some(0),
-                    },
-                )
-                .await?,
-            ))
+            let list = super::cases::cases_list(
+                &state,
+                project_id,
+                super::cases::ListCasesQuery {
+                    folder_id: None,
+                    limit: Some(50),
+                    offset: Some(0),
+                },
+            )
+            .await?;
+            Ok(Json(serde_json::to_value(list)?))
         }
         "list_runs" => {
             let project_id = body
@@ -222,17 +309,16 @@ pub(crate) async fn mcp_call(
                 .and_then(|v| v.as_str())
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .ok_or_else(|| AppError::BadRequest("project_id required".into()))?;
-            Ok(Json(
-                super::runs::runs_list(
-                    &state,
-                    project_id,
-                    super::ListQuery {
-                        limit: 50,
-                        offset: 0,
-                    },
-                )
-                .await?,
-            ))
+            let list = super::runs::runs_list(
+                &state,
+                project_id,
+                super::ListQuery {
+                    limit: 50,
+                    offset: 0,
+                },
+            )
+            .await?;
+            Ok(Json(serde_json::to_value(list)?))
         }
         other => Err(AppError::BadRequest(format!("unknown tool: {other}"))),
     }
