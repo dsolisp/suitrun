@@ -48,12 +48,6 @@ pub struct RecommendResult {
     pub recall: Option<Recall>,
 }
 
-#[derive(Debug, sqlx::FromRow)]
-struct FailCount {
-    case_id: Uuid,
-    n: i64,
-}
-
 fn tokens(s: &str) -> HashSet<String> {
     s.to_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -109,9 +103,9 @@ pub async fn recommend(
     .await?;
 
     // Failures counted via tests.latest_status (same source as shadow recall).
-    let fail_rows: Vec<FailCount> = sqlx::query_as(
+    let fail_rows: Vec<(Uuid, i64)> = sqlx::query_as(
         r#"
-        SELECT t.case_id, count(*)::bigint AS n
+        SELECT t.case_id, LEAST(count(*), 10)::bigint
         FROM tests t
         JOIN runs rn ON rn.id = t.run_id
         WHERE rn.project_id = $1
@@ -126,7 +120,7 @@ pub async fn recommend(
     .await?;
     let fail_map: HashMap<Uuid, usize> = fail_rows
         .into_iter()
-        .map(|r| (r.case_id, usize::try_from(r.n).unwrap_or(usize::MAX)))
+        .map(|(id, n)| (id, n as usize))
         .collect();
 
     let file_tokens: Vec<HashSet<String>> = changed_files.iter().map(|f| tokens(f)).collect();
@@ -173,7 +167,7 @@ pub async fn recommend(
 
         if let Some(&n) = fail_map.get(&c.case_id) {
             reasons.push(ReasonCode::FailureHistory);
-            score += n.min(10);
+            score += n;
         }
 
         scored.push(Recommendation {
@@ -190,18 +184,17 @@ pub async fn recommend(
     });
 
     let mut risk_notes = Vec::new();
-    let mut seen_dirs = HashSet::new();
+    let mut seen = HashSet::new();
     for (i, file) in changed_files.iter().enumerate() {
         if covered[i] {
             continue;
         }
-        let note_path = file
-            .rsplit_once('/')
-            .map(|(dir, _)| dir)
-            .filter(|d| !d.is_empty())
-            .unwrap_or(file.as_str());
-        if seen_dirs.insert(note_path.to_owned()) {
-            risk_notes.push(format!("no coverage for {note_path}/**"));
+        let note = match file.rsplit_once('/') {
+            Some((dir, _)) if !dir.is_empty() => format!("no coverage for {dir}/**"),
+            _ => format!("no coverage for {file}"),
+        };
+        if seen.insert(note.clone()) {
+            risk_notes.push(note);
         }
     }
 

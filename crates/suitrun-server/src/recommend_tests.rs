@@ -106,10 +106,12 @@ db_test!(recommend_ranking_recall_risk_and_mcp, |pool, dir| {
         assert_eq!(st, StatusCode::CREATED);
     }
 
-    let body = json!({
-        "changed_files": ["src/auth/LoginPage.tsx", "src/billing/Invoice.ts"],
-        "run_id": shadow_id
-    });
+    let files = json!([
+        "src/auth/LoginPage.tsx",
+        "src/billing/Invoice.ts",
+        "README.md"
+    ]);
+    let body = json!({ "changed_files": files, "run_id": shadow_id });
     let (st, rec) = send(
         &app,
         auth(
@@ -138,12 +140,17 @@ db_test!(recommend_ranking_recall_risk_and_mcp, |pool, dir| {
         !items.iter().any(|i| i["external_key"] == cart_key),
         "{rec}"
     );
+    let notes = rec["risk_notes"].as_array().unwrap();
     assert!(
-        rec["risk_notes"]
-            .as_array()
-            .unwrap()
+        notes
             .iter()
-            .any(|n| n.as_str().unwrap().contains("billing")),
+            .any(|n| n.as_str() == Some("no coverage for src/billing/**")),
+        "{rec}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str() == Some("no coverage for README.md")),
         "{rec}"
     );
     assert_eq!(rec["recall"]["total"], 2, "{rec}");
@@ -159,7 +166,7 @@ db_test!(recommend_ranking_recall_risk_and_mcp, |pool, dir| {
             "name": "recommend_cases_for_diff",
             "arguments": {
                 "project_id": pid,
-                "changed_files": ["src/auth/LoginPage.tsx", "src/billing/Invoice.ts"],
+                "changed_files": files,
                 "run_id": shadow_id
             }
         }),
