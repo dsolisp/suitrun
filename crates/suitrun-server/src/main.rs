@@ -62,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("migrations applied");
         }
         Commands::Serve => {
+            config.validate_for_serve()?;
             run_serve(config).await?;
         }
         Commands::Worker { interval_secs } => {
@@ -110,7 +111,7 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
         .context("bootstrap admin")?;
 
     let mut app = Router::new()
-        .nest("/api/v1", api::router())
+        .nest("/api/v1", api::serve_router())
         .merge(openapi::swagger_router())
         .layer(
             CorsLayer::new()
@@ -136,7 +137,12 @@ async fn run_serve(config: Config) -> anyhow::Result<()> {
         .with_context(|| format!("invalid bind addr {}", config.bind_addr))?;
     tracing::info!(%addr, "suitrun listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    // Connect info feeds tower_governor's IP key on /auth/login.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 

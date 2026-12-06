@@ -40,11 +40,11 @@ Open [http://localhost:8080](http://localhost:8080).
 
 | | |
 |---|---|
-| Admin | `admin@suitrun.local` / `adminadmin` |
+| Admin (`SUITRUN_ENV=dev` only) | `admin@suitrun.local` / `adminadmin` |
 | Swagger | [http://localhost:8080/docs](http://localhost:8080/docs) |
 | Health | `GET /api/v1/health` |
 
-Change `SUITRUN_JWT_SECRET` and the admin password before anything resembling production.
+`docker compose` sets `SUITRUN_ENV=dev` so the local password works. Outside `dev`/`test`, `suitrun serve` refuses a default/missing admin password or JWT secret — set both before production.
 
 ## What it does
 

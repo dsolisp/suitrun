@@ -30,11 +30,35 @@ use crate::{
     webhooks::{ping_webhook, spawn_deliver_event},
 };
 
+/// HTTP API used by tests (login is not rate-limited).
 pub fn router() -> Router<AppState> {
+    routes().route("/auth/login", post(auth_login))
+}
+
+/// Production API: login is rate-limited per client IP (`tower_governor`).
+pub fn serve_router() -> Router<AppState> {
+    use std::sync::Arc;
+    use tower_governor::{
+        governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+    };
+
+    let limiter = Arc::new(
+        GovernorConfigBuilder::default()
+            .key_extractor(SmartIpKeyExtractor)
+            .per_second(1)
+            .burst_size(5)
+            .finish()
+            .expect("login rate limit"),
+    );
+    routes().route(
+        "/auth/login",
+        post(auth_login).layer(GovernorLayer::new(limiter)),
+    )
+}
+
+fn routes() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
-        // Auth
-        .route("/auth/login", post(auth_login))
         .route("/auth/me", get(auth_me))
         .route("/auth/tokens", get(list_api_tokens).post(create_api_token))
         .route("/auth/tokens/{id}", axum::routing::delete(revoke_api_token))
