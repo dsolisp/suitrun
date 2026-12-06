@@ -91,7 +91,7 @@ db_test!(triage_clusters_flake_redacts_and_is_idempotent, |pool, dir| {
         auth("GET", &format!("/projects/{pid}/folders"), token, None),
     )
     .await;
-    let folder = folders[0]["id"].as_str().unwrap();
+    let folder = folders["items"][0]["id"].as_str().unwrap();
     for title in ["flaky", "red"] {
         let (st, _) = send(
             &app,
@@ -121,8 +121,8 @@ db_test!(triage_clusters_flake_redacts_and_is_idempotent, |pool, dir| {
         auth("GET", &format!("/runs/{run_id}/tests"), token, None),
     )
     .await;
-    let t0 = tests[0]["id"].as_str().unwrap();
-    let t1 = tests[1]["id"].as_str().unwrap();
+    let t0 = tests["items"][0]["id"].as_str().unwrap();
+    let t1 = tests["items"][1]["id"].as_str().unwrap();
 
     let posts = [
         (t0, json!({"status":"failed","commit_sha":"deadbeef","raw_failure":{"type":"AssertionError","message":"boom at 2024-05-01T12:00:00Z id=550e8400-e29b-41d4-a716-446655440000","stack":"at Foo.bar(Foo.java:42)"}})),
@@ -183,7 +183,7 @@ db_test!(triage_clusters_flake_redacts_and_is_idempotent, |pool, dir| {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{clusters}");
-    let arr = clusters.as_array().unwrap();
+    let arr = clusters["items"].as_array().unwrap();
     let shared = arr.iter().find(|c| c["size"] == 2).expect("shared");
     let (st, detail) = send(
         &app,

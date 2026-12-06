@@ -102,7 +102,7 @@ async fn seed(app: &Router, session: &str) -> (String, String, String, String) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{folders}");
-    let folder_id = folders[0]["id"].as_str().unwrap();
+    let folder_id = folders["items"][0]["id"].as_str().unwrap();
     let title = format!("Title {}", &Uuid::new_v4().simple().to_string()[..6]);
 
     let (status, case) = json(
@@ -137,7 +137,7 @@ async fn seed(app: &Router, session: &str) -> (String, String, String, String) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{tests}");
-    let test_id = tests[0]["id"].as_str().unwrap().to_string();
+    let test_id = tests["items"][0]["id"].as_str().unwrap().to_string();
     (external_key, title, run_id, test_id)
 }
 
@@ -301,7 +301,7 @@ async fn create_run_batches_cases_and_preserves_step_shape(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{folders}");
-    let folder_id = folders[0]["id"].as_str().unwrap();
+    let folder_id = folders["items"][0]["id"].as_str().unwrap();
 
     let mut case_ids = Vec::new();
     for title in ["alpha", "beta", "gamma"] {
@@ -363,10 +363,11 @@ async fn create_run_batches_cases_and_preserves_step_shape(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{tests}");
-    assert_eq!(tests[0]["case_id"], case_ids[2]);
-    assert_eq!(tests[0]["position"], 0);
-    assert_eq!(tests[1]["case_id"], case_ids[0]);
-    assert_eq!(tests[1]["position"], 1);
+    let items = tests["items"].as_array().unwrap();
+    assert_eq!(items[0]["case_id"], case_ids[2]);
+    assert_eq!(items[0]["position"], 0);
+    assert_eq!(items[1]["case_id"], case_ids[0]);
+    assert_eq!(items[1]["position"], 1);
 
     let linked: i64 = sqlx::query_scalar(
         r#"
@@ -382,4 +383,74 @@ async fn create_run_batches_cases_and_preserves_step_shape(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(linked, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn list_endpoints_clamp_limit_and_paginate(pool: PgPool) {
+    let (app, session) = boot(pool).await;
+    let key = format!("p{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (status, project) = json(
+        &app,
+        req(
+            "POST",
+            "/projects",
+            Some(&session),
+            Some(json!({"key": key, "name": "Page"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let pid = project["id"].as_str().unwrap();
+    let (status, folders) = json(
+        &app,
+        req("GET", &format!("/projects/{pid}/folders"), Some(&session), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{folders}");
+    let folder_id = folders["items"][0]["id"].as_str().unwrap();
+
+    for i in 0..3 {
+        let (status, _) = json(
+            &app,
+            req(
+                "POST",
+                &format!("/projects/{pid}/cases"),
+                Some(&session),
+                Some(json!({"folder_id": folder_id, "title": format!("c{i}")})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+
+    let (status, page) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/projects/{pid}/cases?limit=500&offset=0"),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["limit"], 200);
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["items"].as_array().unwrap().len(), 3);
+
+    let (status, page2) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/projects/{pid}/cases?limit=2&offset=2"),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page2}");
+    assert_eq!(page2["limit"], 2);
+    assert_eq!(page2["offset"], 2);
+    assert_eq!(page2["total"], 3);
+    assert_eq!(page2["items"].as_array().unwrap().len(), 1);
 }

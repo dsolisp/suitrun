@@ -701,13 +701,14 @@ pub(crate) async fn upload_result_artifact(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-#[utoipa::path(get, path = "/api/v1/results/{id}/artifacts", tag = "artifacts", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id")),
-    responses( (status = 200, description = "Artifacts for the result", body = Vec<ResultArtifactRecord>), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
+#[utoipa::path(get, path = "/api/v1/results/{id}/artifacts", tag = "artifacts", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Result id"), ListQuery),
+    responses( (status = 200, description = "Artifacts for the result", body = Page<ResultArtifactRecord>), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn list_result_artifacts(
     State(state): State<AppState>,
     _user: CasesView,
     Path(result_id): Path<Uuid>,
-) -> AppResult<Json<Vec<ResultArtifactRecord>>> {
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<ResultArtifactRecord>>> {
     let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM results WHERE id = $1")
         .bind(result_id)
         .fetch_optional(&state.db)
@@ -715,18 +716,22 @@ pub(crate) async fn list_result_artifacts(
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
-    let rows = sqlx::query_as::<_, ResultArtifactRecord>(
-        r#"
-        SELECT id, result_id, project_id, kind, filename, content_type, byte_size, sha256, uploaded_by, created_at
-        FROM result_artifacts
-        WHERE result_id = $1
-        ORDER BY created_at, id
-        "#,
-    )
-    .bind(result_id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"
+            SELECT id, result_id, project_id, kind, filename, content_type, byte_size, sha256, uploaded_by, created_at
+            FROM result_artifacts
+            WHERE result_id = $1
+            ORDER BY created_at, id
+            LIMIT $2 OFFSET $3
+            "#,
+            "SELECT count(*) FROM result_artifacts WHERE result_id = $1",
+            result_id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(get, path = "/api/v1/results/{id}/artifacts/{artifact_id}", tag = "artifacts", security(("bearer" = [])), params( ("id" = Uuid, Path, description = "Result id"), ("artifact_id" = Uuid, Path, description = "Artifact id") ),

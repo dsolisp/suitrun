@@ -61,7 +61,24 @@ pub struct RunReportSummary {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SearchOut {
     pub query: String,
-    pub results: Vec<SearchHit>,
+    pub items: Vec<SearchHit>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+fn like_pattern(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            other => escaped.push(other),
+        }
+    }
+    format!("%{escaped}%")
 }
 
 #[utoipa::path(get, path = "/api/v1/projects/{project_id}/reports/summary", tag = "reports", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
@@ -119,35 +136,86 @@ pub(crate) async fn run_report_summary(
 pub struct SearchQuery {
     pub q: String,
     pub project_id: Option<Uuid>,
+    #[serde(default = "super::default_limit")]
+    pub limit: i64,
+    #[serde(default)]
+    pub offset: i64,
 }
 
-#[utoipa::path(get, path = "/api/v1/search", tag = "search", security(("bearer" = [])), params( ("q" = String, Query, description = "Search query"), ("project_id" = Option<Uuid>, Query, description = "Optional project filter") ),
+#[utoipa::path(get, path = "/api/v1/search", tag = "search", security(("bearer" = [])), params(SearchQuery),
     responses((status = 200, description = "Results", body = SearchOut)))]
 pub(crate) async fn search(
     State(state): State<AppState>,
     _user: CasesView,
     Query(q): Query<SearchQuery>,
 ) -> AppResult<Json<SearchOut>> {
-    let pattern = format!("%{}%", q.q);
-    let results: Vec<SearchHit> = if let Some(pid) = q.project_id {
-        sqlx::query_as(
-            r#"SELECT 'case' AS type, id, project_id, external_key, title FROM cases WHERE project_id = $1 AND (title ILIKE $2 OR external_key ILIKE $2) ORDER BY title LIMIT 50"#,
+    let (limit, offset) = ListQuery {
+        limit: q.limit,
+        offset: q.offset,
+    }
+    .bounds();
+    let pattern = like_pattern(&q.q);
+    let (items, total) = if let Some(pid) = q.project_id {
+        let items = sqlx::query_as(
+            r#"
+            SELECT 'case' AS type, id, project_id, external_key, title
+            FROM cases
+            WHERE project_id = $1
+              AND (title ILIKE $2 ESCAPE '\' OR external_key ILIKE $2 ESCAPE '\')
+            ORDER BY title
+            LIMIT $3 OFFSET $4
+            "#,
         )
         .bind(pid)
         .bind(&pattern)
+        .bind(limit)
+        .bind(offset)
         .fetch_all(&state.db)
-        .await?
+        .await?;
+        let total: i64 = sqlx::query_scalar(
+            r#"
+            SELECT count(*) FROM cases
+            WHERE project_id = $1
+              AND (title ILIKE $2 ESCAPE '\' OR external_key ILIKE $2 ESCAPE '\')
+            "#,
+        )
+        .bind(pid)
+        .bind(&pattern)
+        .fetch_one(&state.db)
+        .await?;
+        (items, total)
     } else {
-        sqlx::query_as(
-            r#"SELECT 'case' AS type, id, project_id, external_key, title FROM cases WHERE title ILIKE $1 OR external_key ILIKE $1 ORDER BY title LIMIT 50"#,
+        let items = sqlx::query_as(
+            r#"
+            SELECT 'case' AS type, id, project_id, external_key, title
+            FROM cases
+            WHERE title ILIKE $1 ESCAPE '\' OR external_key ILIKE $1 ESCAPE '\'
+            ORDER BY title
+            LIMIT $2 OFFSET $3
+            "#,
         )
         .bind(&pattern)
+        .bind(limit)
+        .bind(offset)
         .fetch_all(&state.db)
-        .await?
+        .await?;
+        let total: i64 = sqlx::query_scalar(
+            r#"
+            SELECT count(*) FROM cases
+            WHERE title ILIKE $1 ESCAPE '\' OR external_key ILIKE $1 ESCAPE '\'
+            "#,
+        )
+        .bind(&pattern)
+        .fetch_one(&state.db)
+        .await?;
+        (items, total)
     };
     Ok(Json(SearchOut {
         query: q.q,
-        results,
+        items,
+        total,
+        limit,
+        offset,
     }))
 }
 
@@ -176,18 +244,21 @@ fn default_true() -> bool {
     true
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
-    responses((status = 200, description = "Webhooks", body = Vec<Webhook>)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", security(("bearer" = [])), params(("project_id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Webhooks", body = Page<Webhook>)))]
 pub(crate) async fn list_webhooks(
     State(state): State<AppState>,
     _user: IntegrationsManage,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<Webhook>>> {
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<Webhook>>> {
     Ok(Json(
-        list_scoped(
+        list_scoped_page(
             &state.db,
-            r#"SELECT id, url, events, is_active, created_at FROM webhooks WHERE project_id = $1 ORDER BY created_at DESC"#,
+            r#"SELECT id, url, events, is_active, created_at FROM webhooks WHERE project_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM webhooks WHERE project_id = $1",
             project_id,
+            q,
         )
         .await?,
     ))

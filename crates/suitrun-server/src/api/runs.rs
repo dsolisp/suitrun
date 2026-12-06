@@ -6,7 +6,6 @@ use futures::StreamExt;
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
-use super::{clamp_limit, ListQuery};
 use crate::jobs;
 use crate::state::RunEvent;
 use crate::webhooks::spawn_deliver_event;
@@ -67,9 +66,8 @@ pub(crate) async fn runs_list(
     project_id: Uuid,
     q: ListQuery,
 ) -> AppResult<Page<Run>> {
-    let limit = clamp_limit(q.limit);
-    let offset = q.offset.max(0);
-    let items = sqlx::query_as::<_, Run>(
+    list_scoped_page(
+        &state.db,
         r#"
             SELECT id, project_id, name, NULL::text AS description, build_label, status, plan_id, created_at,
                    NULL::bigint AS test_count
@@ -77,22 +75,11 @@ pub(crate) async fn runs_list(
             ORDER BY created_at DESC
             LIMIT $2 OFFSET $3
             "#,
+        "SELECT count(*) FROM runs WHERE project_id = $1",
+        project_id,
+        q,
     )
-    .bind(project_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM runs WHERE project_id = $1")
-        .bind(project_id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok(Page {
-        items,
-        total,
-        limit,
-        offset,
-    })
+    .await
 }
 
 #[utoipa::path(get, path = "/api/v1/projects/{project_id}/runs", tag = "runs", security(("bearer" = [])), params( ("project_id" = Uuid, Path, description = "Project id"), ("limit" = Option<i64>, Query, description = "Page size"), ("offset" = Option<i64>, Query, description = "Offset") ),
@@ -319,26 +306,31 @@ pub(crate) async fn run_events_sse(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-#[utoipa::path(get, path = "/api/v1/runs/{id}/tests", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id")),
-    responses((status = 200, description = "Tests in run", body = Vec<TestInRun>)))]
+#[utoipa::path(get, path = "/api/v1/runs/{id}/tests", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id"), ListQuery),
+    responses((status = 200, description = "Tests in run", body = Page<TestInRun>)))]
 pub(crate) async fn list_tests(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Vec<TestInRun>>> {
-    let rows = sqlx::query_as::<_, TestInRun>(
-        r#"
-        SELECT t.id, t.case_id, c.external_key, t.latest_status, t.assignee_id, t.position, t.run_id
-        FROM tests t
-        JOIN cases c ON c.id = t.case_id
-        WHERE t.run_id = $1
-        ORDER BY t.position
-        "#,
-    )
-    .bind(id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<TestInRun>>> {
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"
+            SELECT t.id, t.case_id, c.external_key, t.latest_status, t.assignee_id, t.position, t.run_id
+            FROM tests t
+            JOIN cases c ON c.id = t.case_id
+            WHERE t.run_id = $1
+            ORDER BY t.position
+            LIMIT $2 OFFSET $3
+            "#,
+            "SELECT count(*) FROM tests WHERE run_id = $1",
+            id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -371,13 +363,14 @@ pub struct ClusterDetail {
     pub members: Vec<ClusterMemberRecord>,
 }
 
-#[utoipa::path(get, path = "/api/v1/runs/{id}/clusters", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id")),
-    responses( (status = 200, description = "Clusters for the run", body = Vec<ClusterRecord>), (status = 404, description = "Run not found", body = crate::error::ErrorBody) ))]
+#[utoipa::path(get, path = "/api/v1/runs/{id}/clusters", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id"), ListQuery),
+    responses( (status = 200, description = "Clusters for the run", body = Page<ClusterRecord>), (status = 404, description = "Run not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn list_run_clusters(
     State(state): State<AppState>,
     _user: CasesView,
     Path(run_id): Path<Uuid>,
-) -> AppResult<Json<Vec<ClusterRecord>>> {
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<ClusterRecord>>> {
     if sqlx::query_scalar::<_, Uuid>("SELECT id FROM runs WHERE id = $1")
         .bind(run_id)
         .fetch_optional(&state.db)
@@ -386,18 +379,22 @@ pub(crate) async fn list_run_clusters(
     {
         return Err(AppError::NotFound);
     }
-    let rows = sqlx::query_as::<_, ClusterRecord>(
-        r#"
-        SELECT id, run_id, project_id, signature, size, representative_result_id,
-               representative_text, flake_stats, created_at
-        FROM result_clusters WHERE run_id = $1
-        ORDER BY size DESC, signature
-        "#,
-    )
-    .bind(run_id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"
+            SELECT id, run_id, project_id, signature, size, representative_result_id,
+                   representative_text, flake_stats, created_at
+            FROM result_clusters WHERE run_id = $1
+            ORDER BY size DESC, signature
+            LIMIT $2 OFFSET $3
+            "#,
+            "SELECT count(*) FROM result_clusters WHERE run_id = $1",
+            run_id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(get, path = "/api/v1/clusters/{id}", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Cluster id")),

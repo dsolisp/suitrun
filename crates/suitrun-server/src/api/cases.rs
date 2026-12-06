@@ -2,7 +2,6 @@ use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView};
 use chrono::{DateTime, Utc};
 
-use super::clamp_limit;
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct CreateCase {
@@ -117,8 +116,10 @@ pub struct SharedStepCreated {
 #[into_params(parameter_in = Query)]
 pub struct ListCasesQuery {
     pub folder_id: Option<Uuid>,
-    pub limit: Option<i64>,
-    pub offset: Option<i64>,
+    #[serde(default = "super::default_limit")]
+    pub limit: i64,
+    #[serde(default)]
+    pub offset: i64,
 }
 
 pub(crate) async fn cases_list(
@@ -126,8 +127,11 @@ pub(crate) async fn cases_list(
     project_id: Uuid,
     q: ListCasesQuery,
 ) -> AppResult<Page<Case>> {
-    let limit = clamp_limit(q.limit.unwrap_or(50));
-    let offset = q.offset.unwrap_or(0).max(0);
+    let (limit, offset) = ListQuery {
+        limit: q.limit,
+        offset: q.offset,
+    }
+    .bounds();
     let items = sqlx::query_as(
         r#"
         SELECT id, project_id, folder_id, external_key, title, priority, case_type, current_version,
@@ -348,14 +352,24 @@ pub(crate) async fn delete_case(
     delete_id(&state.db, "DELETE FROM cases WHERE id = $1", id).await
 }
 
-#[utoipa::path(get, path = "/api/v1/cases/{id}/versions", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, description = "Versions", body = Vec<CaseVersion>)))]
+#[utoipa::path(get, path = "/api/v1/cases/{id}/versions", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Versions", body = Page<CaseVersion>)))]
 pub(crate) async fn list_case_versions(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Vec<CaseVersion>>> {
-    Ok(Json(list_scoped(&state.db, r#"SELECT id, version, summary, preconditions, created_at FROM case_versions WHERE case_id = $1 ORDER BY version DESC"#, id).await?))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<CaseVersion>>> {
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"SELECT id, version, summary, preconditions, created_at FROM case_versions WHERE case_id = $1 ORDER BY version DESC LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM case_versions WHERE case_id = $1",
+            id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -414,13 +428,14 @@ pub(crate) async fn create_case_version(
     ))
 }
 
-#[utoipa::path(get, path = "/api/v1/cases/{id}/steps", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, description = "Steps", body = Vec<CaseStep>)))]
+#[utoipa::path(get, path = "/api/v1/cases/{id}/steps", tag = "cases", security(("bearer" = [])), params(("id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Steps", body = Page<CaseStep>)))]
 pub(crate) async fn list_case_steps(
     State(state): State<AppState>,
     _user: CasesView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Vec<CaseStep>>> {
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<CaseStep>>> {
     let version_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT cv.id FROM case_versions cv JOIN cases c ON c.id = cv.case_id AND c.current_version = cv.version WHERE c.id = $1"#,
     )
@@ -431,11 +446,13 @@ pub(crate) async fn list_case_steps(
         return Err(AppError::NotFound);
     };
     Ok(Json(
-        sqlx::query_as(
-            r#"SELECT id, position, action, expected, shared_step_id FROM case_steps WHERE case_version_id = $1 ORDER BY position"#,
+        list_scoped_page(
+            &state.db,
+            r#"SELECT id, position, action, expected, shared_step_id FROM case_steps WHERE case_version_id = $1 ORDER BY position LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM case_steps WHERE case_version_id = $1",
+            version_id,
+            q,
         )
-        .bind(version_id)
-        .fetch_all(&state.db)
         .await?,
     ))
 }
@@ -470,14 +487,24 @@ pub struct CreateSharedStep {
     pub content: Value,
 }
 
-#[utoipa::path(get, path = "/api/v1/projects/{project_id}/shared-steps", tag = "shared-steps", security(("bearer" = [])), params(("project_id" = Uuid, Path)),
-    responses((status = 200, description = "Shared steps", body = Vec<SharedStep>)))]
+#[utoipa::path(get, path = "/api/v1/projects/{project_id}/shared-steps", tag = "shared-steps", security(("bearer" = [])), params(("project_id" = Uuid, Path), ListQuery),
+    responses((status = 200, description = "Shared steps", body = Page<SharedStep>)))]
 pub(crate) async fn list_shared_steps(
     State(state): State<AppState>,
     _user: CasesView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Vec<SharedStep>>> {
-    Ok(Json(list_scoped(&state.db, r#"SELECT id, project_id, name, content, updated_at FROM shared_steps WHERE project_id = $1 ORDER BY name"#, project_id).await?))
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<SharedStep>>> {
+    Ok(Json(
+        list_scoped_page(
+            &state.db,
+            r#"SELECT id, project_id, name, content, updated_at FROM shared_steps WHERE project_id = $1 ORDER BY name LIMIT $2 OFFSET $3"#,
+            "SELECT count(*) FROM shared_steps WHERE project_id = $1",
+            project_id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/shared-steps", tag = "shared-steps", security(("bearer" = [])), params(("project_id" = Uuid, Path)), request_body = CreateSharedStep,

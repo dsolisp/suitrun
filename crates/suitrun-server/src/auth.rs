@@ -341,25 +341,29 @@ pub async fn create_api_token(
     ))
 }
 
-#[utoipa::path(get, path = "/api/v1/auth/tokens", tag = "auth", security(("bearer" = [])),
-    responses((status = 200, description = "Own tokens", body = Vec<ApiTokenInfo>)))]
+#[utoipa::path(get, path = "/api/v1/auth/tokens", tag = "auth", security(("bearer" = [])), params(crate::api::ListQuery),
+    responses((status = 200, description = "Own tokens", body = crate::api::Page<ApiTokenInfo>)))]
 pub async fn list_api_tokens(
     State(state): State<AppState>,
     user: AuthUser,
-) -> AppResult<Json<Vec<ApiTokenInfo>>> {
-    let rows = sqlx::query_as::<_, ApiTokenInfo>(
-        r#"
-        SELECT id, name, scopes, created_at, expires_at, revoked_at
-        FROM api_tokens
-        WHERE user_id = $1
-        ORDER BY created_at DESC
-        "#,
-    )
-    .bind(user.id)
-    .fetch_all(&state.db)
-    .await?;
-
-    Ok(Json(rows))
+    axum::extract::Query(q): axum::extract::Query<crate::api::ListQuery>,
+) -> AppResult<Json<crate::api::Page<ApiTokenInfo>>> {
+    Ok(Json(
+        crate::api::list_scoped_page(
+            &state.db,
+            r#"
+            SELECT id, name, scopes, created_at, expires_at, revoked_at
+            FROM api_tokens
+            WHERE user_id = $1
+            ORDER BY created_at DESC
+            LIMIT $2 OFFSET $3
+            "#,
+            "SELECT count(*) FROM api_tokens WHERE user_id = $1",
+            user.id,
+            q,
+        )
+        .await?,
+    ))
 }
 
 #[utoipa::path(delete, path = "/api/v1/auth/tokens/{id}", tag = "auth", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Token id")),

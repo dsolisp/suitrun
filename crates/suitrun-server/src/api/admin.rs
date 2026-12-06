@@ -205,17 +205,20 @@ pub(crate) async fn import_testrail_csv(
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
 }
 
-#[utoipa::path(get, path = "/api/v1/admin/users", tag = "admin", security(("bearer" = [])),
-    responses((status = 200, description = "Users", body = Vec<AdminUser>)))]
+#[utoipa::path(get, path = "/api/v1/admin/users", tag = "admin", security(("bearer" = [])), params(ListQuery),
+    responses((status = 200, description = "Users", body = Page<AdminUser>)))]
 pub(crate) async fn list_users(
     State(state): State<AppState>,
     _user: UsersManage,
-) -> AppResult<Json<Vec<AdminUser>>> {
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<AdminUser>>> {
     Ok(Json(
-        sqlx::query_as(
-            r#"SELECT u.id, u.email, u.display_name, r.name AS role, u.is_active, u.created_at FROM users u JOIN roles r ON r.id = u.global_role_id ORDER BY u.email"#,
+        list_page(
+            &state.db,
+            r#"SELECT u.id, u.email, u.display_name, r.name AS role, u.is_active, u.created_at FROM users u JOIN roles r ON r.id = u.global_role_id ORDER BY u.email LIMIT $1 OFFSET $2"#,
+            "SELECT count(*) FROM users",
+            q,
         )
-        .fetch_all(&state.db)
         .await?,
     ))
 }
@@ -297,7 +300,16 @@ pub(crate) async fn mcp_call(
     Json(body): Json<McpCall>,
 ) -> AppResult<Json<Value>> {
     let value = match body.name.as_str() {
-        "list_projects" => serde_json::to_value(super::projects::projects_list(&state).await?),
+        "list_projects" => serde_json::to_value(
+            super::projects::projects_list(
+                &state,
+                super::ListQuery {
+                    limit: 50,
+                    offset: 0,
+                },
+            )
+            .await?,
+        ),
         "list_cases" => {
             let project_id = mcp_project_id(&body.arguments)?;
             serde_json::to_value(
@@ -306,8 +318,8 @@ pub(crate) async fn mcp_call(
                     project_id,
                     super::cases::ListCasesQuery {
                         folder_id: None,
-                        limit: Some(50),
-                        offset: Some(0),
+                        limit: 50,
+                        offset: 0,
                     },
                 )
                 .await?,

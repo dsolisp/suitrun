@@ -624,6 +624,44 @@ export interface components {
     NamedBody: {
       name: string;
     };
+    Page_AdminUser: {
+      items: {
+          /** Format: date-time */
+          created_at: string;
+          display_name: string;
+          email: string;
+          /** Format: uuid */
+          id: string;
+          is_active: boolean;
+          role: string;
+        }[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_ApiTokenInfo: {
+      items: ({
+          /** Format: date-time */
+          created_at: string;
+          /** Format: date-time */
+          expires_at?: string | null;
+          /** Format: uuid */
+          id: string;
+          name: string;
+          /** Format: date-time */
+          revoked_at?: string | null;
+          scopes: string[];
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
     Page_Case: {
       items: ({
           case_type: string;
@@ -652,6 +690,225 @@ export interface components {
       /** Format: int64 */
       total: number;
     };
+    Page_CaseStep: {
+      items: ({
+          action: string;
+          expected: string;
+          /** Format: uuid */
+          id?: string | null;
+          /** Format: int32 */
+          position: number;
+          /** Format: uuid */
+          shared_step_id?: string | null;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_CaseVersion: {
+      items: {
+          /** Format: date-time */
+          created_at: string;
+          /** Format: uuid */
+          id: string;
+          preconditions: string;
+          summary: string;
+          /** Format: int32 */
+          version: number;
+        }[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_ClusterRecord: {
+      items: ({
+          /** Format: date-time */
+          created_at: string;
+          /** @description Data-only flake summary. Never gates CI. */
+          flake_stats: unknown;
+          /** Format: uuid */
+          id: string;
+          /** Format: uuid */
+          project_id: string;
+          /** Format: uuid */
+          representative_result_id?: string | null;
+          representative_text: string;
+          /** Format: uuid */
+          run_id: string;
+          signature: string;
+          /** Format: int32 */
+          size: number;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_ConfigGroup: {
+      items: {
+          /** Format: uuid */
+          id: string;
+          name: string;
+          /** Format: uuid */
+          project_id: string;
+        }[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_Configuration: {
+      items: {
+          /** Format: uuid */
+          group_id: string;
+          /** Format: uuid */
+          id: string;
+          name: string;
+        }[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_Folder: {
+      items: ({
+          /** Format: uuid */
+          id: string;
+          name: string;
+          /** Format: uuid */
+          parent_id?: string | null;
+          /** Format: int32 */
+          position: number;
+          /** Format: uuid */
+          project_id: string;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_Milestone: {
+      items: ({
+          description: string;
+          /** Format: date */
+          due_on?: string | null;
+          /** Format: uuid */
+          id: string;
+          is_completed: boolean;
+          name: string;
+          /** Format: uuid */
+          parent_id?: string | null;
+          /** Format: uuid */
+          project_id?: string | null;
+          /** Format: date */
+          start_on?: string | null;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_Plan: {
+      items: ({
+          /** Format: date-time */
+          created_at?: string | null;
+          description: string;
+          /** Format: uuid */
+          id: string;
+          /** Format: uuid */
+          milestone_id?: string | null;
+          name: string;
+          /** Format: uuid */
+          project_id?: string | null;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_Project: {
+      items: ({
+          /** Format: int64 */
+          case_counter: number;
+          /** Format: date-time */
+          created_at?: string | null;
+          description: string;
+          /** Format: uuid */
+          id: string;
+          key: string;
+          name: string;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_Requirement: {
+      items: ({
+          case_ids?: string[] | null;
+          description: string;
+          external_key: string;
+          /** Format: uuid */
+          id: string;
+          /** Format: uuid */
+          parent_id?: string | null;
+          /** Format: uuid */
+          project_id?: string | null;
+          title: string;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_ResultArtifactRecord: {
+      items: ({
+          /** Format: int64 */
+          byte_size: number;
+          content_type: string;
+          /** Format: date-time */
+          created_at: string;
+          filename: string;
+          /** Format: uuid */
+          id: string;
+          kind: string;
+          /** Format: uuid */
+          project_id: string;
+          /** Format: uuid */
+          result_id: string;
+          sha256: string;
+          /** Format: uuid */
+          uploaded_by?: string | null;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
     Page_Run: {
       items: ({
           build_label: string;
@@ -669,6 +926,63 @@ export interface components {
           /** Format: int64 */
           test_count?: number | null;
         })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_SharedStep: {
+      items: ({
+          content: unknown;
+          /** Format: uuid */
+          id: string;
+          name: string;
+          /** Format: uuid */
+          project_id: string;
+          /** Format: date-time */
+          updated_at?: string | null;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_TestInRun: {
+      items: ({
+          /** Format: uuid */
+          assignee_id?: string | null;
+          /** Format: uuid */
+          case_id: string;
+          external_key: string;
+          /** Format: uuid */
+          id: string;
+          latest_status: string;
+          /** Format: int32 */
+          position: number;
+          /** Format: uuid */
+          run_id: string;
+        })[];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    Page_Webhook: {
+      items: {
+          /** Format: date-time */
+          created_at: string;
+          events: string[];
+          /** Format: uuid */
+          id: string;
+          is_active: boolean;
+          url: string;
+        }[];
       /** Format: int64 */
       limit: number;
       /** Format: int64 */
@@ -834,8 +1148,14 @@ export interface components {
       type: string;
     };
     SearchOut: {
+      items: components["schemas"]["SearchHit"][];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
       query: string;
-      results: components["schemas"]["SearchHit"][];
+      /** Format: int64 */
+      total: number;
     };
     SharedStep: {
       content: unknown;
@@ -939,11 +1259,17 @@ export type external = Record<string, never>;
 export interface operations {
 
   list_users: {
+    parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
+    };
     responses: {
       /** @description Users */
       200: {
         content: {
-          "application/json": components["schemas"]["AdminUser"][];
+          "application/json": components["schemas"]["Page_AdminUser"];
         };
       };
     };
@@ -1029,11 +1355,17 @@ export interface operations {
     };
   };
   list_api_tokens: {
+    parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
+    };
     responses: {
       /** @description Own tokens */
       200: {
         content: {
-          "application/json": components["schemas"]["ApiTokenInfo"][];
+          "application/json": components["schemas"]["Page_ApiTokenInfo"];
         };
       };
     };
@@ -1136,6 +1468,10 @@ export interface operations {
   };
   list_case_steps: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         id: string;
       };
@@ -1144,7 +1480,7 @@ export interface operations {
       /** @description Steps */
       200: {
         content: {
-          "application/json": components["schemas"]["CaseStep"][];
+          "application/json": components["schemas"]["Page_CaseStep"];
         };
       };
     };
@@ -1172,6 +1508,10 @@ export interface operations {
   };
   list_case_versions: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         id: string;
       };
@@ -1180,7 +1520,7 @@ export interface operations {
       /** @description Versions */
       200: {
         content: {
-          "application/json": components["schemas"]["CaseVersion"][];
+          "application/json": components["schemas"]["Page_CaseVersion"];
         };
       };
     };
@@ -1229,6 +1569,10 @@ export interface operations {
   };
   list_configurations: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         group_id: string;
       };
@@ -1237,7 +1581,7 @@ export interface operations {
       /** @description Configurations */
       200: {
         content: {
-          "application/json": components["schemas"]["Configuration"][];
+          "application/json": components["schemas"]["Page_Configuration"];
         };
       };
     };
@@ -1443,11 +1787,17 @@ export interface operations {
     };
   };
   list_projects: {
+    parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
+    };
     responses: {
       /** @description Project list */
       200: {
         content: {
-          "application/json": components["schemas"]["Project"][];
+          "application/json": components["schemas"]["Page_Project"];
         };
       };
     };
@@ -1562,6 +1912,10 @@ export interface operations {
   };
   list_config_groups: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         project_id: string;
       };
@@ -1570,7 +1924,7 @@ export interface operations {
       /** @description Groups */
       200: {
         content: {
-          "application/json": components["schemas"]["ConfigGroup"][];
+          "application/json": components["schemas"]["Page_ConfigGroup"];
         };
       };
     };
@@ -1597,6 +1951,10 @@ export interface operations {
   };
   list_folders: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         project_id: string;
       };
@@ -1605,7 +1963,7 @@ export interface operations {
       /** @description Folders */
       200: {
         content: {
-          "application/json": components["schemas"]["Folder"][];
+          "application/json": components["schemas"]["Page_Folder"];
         };
       };
     };
@@ -1632,6 +1990,10 @@ export interface operations {
   };
   list_milestones: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         project_id: string;
       };
@@ -1640,7 +2002,7 @@ export interface operations {
       /** @description Milestones */
       200: {
         content: {
-          "application/json": components["schemas"]["Milestone"][];
+          "application/json": components["schemas"]["Page_Milestone"];
         };
       };
     };
@@ -1667,6 +2029,10 @@ export interface operations {
   };
   list_plans: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         project_id: string;
       };
@@ -1675,7 +2041,7 @@ export interface operations {
       /** @description Plans */
       200: {
         content: {
-          "application/json": components["schemas"]["Plan"][];
+          "application/json": components["schemas"]["Page_Plan"];
         };
       };
     };
@@ -1717,6 +2083,10 @@ export interface operations {
   };
   list_requirements: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         project_id: string;
       };
@@ -1725,7 +2095,7 @@ export interface operations {
       /** @description Requirements */
       200: {
         content: {
-          "application/json": components["schemas"]["Requirement"][];
+          "application/json": components["schemas"]["Page_Requirement"];
         };
       };
     };
@@ -1795,6 +2165,10 @@ export interface operations {
   };
   list_shared_steps: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         project_id: string;
       };
@@ -1803,7 +2177,7 @@ export interface operations {
       /** @description Shared steps */
       200: {
         content: {
-          "application/json": components["schemas"]["SharedStep"][];
+          "application/json": components["schemas"]["Page_SharedStep"];
         };
       };
     };
@@ -1830,6 +2204,10 @@ export interface operations {
   };
   list_webhooks: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         project_id: string;
       };
@@ -1838,7 +2216,7 @@ export interface operations {
       /** @description Webhooks */
       200: {
         content: {
-          "application/json": components["schemas"]["Webhook"][];
+          "application/json": components["schemas"]["Page_Webhook"];
         };
       };
     };
@@ -1972,6 +2350,10 @@ export interface operations {
   };
   list_result_artifacts: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         /** @description Result id */
         id: string;
@@ -1981,7 +2363,7 @@ export interface operations {
       /** @description Artifacts for the result */
       200: {
         content: {
-          "application/json": components["schemas"]["ResultArtifactRecord"][];
+          "application/json": components["schemas"]["Page_ResultArtifactRecord"];
         };
       };
       /** @description Result not found */
@@ -2101,6 +2483,10 @@ export interface operations {
   };
   list_run_clusters: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         /** @description Run id */
         id: string;
@@ -2110,7 +2496,7 @@ export interface operations {
       /** @description Clusters for the run */
       200: {
         content: {
-          "application/json": components["schemas"]["ClusterRecord"][];
+          "application/json": components["schemas"]["Page_ClusterRecord"];
         };
       };
       /** @description Run not found */
@@ -2178,6 +2564,10 @@ export interface operations {
   };
   list_tests: {
     parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
       path: {
         /** @description Run id */
         id: string;
@@ -2187,7 +2577,7 @@ export interface operations {
       /** @description Tests in run */
       200: {
         content: {
-          "application/json": components["schemas"]["TestInRun"][];
+          "application/json": components["schemas"]["Page_TestInRun"];
         };
       };
     };
@@ -2195,10 +2585,10 @@ export interface operations {
   search: {
     parameters: {
       query: {
-        /** @description Search query */
         q: string;
-        /** @description Optional project filter */
         project_id?: string;
+        limit?: number;
+        offset?: number;
       };
     };
     responses: {
