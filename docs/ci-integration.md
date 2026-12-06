@@ -136,4 +136,4 @@ curl -sS -X PUT "$SUITRUN_URL/api/v1/runs/$SUITRUN_RUN_ID" \
   -d '{"status":"closed"}'
 ```
 
-The job is processed by a separate worker process (`suitrun worker`), including the `worker` service in Docker Compose. Run it locally with `cargo run -p suitrun -- worker`. A repeated close while the job is still `pending` or `running` does not enqueue a second one. The current `triage` handler records that the run is ready; clustering runs in a later release.
+The job is processed by a separate worker process (`suitrun worker`), including the `worker` service in Docker Compose. Run it locally with `cargo run -p suitrun -- worker`. A repeated close while the job is still `pending` or `running` does not enqueue a second one. The `triage` handler normalizes stacks, writes `error_signature`, upserts `result_clusters` / `result_cluster_members`, and stores flake stats (data only; nothing is skipped or quarantined). Read clusters with `GET /api/v1/runs/{id}/clusters` and `GET /api/v1/clusters/{id}`.

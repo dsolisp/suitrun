@@ -152,7 +152,7 @@ curl -sS -X PUT "$SUITRUN_URL/api/v1/runs/$RUN_ID" \
   -d '{"status":"closed"}'
 ```
 
-A second close while that job is `pending` or `running` does not insert another row. The handler checks `payload.run_id` and writes an audit event that the run is ready. Clustering is a later change. Unknown kinds are marked `failed`. A retryable handler error is stored on `last_error` and the job is claimed again after 2s, 4s, 8s, then 16s. The fifth failure is terminal.
+A second close while that job is `pending` or `running` does not insert another row. The `triage` handler normalizes failure stacks, writes `error_signature`, upserts clusters, and stores flake stats (data only). Read them with `GET /api/v1/runs/{id}/clusters` and `GET /api/v1/clusters/{id}`. Unknown kinds are marked `failed`. A retryable handler error is stored on `last_error` and the job is claimed again after 2s, 4s, 8s, then 16s. The fifth failure is terminal.
 
 ## Backup
 

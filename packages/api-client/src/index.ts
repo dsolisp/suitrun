@@ -198,6 +198,15 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
           ? { 'Idempotency-Key': headers.idempotencyKey }
           : undefined,
       }),
+
+    listRunClusters: (runId: string) =>
+      request<unknown[]>(options, `/api/v1/runs/${runId}/clusters`),
+
+    getCluster: (clusterId: string) =>
+      request<{ cluster: unknown; members: unknown[] }>(
+        options,
+        `/api/v1/clusters/${clusterId}`,
+      ),
   }
 }
 

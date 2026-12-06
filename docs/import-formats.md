@@ -56,9 +56,11 @@ Maps `classname.name` → `case_external_key` and `name` → `case_title` (fallb
 
 `comment` is a short summary (`type: message`, otherwise the first line). The stack and logs are not copied into `comment`. Suite-level `system-out` / `system-err` are ignored. A skipped testcase is imported as `blocked`, with the skip message as `comment`.
 
-Each text field in `raw_failure` is capped at 64 KiB. Longer text is cut and ends with `…[truncated]`. The CLI does not redact secrets and does not compute `error_signature`.
+Each text field in `raw_failure` is capped at 64 KiB. Longer text is cut and ends with `…[truncated]`. The API redacts common secrets in `raw_failure` before storage and fills `error_signature` for failed results when the client omits it. The triage job recomputes signatures when clustering a closed run.
 
-A testcase property named `attempt` is sent as-is (1 = first run). A property named `retry` is 0-based and stored as `attempt = retry + 1`. An explicit `attempt` wins when both are present. Surefire `<rerunFailure>` / `<flakyFailure>` are not split into extra rows; put `attempt` or `retry` on the testcase, or use the Playwright importer for one row per retry.
+A testcase property named `attempt` is sent as-is (1 = first run). A property named `retry` is 0-based and stored as `attempt = retry + 1`. An explicit `attempt` wins when both are present.
+
+Surefire `<flakyFailure>` / `<flakyError>` / `<rerunFailure>` / `<rerunError>` become separate failed result rows with `attempt` 1..N. The primary `<failure>` / `<error>` (or a final pass when only flaky elements are present) is attempt N+1. When those elements are present they override a testcase `attempt` / `retry` property for numbering.
 
 Optional context flags apply to every row. Per-test `attempt` / `retry` overrides `--attempt`.
 
@@ -163,7 +165,7 @@ suitrun-cli results upload-artifact \
 | `branch` | string | Branch or ref |
 | `attempt` | integer | Retry number. `1` is the first execution. `0` is accepted. Negative values are rejected. |
 | `raw_failure` | object | `{ "type", "message", "stack", "stdout", "stderr" }`. This is the runner payload, separate from the human `comment`. |
-| `error_signature` | string | Optional fingerprint. Clustering fills this later when the client omits it. |
+| `error_signature` | string | Optional fingerprint. When omitted on a failed result with `raw_failure`, the API fills a normalized signature on ingest. The triage job recomputes it when clustering. |
 
 `GET /api/v1/results/{id}` returns the stored row, including those fields.
 

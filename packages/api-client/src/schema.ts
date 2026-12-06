@@ -27,6 +27,9 @@ export interface paths {
   "/api/v1/cases/{id}/steps": {
     put: operations["replace_steps_doc"];
   };
+  "/api/v1/clusters/{id}": {
+    get: operations["get_cluster_doc"];
+  };
   "/api/v1/health": {
     get: operations["health_doc"];
   };
@@ -68,6 +71,9 @@ export interface paths {
   "/api/v1/results/{id}/artifacts/{artifact_id}": {
     get: operations["download_result_artifact_doc"];
     delete: operations["delete_result_artifact_doc"];
+  };
+  "/api/v1/runs/{id}/clusters": {
+    get: operations["list_run_clusters_doc"];
   };
   "/api/v1/runs/{id}/results/bulk": {
     post: operations["bulk_results_doc"];
@@ -167,6 +173,39 @@ export interface components {
       expected?: string;
       /** Format: uuid */
       shared_step_id?: string | null;
+    };
+    ClusterDetail: {
+      cluster: components["schemas"]["ClusterRecord"];
+      members: components["schemas"]["ClusterMemberRecord"][];
+    };
+    ClusterMemberRecord: {
+      /** Format: int32 */
+      attempt?: number | null;
+      case_title: string;
+      error_signature?: string | null;
+      /** Format: uuid */
+      result_id: string;
+      status: string;
+      /** Format: uuid */
+      test_id: string;
+    };
+    ClusterRecord: {
+      /** Format: date-time */
+      created_at: string;
+      /** @description Data-only flake summary. Never gates CI. */
+      flake_stats: unknown;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      project_id: string;
+      /** Format: uuid */
+      representative_result_id?: string | null;
+      representative_text: string;
+      /** Format: uuid */
+      run_id: string;
+      signature: string;
+      /** Format: int32 */
+      size: number;
     };
     CreateApiTokenRequest: {
       name?: string;
@@ -454,6 +493,28 @@ export interface operations {
       /** @description Steps replaced */
       200: {
         content: never;
+      };
+    };
+  };
+  get_cluster_doc: {
+    parameters: {
+      path: {
+        /** @description Cluster id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Cluster with members */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ClusterDetail"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
       };
     };
   };
@@ -755,6 +816,28 @@ export interface operations {
         content: never;
       };
       /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  list_run_clusters_doc: {
+    parameters: {
+      path: {
+        /** @description Run id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Clusters for the run */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ClusterRecord"][];
+        };
+      };
+      /** @description Run not found */
       404: {
         content: {
           "application/json": components["schemas"]["ErrorBody"];

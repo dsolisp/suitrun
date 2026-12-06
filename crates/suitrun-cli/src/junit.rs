@@ -20,6 +20,8 @@ struct OpenCase {
     status: &'static str,
     parts: Vec<FailurePart>,
     current: Option<FailurePart>,
+    priors: Vec<FailurePart>,
+    prior: bool,
     stdout: String,
     stderr: String,
     attempt: Option<i32>,
@@ -36,6 +38,8 @@ impl OpenCase {
             status: "passed",
             parts: Vec::new(),
             current: None,
+            priors: Vec::new(),
+            prior: false,
             stdout: String::new(),
             stderr: String::new(),
             attempt: None,
@@ -45,6 +49,10 @@ impl OpenCase {
     }
 }
 
+fn is_prior(tag: &str) -> bool {
+    matches!(tag, "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError")
+}
+
 #[derive(Clone, Copy)]
 enum Capture {
     Stack,
@@ -52,8 +60,7 @@ enum Capture {
     Stderr,
 }
 
-/// Map each `<testcase>` to one result. Failure type, message, stack, and
-/// system-out/err stay in `raw_failure`. `comment` is a short summary.
+/// Map each `<testcase>` to results. Surefire flaky/rerun elements are separate attempts.
 pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -78,6 +85,15 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
                         if let Some(current) = open.as_mut() {
                             current.status = "failed";
                             flush_part(current);
+                            current.prior = false;
+                            current.current = Some(part_from_attrs(&attr_pairs(&e)));
+                            capture.push(Capture::Stack);
+                        }
+                    }
+                    tag if is_prior(tag) => {
+                        if let Some(current) = open.as_mut() {
+                            flush_part(current);
+                            current.prior = true;
                             current.current = Some(part_from_attrs(&attr_pairs(&e)));
                             capture.push(Capture::Stack);
                         }
@@ -109,15 +125,19 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
                     "testcase" => {
                         let mut current = OpenCase::new();
                         apply_testcase_attrs(&mut current, &attrs);
-                        if let Some(case) = finish_case(&current) {
-                            cases.push(case);
-                        }
+                        cases.extend(finish_cases(&current));
                     }
                     "failure" | "error" => {
                         if let Some(current) = open.as_mut() {
                             current.status = "failed";
                             flush_part(current);
                             current.parts.push(part_from_attrs(&attrs));
+                        }
+                    }
+                    tag if is_prior(tag) => {
+                        if let Some(current) = open.as_mut() {
+                            flush_part(current);
+                            current.priors.push(part_from_attrs(&attrs));
                         }
                     }
                     "skipped" => {
@@ -155,13 +175,18 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
                             flush_part(current);
                         }
                     }
+                    tag if is_prior(tag) => {
+                        pop_capture(&mut capture, Capture::Stack);
+                        if let Some(current) = open.as_mut() {
+                            current.prior = true;
+                            flush_part(current);
+                        }
+                    }
                     "system-out" => pop_capture(&mut capture, Capture::Stdout),
                     "system-err" => pop_capture(&mut capture, Capture::Stderr),
                     "testcase" => {
                         if let Some(current) = open.take() {
-                            if let Some(case) = finish_case(&current) {
-                                cases.push(case);
-                            }
+                            cases.extend(finish_cases(&current));
                         }
                         capture.clear();
                     }
@@ -176,6 +201,43 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
     }
 
     Ok(cases)
+}
+
+fn finish_cases(open: &OpenCase) -> Vec<ParsedCase> {
+    let Some(mut primary) = finish_case(open) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (i, part) in open.priors.iter().enumerate() {
+        let mut raw = RawFailure {
+            failure_type: part.failure_type.clone(),
+            message: part.message.clone(),
+            stack: blank_to_none(&part.stack),
+            stdout: None,
+            stderr: None,
+        };
+        raw.cap();
+        let raw = (!raw.is_empty()).then_some(raw);
+        out.push(ParsedCase {
+            external_key: primary.external_key.clone(),
+            title: primary.title.clone(),
+            status: "failed".into(),
+            comment: readable_comment(
+                raw.as_ref().and_then(|r| r.failure_type.as_deref()),
+                raw.as_ref().and_then(|r| r.message.as_deref()),
+                raw.as_ref().and_then(|r| r.stack.as_deref()),
+            ),
+            elapsed_ms: None,
+            attempt: Some((i as i32) + 1),
+            raw_failure: raw,
+            artifacts: Vec::new(),
+        });
+    }
+    if !open.priors.is_empty() {
+        primary.attempt = Some((open.priors.len() as i32) + 1);
+    }
+    out.push(primary);
+    out
 }
 
 fn finish_case(open: &OpenCase) -> Option<ParsedCase> {
@@ -257,8 +319,13 @@ fn raw_failure(open: &OpenCase) -> Option<RawFailure> {
 
 fn flush_part(current: &mut OpenCase) {
     if let Some(part) = current.current.take() {
-        current.parts.push(part);
+        if current.prior {
+            current.priors.push(part);
+        } else {
+            current.parts.push(part);
+        }
     }
+    current.prior = false;
 }
 
 fn append_text(open: Option<&mut OpenCase>, capture: Option<Capture>, text: &str) {
@@ -509,5 +576,25 @@ line two of the stack</ns2:failure>
         let cases = parse_junit_xml(xml).unwrap();
         assert_eq!(cases[0].attempt, Some(7));
         assert_eq!(cases[0].comment, "AssertionError: x");
+    }
+
+    #[test]
+    fn surefire_priors_become_separate_attempts() {
+        let xml = r#"<?xml version="1.0"?><testsuite>
+          <testcase classname="F" name="flaky">
+            <flakyFailure message="a" type="Error">at F.java:1</flakyFailure>
+            <flakyError message="b" type="Error"/>
+          </testcase>
+          <testcase classname="R" name="rerun">
+            <rerunFailure message="one" type="AssertionError"/>
+            <failure message="two" type="AssertionError"/>
+          </testcase>
+        </testsuite>"#;
+        let cases = parse_junit_xml(xml).unwrap();
+        assert_eq!(
+            cases.iter().map(|c| (c.status.as_str(), c.attempt)).collect::<Vec<_>>(),
+            [("failed", Some(1)), ("failed", Some(2)), ("passed", Some(3)),
+             ("failed", Some(1)), ("failed", Some(2))]
+        );
     }
 }

@@ -86,6 +86,8 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}", get(get_run).put(update_run))
         .route("/runs/{id}/events", get(run_events_sse))
         .route("/runs/{id}/tests", get(list_tests))
+        .route("/runs/{id}/clusters", get(list_run_clusters))
+        .route("/clusters/{id}", get(get_cluster))
         .route("/tests/{id}/results", post(create_result))
         .route("/runs/{id}/results/bulk", post(bulk_ingest_results))
         .merge(result_evidence_router())
@@ -1505,6 +1507,7 @@ fn evidence_write(
     branch: Option<String>,
     attempt: Option<i32>,
     raw_failure: Option<&RawFailure>,
+    status: &str,
 ) -> AppResult<EvidenceWrite> {
     if let Some(attempt) = attempt {
         if attempt < 0 {
@@ -1513,12 +1516,20 @@ fn evidence_write(
             ));
         }
     }
-    let raw_failure = raw_failure
+    let redacted = raw_failure.map(crate::triage::redact_raw_failure);
+    let mut signature = blank_to_none(error_signature);
+    if signature.is_none() && status == "failed" {
+        if let Some(raw) = redacted.as_ref() {
+            signature = crate::triage::signature_from_raw(raw);
+        }
+    }
+    let raw_failure = redacted
+        .as_ref()
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| AppError::BadRequest(format!("raw_failure: {e}")))?;
     Ok(EvidenceWrite {
-        error_signature: blank_to_none(error_signature),
+        error_signature: signature,
         env: blank_to_none(env),
         commit_sha: blank_to_none(commit_sha),
         branch: blank_to_none(branch),
@@ -1541,6 +1552,7 @@ async fn create_result(
         body.branch.clone(),
         body.attempt,
         body.raw_failure.as_ref(),
+        &body.status,
     )?;
     let row: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT t.run_id, r.project_id FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = $1",
@@ -3358,6 +3370,105 @@ async fn mcp_call(
         }
         other => Err(AppError::BadRequest(format!("unknown tool: {other}"))),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Triage clusters (issue #7)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ClusterRecord {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub project_id: Uuid,
+    pub signature: String,
+    pub size: i32,
+    pub representative_result_id: Option<Uuid>,
+    pub representative_text: String,
+    /// Data-only flake summary. Never gates CI.
+    pub flake_stats: serde_json::Value,
+    pub created_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ClusterMemberRecord {
+    pub result_id: Uuid,
+    pub test_id: Uuid,
+    pub case_title: String,
+    pub status: String,
+    pub attempt: Option<i32>,
+    pub error_signature: Option<String>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClusterDetail {
+    pub cluster: ClusterRecord,
+    pub members: Vec<ClusterMemberRecord>,
+}
+
+async fn list_run_clusters(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(run_id): Path<Uuid>,
+) -> AppResult<Json<Vec<ClusterRecord>>> {
+    user.require("cases.view")?;
+    if sqlx::query_scalar::<_, Uuid>("SELECT id FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_optional(&state.db)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::NotFound);
+    }
+    let rows = sqlx::query_as::<_, ClusterRecord>(
+        r#"
+        SELECT id, run_id, project_id, signature, size, representative_result_id,
+               representative_text, flake_stats, created_at
+        FROM result_clusters WHERE run_id = $1
+        ORDER BY size DESC, signature
+        "#,
+    )
+    .bind(run_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn get_cluster(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<ClusterDetail>> {
+    user.require("cases.view")?;
+    let Some(cluster) = sqlx::query_as::<_, ClusterRecord>(
+        r#"
+        SELECT id, run_id, project_id, signature, size, representative_result_id,
+               representative_text, flake_stats, created_at
+        FROM result_clusters WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    else {
+        return Err(AppError::NotFound);
+    };
+    let members = sqlx::query_as::<_, ClusterMemberRecord>(
+        r#"
+        SELECT r.id AS result_id, r.test_id, c.title AS case_title,
+               r.status, r.attempt, r.error_signature
+        FROM result_cluster_members m
+        JOIN results r ON r.id = m.result_id
+        JOIN tests t ON t.id = r.test_id
+        JOIN cases c ON c.id = t.case_id
+        WHERE m.cluster_id = $1
+        ORDER BY r.created_at, r.id
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(ClusterDetail { cluster, members }))
 }
 
 #[cfg(test)]

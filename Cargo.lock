@@ -2411,6 +2411,7 @@ dependencies = [
  "mime_guess",
  "quick-xml",
  "rand 0.8.8",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
