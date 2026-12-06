@@ -66,7 +66,7 @@ pub struct CreateApiTokenResponse {
     pub token: String,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ApiTokenInfo {
     pub id: Uuid,
     pub name: String,
@@ -289,9 +289,7 @@ impl FromRequestParts<AppState> for AuthUser {
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .ok_or(AppError::Unauthorized)?;
-        let bearer = auth
-            .strip_prefix("Bearer ")
-            .ok_or(AppError::Unauthorized)?;
+        let bearer = auth.strip_prefix("Bearer ").ok_or(AppError::Unauthorized)?;
         user_from_bearer(state, bearer).await
     }
 }
@@ -311,8 +309,8 @@ pub async fn create_api_token(
     } else {
         body.scopes.clone()
     };
-    let scopes = validate_requested_scopes(&requested, &user.permissions)
-        .map_err(AppError::BadRequest)?;
+    let scopes =
+        validate_requested_scopes(&requested, &user.permissions).map_err(AppError::BadRequest)?;
 
     let raw = random_token();
     let token_hash = hash_token(&raw);
@@ -345,14 +343,7 @@ pub async fn list_api_tokens(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> AppResult<Json<Vec<ApiTokenInfo>>> {
-    let rows: Vec<(
-        Uuid,
-        String,
-        Vec<String>,
-        chrono::DateTime<Utc>,
-        Option<chrono::DateTime<Utc>>,
-        Option<chrono::DateTime<Utc>>,
-    )> = sqlx::query_as(
+    let rows = sqlx::query_as::<_, ApiTokenInfo>(
         r#"
         SELECT id, name, scopes, created_at, expires_at, revoked_at
         FROM api_tokens
@@ -364,20 +355,7 @@ pub async fn list_api_tokens(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.into_iter()
-            .map(
-                |(id, name, scopes, created_at, expires_at, revoked_at)| ApiTokenInfo {
-                    id,
-                    name,
-                    scopes,
-                    created_at,
-                    expires_at,
-                    revoked_at,
-                },
-            )
-            .collect(),
-    ))
+    Ok(Json(rows))
 }
 
 pub async fn revoke_api_token(
@@ -409,7 +387,9 @@ macro_rules! perm {
         pub struct $ty(pub AuthUser);
         impl Deref for $ty {
             type Target = AuthUser;
-            fn deref(&self) -> &AuthUser { &self.0 }
+            fn deref(&self) -> &AuthUser {
+                &self.0
+            }
         }
         impl FromRequestParts<AppState> for $ty {
             type Rejection = AppError;
@@ -433,4 +413,3 @@ perm!(RequirementsManage, "requirements.manage");
 perm!(IntegrationsManage, "integrations.manage");
 perm!(ReportsView, "reports.view");
 perm!(UsersManage, "users.manage");
-

@@ -1,4 +1,3 @@
-#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesView, ProjectManage, RequirementsManage, RunsManage};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -6,54 +5,101 @@ use chrono::{DateTime, NaiveDate, Utc};
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreatePlan {
     name: String,
-    #[serde(default)] description: String,
+    #[serde(default)]
+    description: String,
     milestone_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Plan {
-    pub id: Uuid, #[serde(skip_serializing_if = "Option::is_none")] pub project_id: Option<Uuid>,
-    pub name: String, pub description: String, pub milestone_id: Option<Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub created_at: Option<DateTime<Utc>>,
+    pub id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    pub name: String,
+    pub description: String,
+    pub milestone_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct PlanCreated { pub id: Uuid, pub name: String, pub project_id: Uuid, }
+pub struct PlanCreated {
+    pub id: Uuid,
+    pub name: String,
+    pub project_id: Uuid,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct ConfigGroup { pub id: Uuid, pub name: String, pub project_id: Uuid, }
+pub struct ConfigGroup {
+    pub id: Uuid,
+    pub name: String,
+    pub project_id: Uuid,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct ConfigGroupCreated { pub id: Uuid, pub name: String, }
+pub struct ConfigGroupCreated {
+    pub id: Uuid,
+    pub name: String,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct Configuration { pub id: Uuid, pub name: String, pub group_id: Uuid, }
+pub struct Configuration {
+    pub id: Uuid,
+    pub name: String,
+    pub group_id: Uuid,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct ConfigurationCreated { pub id: Uuid, pub name: String, pub group_id: Uuid, }
+pub struct ConfigurationCreated {
+    pub id: Uuid,
+    pub name: String,
+    pub group_id: Uuid,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Milestone {
-    pub id: Uuid, #[serde(skip_serializing_if = "Option::is_none")] pub project_id: Option<Uuid>,
-    pub name: String, pub description: String, pub is_completed: bool, pub parent_id: Option<Uuid>,
-    pub start_on: Option<NaiveDate>, pub due_on: Option<NaiveDate>,
+    pub id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    pub name: String,
+    pub description: String,
+    pub is_completed: bool,
+    pub parent_id: Option<Uuid>,
+    pub start_on: Option<NaiveDate>,
+    pub due_on: Option<NaiveDate>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct MilestoneCreated { pub id: Uuid, pub name: String, pub project_id: Uuid, }
+pub struct MilestoneCreated {
+    pub id: Uuid,
+    pub name: String,
+    pub project_id: Uuid,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Requirement {
-    pub id: Uuid, #[serde(skip_serializing_if = "Option::is_none")] pub project_id: Option<Uuid>,
-    pub external_key: String, pub title: String, pub description: String, pub parent_id: Option<Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub case_ids: Option<Vec<Uuid>>,
+    pub id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    pub external_key: String,
+    pub title: String,
+    pub description: String,
+    pub parent_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub case_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct RequirementCreated { pub id: Uuid, pub external_key: String, pub title: String, }
+pub struct RequirementCreated {
+    pub id: Uuid,
+    pub external_key: String,
+    pub title: String,
+}
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct LinkedCount { pub linked: usize, }
+pub struct LinkedCount {
+    pub linked: usize,
+}
 
 pub(crate) async fn list_plans(
     State(state): State<AppState>,
@@ -183,7 +229,8 @@ pub(crate) async fn create_configuration(
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateMilestone {
     name: String,
-    #[serde(default)] description: String,
+    #[serde(default)]
+    description: String,
     parent_id: Option<Uuid>,
     start_on: Option<NaiveDate>,
     due_on: Option<NaiveDate>,
@@ -268,7 +315,8 @@ pub(crate) async fn update_milestone(
 pub(crate) struct CreateRequirement {
     external_key: String,
     title: String,
-    #[serde(default)] description: String,
+    #[serde(default)]
+    description: String,
     parent_id: Option<Uuid>,
 }
 

@@ -1,4 +1,3 @@
-#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView, ResultsEdit};
 use axum::extract::Multipart;
@@ -33,7 +32,7 @@ pub struct RawFailure {
 }
 
 /// Stored result, including evidence columns added for triage.
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ResultRecord {
     pub id: Uuid,
     pub test_id: Uuid,
@@ -50,7 +49,51 @@ pub struct ResultRecord {
     pub branch: Option<String>,
     /// Retry number. `1` is the first execution; `0` is accepted.
     pub attempt: Option<i32>,
-    #[sqlx(json)] pub raw_failure: Option<RawFailure>,
+    pub raw_failure: Option<RawFailure>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ResultRow {
+    id: Uuid,
+    test_id: Uuid,
+    status: String,
+    comment: String,
+    elapsed_ms: Option<i32>,
+    reporter_id: Option<Uuid>,
+    created_at: chrono::DateTime<Utc>,
+    error_signature: Option<String>,
+    env: Option<String>,
+    commit_sha: Option<String>,
+    branch: Option<String>,
+    attempt: Option<i32>,
+    raw_failure: Option<serde_json::Value>,
+}
+
+impl ResultRow {
+    fn into_record(self) -> AppResult<ResultRecord> {
+        let raw_failure = match self.raw_failure {
+            Some(value) if !value.is_null() => Some(
+                serde_json::from_value(value)
+                    .map_err(|e| AppError::Anyhow(anyhow::anyhow!("stored raw_failure: {e}")))?,
+            ),
+            _ => None,
+        };
+        Ok(ResultRecord {
+            id: self.id,
+            test_id: self.test_id,
+            status: self.status,
+            comment: self.comment,
+            elapsed_ms: self.elapsed_ms,
+            reporter_id: self.reporter_id,
+            created_at: self.created_at,
+            error_signature: self.error_signature,
+            env: self.env,
+            commit_sha: self.commit_sha,
+            branch: self.branch,
+            attempt: self.attempt,
+            raw_failure,
+        })
+    }
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -70,17 +113,24 @@ pub struct ResultArtifactRecord {
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct CreateResult {
     pub status: String,
-    #[serde(default)] pub comment: String,
+    #[serde(default)]
+    pub comment: String,
     pub elapsed_ms: Option<i32>,
     /// Optional fingerprint. Clustering fills this later when omitted.
-    #[serde(default)] pub error_signature: Option<String>,
+    #[serde(default)]
+    pub error_signature: Option<String>,
     /// Environment name. A formal environments table is deferred.
-    #[serde(default)] pub env: Option<String>,
-    #[serde(default)] pub commit_sha: Option<String>,
-    #[serde(default)] pub branch: Option<String>,
+    #[serde(default)]
+    pub env: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
     /// Retry number. `1` is the first execution. Negative values are rejected.
-    #[serde(default)] pub attempt: Option<i32>,
-    #[serde(default)] pub raw_failure: Option<RawFailure>,
+    #[serde(default)]
+    pub attempt: Option<i32>,
+    #[serde(default)]
+    pub raw_failure: Option<RawFailure>,
 }
 
 pub(crate) struct EvidenceWrite {
@@ -142,7 +192,10 @@ fn evidence_write(
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct TestRunProject { run_id: Uuid, project_id: Uuid, }
+struct TestRunProject {
+    run_id: Uuid,
+    project_id: Uuid,
+}
 
 pub(crate) async fn create_result(
     State(state): State<AppState>,
@@ -223,7 +276,7 @@ pub(crate) async fn create_result(
 }
 
 pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultRecord> {
-    sqlx::query_as::<_, ResultRecord>(
+    let row: Option<ResultRow> = sqlx::query_as(
         r#"
         SELECT id, test_id, status, comment, elapsed_ms, reporter_id, created_at,
                error_signature, env, commit_sha, branch, attempt, raw_failure
@@ -233,8 +286,8 @@ pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultR
     )
     .bind(id)
     .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::NotFound)
+    .await?;
+    row.ok_or(AppError::NotFound)?.into_record()
 }
 
 pub(crate) async fn get_result(
@@ -251,24 +304,33 @@ pub struct BulkResultItem {
     pub case_external_key: Option<String>,
     pub case_title: Option<String>,
     pub status: String,
-    #[serde(default)] pub comment: String,
+    #[serde(default)]
+    pub comment: String,
     pub elapsed_ms: Option<i32>,
     /// Optional fingerprint. Clustering fills this later when omitted.
-    #[serde(default)] pub error_signature: Option<String>,
+    #[serde(default)]
+    pub error_signature: Option<String>,
     /// Environment name.
-    #[serde(default)] pub env: Option<String>,
-    #[serde(default)] pub commit_sha: Option<String>,
-    #[serde(default)] pub branch: Option<String>,
+    #[serde(default)]
+    pub env: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
     /// Retry number. `1` is the first execution. Negative values are rejected.
-    #[serde(default)] pub attempt: Option<i32>,
-    #[serde(default)] pub raw_failure: Option<RawFailure>,
+    #[serde(default)]
+    pub attempt: Option<i32>,
+    #[serde(default)]
+    pub raw_failure: Option<RawFailure>,
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct BulkResults {
-    #[serde(default)] pub dry_run: bool,
+    #[serde(default)]
+    pub dry_run: bool,
     /// Fixed strategy: external_key_then_title
-    #[serde(default = "default_match_strategy")] pub r#match: String,
+    #[serde(default = "default_match_strategy")]
+    pub r#match: String,
     pub results: Vec<BulkResultItem>,
 }
 
@@ -277,10 +339,17 @@ fn default_match_strategy() -> String {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct IdKey { id: Uuid, external_key: String, }
+struct IdKey {
+    id: Uuid,
+    external_key: String,
+}
 
 #[derive(Debug, sqlx::FromRow)]
-struct IdempotencyRow { body_hash: String, response: Value, created_at: DateTime<Utc>, }
+struct IdempotencyRow {
+    body_hash: String,
+    response: Value,
+    created_at: DateTime<Utc>,
+}
 
 async fn resolve_test_id(
     state: &AppState,
@@ -522,10 +591,20 @@ pub(crate) async fn result_project_id(state: &AppState, result_id: Uuid) -> AppR
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct StoredFile { filename: String, content_type: String, storage_key: String, }
+struct StoredFile {
+    filename: String,
+    content_type: String,
+    storage_key: String,
+}
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct AttachmentCreated { pub id: Uuid, pub filename: String, pub content_type: String, pub byte_size: i64, pub sha256: String, }
+pub struct AttachmentCreated {
+    pub id: Uuid,
+    pub filename: String,
+    pub content_type: String,
+    pub byte_size: i64,
+    pub sha256: String,
+}
 
 pub(crate) async fn upload_result_artifact(
     State(state): State<AppState>,

@@ -1,13 +1,13 @@
-#![cfg_attr(rustfmt, rustfmt::skip)]
 use axum::extract::{DefaultBodyLimit, State};
+use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::{
-    create_api_token, list_api_tokens, login, revoke_api_token, AuthUser, LoginRequest, LoginResponse,
+    AuthUser, LoginRequest, LoginResponse, create_api_token, list_api_tokens, login,
+    revoke_api_token,
 };
 use crate::error::AppResult;
 use crate::openapi::HealthResponse;
@@ -30,10 +30,18 @@ pub use results::{
 pub use runs::{ClusterDetail, ClusterMemberRecord, ClusterRecord};
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct Page<T> { pub items: Vec<T>, pub total: i64, pub limit: i64, pub offset: i64, }
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct IdUpdated { pub id: Uuid, pub updated: bool, }
+pub struct IdUpdated {
+    pub id: Uuid,
+    pub updated: bool,
+}
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ListQuery {
@@ -47,24 +55,50 @@ pub(crate) fn default_limit() -> i64 {
     50
 }
 
-pub(crate) fn clamp_limit(limit: i64) -> i64 { limit.clamp(1, 200) }
+pub(crate) fn clamp_limit(limit: i64) -> i64 {
+    limit.clamp(1, 200)
+}
 
-pub(crate) async fn delete_id(db: &sqlx::PgPool, sql: &'static str, id: Uuid) -> AppResult<StatusCode> {
+pub(crate) async fn delete_id(
+    db: &sqlx::PgPool,
+    sql: &'static str,
+    id: Uuid,
+) -> AppResult<StatusCode> {
     let n = sqlx::query(sql).bind(id).execute(db).await?.rows_affected();
-    if n == 0 { Err(crate::error::AppError::NotFound) } else { Ok(StatusCode::NO_CONTENT) }
+    if n == 0 {
+        Err(crate::error::AppError::NotFound)
+    } else {
+        Ok(StatusCode::NO_CONTENT)
+    }
 }
 
 pub(crate) async fn fetch_one<T>(db: &sqlx::PgPool, sql: &'static str, id: Uuid) -> AppResult<T>
-where T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin {
-    sqlx::query_as(sql).bind(id).fetch_optional(db).await?.ok_or(crate::error::AppError::NotFound)
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
+    sqlx::query_as(sql)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(crate::error::AppError::NotFound)
 }
 
 pub(crate) fn ensure_affected(n: u64) -> AppResult<()> {
-    if n == 0 { Err(crate::error::AppError::NotFound) } else { Ok(()) }
+    if n == 0 {
+        Err(crate::error::AppError::NotFound)
+    } else {
+        Ok(())
+    }
 }
 
-pub(crate) async fn list_scoped<T>(db: &sqlx::PgPool, sql: &'static str, scope_id: Uuid) -> AppResult<Vec<T>>
-where T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin {
+pub(crate) async fn list_scoped<T>(
+    db: &sqlx::PgPool,
+    sql: &'static str,
+    scope_id: Uuid,
+) -> AppResult<Vec<T>>
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
     Ok(sqlx::query_as(sql).bind(scope_id).fetch_all(db).await?)
 }
 
@@ -77,7 +111,7 @@ pub fn router() -> Router<AppState> {
 pub fn serve_router() -> Router<AppState> {
     use std::sync::Arc;
     use tower_governor::{
-        governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
+        GovernorLayer, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
     };
 
     let limiter = Arc::new(
@@ -100,7 +134,10 @@ fn routes() -> Router<AppState> {
         .route("/auth/me", get(auth_me))
         .route("/auth/tokens", get(list_api_tokens).post(create_api_token))
         .route("/auth/tokens/{id}", axum::routing::delete(revoke_api_token))
-        .route("/projects", get(projects::list_projects).post(projects::create_project))
+        .route(
+            "/projects",
+            get(projects::list_projects).post(projects::create_project),
+        )
         .route(
             "/projects/{id}",
             get(projects::get_project)
@@ -121,7 +158,9 @@ fn routes() -> Router<AppState> {
         )
         .route(
             "/cases/{id}",
-            get(cases::get_case).put(cases::update_case).delete(cases::delete_case),
+            get(cases::get_case)
+                .put(cases::update_case)
+                .delete(cases::delete_case),
         )
         .route(
             "/cases/{id}/versions",
@@ -151,7 +190,10 @@ fn routes() -> Router<AppState> {
         .route("/runs/{id}/clusters", get(runs::list_run_clusters))
         .route("/clusters/{id}", get(runs::get_cluster))
         .route("/tests/{id}/results", post(results::create_result))
-        .route("/runs/{id}/results/bulk", post(results::bulk_ingest_results))
+        .route(
+            "/runs/{id}/results/bulk",
+            post(results::bulk_ingest_results),
+        )
         .merge(result_evidence_router())
         .route(
             "/projects/{project_id}/plans",
@@ -186,8 +228,7 @@ fn routes() -> Router<AppState> {
         )
         .route(
             "/requirements/{id}/cases",
-            post(plans::link_requirement_cases)
-                .delete(plans::unlink_requirement_case),
+            post(plans::link_requirement_cases).delete(plans::unlink_requirement_case),
         )
         .route("/attachments", post(results::upload_attachment))
         .route(
@@ -198,7 +239,10 @@ fn routes() -> Router<AppState> {
             "/projects/{project_id}/reports/summary",
             get(reports::report_summary),
         )
-        .route("/runs/{id}/reports/summary", get(reports::run_report_summary))
+        .route(
+            "/runs/{id}/reports/summary",
+            get(reports::run_report_summary),
+        )
         .route("/search", get(reports::search))
         .route(
             "/projects/{project_id}/webhooks",
@@ -234,11 +278,19 @@ fn result_evidence_router() -> Router<AppState> {
 }
 
 async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse { status: "ok".into(), service: "suitrun".into() })
+    Json(HealthResponse {
+        status: "ok".into(),
+        service: "suitrun".into(),
+    })
 }
 
-async fn auth_login(State(state): State<AppState>, Json(body): Json<LoginRequest>) -> AppResult<Json<LoginResponse>> {
+async fn auth_login(
+    State(state): State<AppState>,
+    Json(body): Json<LoginRequest>,
+) -> AppResult<Json<LoginResponse>> {
     Ok(Json(login(&state, body).await?))
 }
 
-async fn auth_me(user: AuthUser) -> Json<AuthUser> { Json(user) }
+async fn auth_me(user: AuthUser) -> Json<AuthUser> {
+    Json(user)
+}

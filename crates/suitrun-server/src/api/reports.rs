@@ -1,26 +1,40 @@
-#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesView, IntegrationsManage, ReportsView};
 use crate::webhooks::ping_webhook;
 use chrono::{DateTime, Utc};
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct StatusCount { pub latest_status: String, pub count: i64, }
+pub struct StatusCount {
+    pub latest_status: String,
+    pub count: i64,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct SearchHit {
-    #[serde(rename = "type")] pub r#type: String, pub id: Uuid, pub project_id: Uuid,
-    pub external_key: String, pub title: String,
+    #[serde(rename = "type")]
+    #[sqlx(rename = "type")]
+    pub r#type: String,
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub external_key: String,
+    pub title: String,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Webhook {
-    pub id: Uuid, pub url: String, pub events: Vec<String>, pub is_active: bool,
+    pub id: Uuid,
+    pub url: String,
+    pub events: Vec<String>,
+    pub is_active: bool,
     pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct WebhookCreated { pub id: Uuid, pub url: String, pub events: Vec<String>, }
+pub struct WebhookCreated {
+    pub id: Uuid,
+    pub url: String,
+    pub events: Vec<String>,
+}
 
 fn by_status_map(rows: Vec<StatusCount>) -> Value {
     rows.into_iter()
@@ -29,11 +43,32 @@ fn by_status_map(rows: Vec<StatusCount>) -> Value {
         .into()
 }
 
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ProjectReportSummary {
+    pub project_id: Uuid,
+    pub case_count: i64,
+    pub run_count: i64,
+    pub tests_by_status: Value,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RunReportSummary {
+    pub run_id: Uuid,
+    pub total: i64,
+    pub by_status: Value,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SearchOut {
+    pub query: String,
+    pub results: Vec<SearchHit>,
+}
+
 pub(crate) async fn report_summary(
     State(state): State<AppState>,
     _user: ReportsView,
     Path(project_id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<ProjectReportSummary>> {
     let case_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cases WHERE project_id = $1")
         .bind(project_id)
         .fetch_one(&state.db)
@@ -48,19 +83,19 @@ pub(crate) async fn report_summary(
         project_id,
     )
     .await?;
-    Ok(Json(json!({
-        "project_id": project_id,
-        "case_count": case_count,
-        "run_count": run_count,
-        "tests_by_status": by_status_map(status_rows)
-    })))
+    Ok(Json(ProjectReportSummary {
+        project_id,
+        case_count,
+        run_count,
+        tests_by_status: by_status_map(status_rows),
+    }))
 }
 
 pub(crate) async fn run_report_summary(
     State(state): State<AppState>,
     _user: ReportsView,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RunReportSummary>> {
     let status_rows = list_scoped::<StatusCount>(
         &state.db,
         r#"SELECT latest_status, COUNT(*) AS count FROM tests WHERE run_id = $1 GROUP BY latest_status"#,
@@ -68,11 +103,11 @@ pub(crate) async fn run_report_summary(
     )
     .await?;
     let total: i64 = status_rows.iter().map(|r| r.count).sum();
-    Ok(Json(json!({
-        "run_id": id,
-        "total": total,
-        "by_status": by_status_map(status_rows)
-    })))
+    Ok(Json(RunReportSummary {
+        run_id: id,
+        total,
+        by_status: by_status_map(status_rows),
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,7 +120,7 @@ pub(crate) async fn search(
     State(state): State<AppState>,
     _user: CasesView,
     Query(q): Query<SearchQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<SearchOut>> {
     let pattern = format!("%{}%", q.q);
     let results: Vec<SearchHit> = if let Some(pid) = q.project_id {
         sqlx::query_as(
@@ -103,7 +138,10 @@ pub(crate) async fn search(
         .fetch_all(&state.db)
         .await?
     };
-    Ok(Json(json!({ "query": q.q, "results": results })))
+    Ok(Json(SearchOut {
+        query: q.q,
+        results,
+    }))
 }
 
 pub(crate) async fn ping_webhook_handler(
@@ -117,9 +155,12 @@ pub(crate) async fn ping_webhook_handler(
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateWebhook {
     url: String,
-    #[serde(default)] secret: String,
-    #[serde(default)] events: Vec<String>,
-    #[serde(default = "default_true")] is_active: bool,
+    #[serde(default)]
+    secret: String,
+    #[serde(default)]
+    events: Vec<String>,
+    #[serde(default = "default_true")]
+    is_active: bool,
 }
 
 fn default_true() -> bool {

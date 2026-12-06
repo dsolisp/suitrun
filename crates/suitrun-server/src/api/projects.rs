@@ -1,4 +1,3 @@
-#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView, ProjectManage};
 use chrono::{DateTime, Utc};
@@ -7,26 +6,44 @@ use chrono::{DateTime, Utc};
 pub(crate) struct CreateProject {
     key: String,
     name: String,
-    #[serde(default)] description: String,
+    #[serde(default)]
+    description: String,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Project {
-    pub id: Uuid, pub key: String, pub name: String, pub description: String, pub case_counter: i64,
-    #[serde(skip_serializing_if = "Option::is_none")] pub created_at: Option<DateTime<Utc>>,
+    pub id: Uuid,
+    pub key: String,
+    pub name: String,
+    pub description: String,
+    pub case_counter: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct ProjectCreated { pub id: Uuid, pub key: String, pub name: String, }
+pub struct ProjectCreated {
+    pub id: Uuid,
+    pub key: String,
+    pub name: String,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Folder {
-    pub id: Uuid, pub parent_id: Option<Uuid>, pub name: String, pub position: i32,
+    pub id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub name: String,
+    pub position: i32,
     pub project_id: Uuid,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct FolderCreated { pub id: Uuid, pub project_id: Uuid, pub name: String, pub parent_id: Option<Uuid>, }
+pub struct FolderCreated {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub parent_id: Option<Uuid>,
+}
 
 pub(crate) async fn projects_list(state: &AppState) -> AppResult<Vec<Project>> {
     Ok(sqlx::query_as(
@@ -128,7 +145,8 @@ pub(crate) async fn delete_project(
 pub(crate) struct CreateFolder {
     name: String,
     parent_id: Option<Uuid>,
-    #[serde(default)] position: i32,
+    #[serde(default)]
+    position: i32,
 }
 
 pub(crate) async fn list_folders(

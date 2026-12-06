@@ -1,10 +1,9 @@
-#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView, UsersManage};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::cases::{insert_case, CaseStepInput, CreateCase};
+use super::cases::{CaseStepInput, CreateCase, insert_case};
 use crate::imports::{parse_testlink_xml, parse_testrail_csv};
 
 #[derive(Debug, Deserialize)]
@@ -22,11 +21,18 @@ pub enum ImportCaseItem {
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct ImportResult { pub created: usize, pub cases: Vec<ImportCaseItem>, }
+pub struct ImportResult {
+    pub created: usize,
+    pub cases: Vec<ImportCaseItem>,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct AdminUser {
-    pub id: Uuid, pub email: String, pub display_name: String, pub role: String, pub is_active: bool,
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+    pub is_active: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -144,7 +150,8 @@ pub(crate) async fn saml_docs() -> Json<Value> {
 #[derive(Debug, Deserialize)]
 pub(crate) struct AiDraftRequest {
     title: String,
-    #[serde(default)] context: String,
+    #[serde(default)]
+    context: String,
 }
 
 pub(crate) async fn ai_draft_case(
@@ -177,7 +184,8 @@ pub(crate) async fn mcp_tools() -> Json<Value> {
 #[derive(Debug, Deserialize)]
 pub(crate) struct McpCall {
     name: String,
-    #[serde(default)] arguments: Value,
+    #[serde(default)]
+    arguments: Value,
 }
 
 fn mcp_project_id(args: &Value) -> AppResult<Uuid> {

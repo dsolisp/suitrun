@@ -1,4 +1,3 @@
-#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesView, RunsManage};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -7,7 +6,7 @@ use futures::StreamExt;
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
-use super::{clamp_limit, ListQuery};
+use super::{ListQuery, clamp_limit};
 use crate::jobs;
 use crate::state::RunEvent;
 use crate::webhooks::spawn_deliver_event;
@@ -15,35 +14,60 @@ use crate::webhooks::spawn_deliver_event;
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateRun {
     name: String,
-    #[serde(default)] description: String,
-    #[serde(default)] build_label: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    build_label: String,
     plan_id: Option<Uuid>,
     milestone_id: Option<Uuid>,
-    #[serde(default)] case_ids: Vec<Uuid>,
-    #[serde(default)] folder_id: Option<Uuid>,
-    #[serde(default)] include_all: bool,
+    #[serde(default)]
+    case_ids: Vec<Uuid>,
+    #[serde(default)]
+    folder_id: Option<Uuid>,
+    #[serde(default)]
+    include_all: bool,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Run {
-    pub id: Uuid, pub project_id: Uuid, pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")] pub description: Option<String>,
-    pub build_label: String, pub status: String, pub plan_id: Option<Uuid>,
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub build_label: String,
+    pub status: String,
+    pub plan_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
-    #[serde(skip_serializing_if = "Option::is_none")] #[sqlx(skip)] pub test_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
+    pub test_count: Option<i64>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct RunCreated { pub id: Uuid, pub name: String, pub project_id: Uuid, pub test_count: usize, }
+pub struct RunCreated {
+    pub id: Uuid,
+    pub name: String,
+    pub project_id: Uuid,
+    pub test_count: usize,
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct TestInRun {
-    pub id: Uuid, pub case_id: Uuid, pub external_key: String, pub latest_status: String,
-    pub assignee_id: Option<Uuid>, pub position: i32, pub run_id: Uuid,
+    pub id: Uuid,
+    pub case_id: Uuid,
+    pub external_key: String,
+    pub latest_status: String,
+    pub assignee_id: Option<Uuid>,
+    pub position: i32,
+    pub run_id: Uuid,
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct CaseVersionRef { id: Uuid, current_version: i32, }
+struct CaseVersionRef {
+    id: Uuid,
+    current_version: i32,
+}
 
 pub(crate) async fn runs_list(
     state: &AppState,
@@ -343,20 +367,33 @@ pub(crate) async fn list_tests(
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterRecord {
-    pub id: Uuid, pub run_id: Uuid, pub project_id: Uuid, pub signature: String, pub size: i32,
-    pub representative_result_id: Option<Uuid>, pub representative_text: String,
-    /// Data-only flake summary. Never gates CI. pub flake_stats: serde_json::Value,
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub project_id: Uuid,
+    pub signature: String,
+    pub size: i32,
+    pub representative_result_id: Option<Uuid>,
+    pub representative_text: String,
+    /// Data-only flake summary. Never gates CI.
+    pub flake_stats: serde_json::Value,
     pub created_at: chrono::DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct ClusterMemberRecord {
-    pub result_id: Uuid, pub test_id: Uuid, pub case_title: String, pub status: String,
-    pub attempt: Option<i32>, pub error_signature: Option<String>,
+    pub result_id: Uuid,
+    pub test_id: Uuid,
+    pub case_title: String,
+    pub status: String,
+    pub attempt: Option<i32>,
+    pub error_signature: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct ClusterDetail { pub cluster: ClusterRecord, pub members: Vec<ClusterMemberRecord>, }
+pub struct ClusterDetail {
+    pub cluster: ClusterRecord,
+    pub members: Vec<ClusterMemberRecord>,
+}
 
 pub(crate) async fn list_run_clusters(
     State(state): State<AppState>,

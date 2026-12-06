@@ -14,8 +14,8 @@ pub struct ImportedCase {
 
 /// Minimal TestLink XML parser: walks `<testcase>` nodes and pulls name/summary/steps.
 pub fn parse_testlink_xml(xml: &str) -> AppResult<Vec<ImportedCase>> {
-    use quick_xml::events::Event;
     use quick_xml::Reader;
+    use quick_xml::events::Event;
 
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -73,17 +73,13 @@ pub fn parse_testlink_xml(xml: &str) -> AppResult<Vec<ImportedCase>> {
                     "summary" => in_summary = true,
                     "preconditions" => in_preconditions = true,
                     "steps" => in_steps = true,
-                    "actions" | "step_action" => {
-                        if in_steps {
-                            in_step_action = true;
-                            step_action.clear();
-                        }
+                    "actions" | "step_action" if in_steps => {
+                        in_step_action = true;
+                        step_action.clear();
                     }
-                    "expectedresults" | "step_result" => {
-                        if in_steps {
-                            in_step_expected = true;
-                            step_expected.clear();
-                        }
+                    "expectedresults" | "step_result" if in_steps => {
+                        in_step_expected = true;
+                        step_expected.clear();
                     }
                     _ => {}
                 }
@@ -178,16 +174,18 @@ pub fn parse_testrail_csv(csv_data: &str) -> AppResult<Vec<ImportedCase>> {
 
         let mut steps = Vec::new();
         if let Some(action) = row.steps.filter(|s| !s.is_empty()) {
-            steps.push((
-                action,
-                row.expected.unwrap_or_default(),
-            ));
+            steps.push((action, row.expected.unwrap_or_default()));
         }
 
         let folder_path = row
             .section
             .filter(|s| !s.is_empty())
-            .map(|s| s.split('/').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+            .map(|s| {
+                s.split('/')
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
 
         cases.push(ImportedCase {
@@ -202,4 +200,3 @@ pub fn parse_testrail_csv(csv_data: &str) -> AppResult<Vec<ImportedCase>> {
 
     Ok(cases)
 }
-

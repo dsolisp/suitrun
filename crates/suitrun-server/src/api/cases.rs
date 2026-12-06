@@ -1,4 +1,3 @@
-#![cfg_attr(rustfmt, rustfmt::skip)]
 use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView};
 use chrono::{DateTime, Utc};
@@ -9,12 +8,18 @@ use super::clamp_limit;
 pub(crate) struct CreateCase {
     pub folder_id: Uuid,
     pub title: String,
-    #[serde(default = "default_priority")] pub priority: String,
-    #[serde(default = "default_case_type")] pub case_type: String,
-    #[serde(default)] pub tags: Vec<String>,
-    #[serde(default)] pub summary: String,
-    #[serde(default)] pub preconditions: String,
-    #[serde(default)] pub steps: Vec<CaseStepInput>,
+    #[serde(default = "default_priority")]
+    pub priority: String,
+    #[serde(default = "default_case_type")]
+    pub case_type: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub preconditions: String,
+    #[serde(default)]
+    pub steps: Vec<CaseStepInput>,
 }
 
 fn default_priority() -> String {
@@ -26,50 +31,87 @@ fn default_case_type() -> String {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct CaseStepInput {
-    #[serde(default)] pub action: String, #[serde(default)] pub expected: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub expected: String,
     pub shared_step_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct CaseStep {
-    #[serde(skip_serializing_if = "Option::is_none")] pub id: Option<Uuid>, pub position: i32,
-    pub action: String, pub expected: String, pub shared_step_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
+    pub position: i32,
+    pub action: String,
+    pub expected: String,
+    pub shared_step_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Case {
-    pub id: Uuid, pub project_id: Uuid, pub folder_id: Uuid, pub external_key: String,
-    pub title: String, pub priority: String, pub case_type: String, pub current_version: i32,
-    #[serde(skip_serializing_if = "Option::is_none")] pub updated_at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub preconditions: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] #[sqlx(skip)] pub steps: Option<Vec<CaseStep>>,
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub folder_id: Uuid,
+    pub external_key: String,
+    pub title: String,
+    pub priority: String,
+    pub case_type: String,
+    pub current_version: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preconditions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
+    pub steps: Option<Vec<CaseStep>>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CaseCreated {
-    pub id: Uuid, pub external_key: String, pub title: String, pub project_id: Uuid,
+    pub id: Uuid,
+    pub external_key: String,
+    pub title: String,
+    pub project_id: Uuid,
     pub current_version: i32,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct CaseVersion {
-    pub id: Uuid, pub version: i32, pub summary: String, pub preconditions: String,
+    pub id: Uuid,
+    pub version: i32,
+    pub summary: String,
+    pub preconditions: String,
     pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct CaseVersionCreated { pub id: Uuid, pub version: i32, pub case_id: Uuid, }
-
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct SharedStep {
-    pub id: Uuid, pub project_id: Uuid, pub name: String, pub content: Value,
-    #[serde(skip_serializing_if = "Option::is_none")] pub updated_at: Option<DateTime<Utc>>,
+pub struct CaseVersionCreated {
+    pub id: Uuid,
+    pub version: i32,
+    pub case_id: Uuid,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct SharedStepCreated { pub id: Uuid, pub name: String, pub project_id: Uuid, }
+pub struct SharedStep {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub content: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct SharedStepCreated {
+    pub id: Uuid,
+    pub name: String,
+    pub project_id: Uuid,
+}
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ListCasesQuery {
@@ -292,9 +334,12 @@ pub(crate) async fn list_case_versions(
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateCaseVersion {
-    #[serde(default)] summary: String,
-    #[serde(default)] preconditions: String,
-    #[serde(default)] steps: Vec<CaseStepInput>,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    preconditions: String,
+    #[serde(default)]
+    steps: Vec<CaseStepInput>,
 }
 
 async fn insert_case_version(
@@ -400,7 +445,8 @@ pub(crate) async fn replace_case_steps(
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateSharedStep {
     name: String,
-    #[serde(default)] content: Value,
+    #[serde(default)]
+    content: Value,
 }
 
 pub(crate) async fn list_shared_steps(

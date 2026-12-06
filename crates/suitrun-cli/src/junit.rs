@@ -1,10 +1,10 @@
 //! JUnit XML → bulk result items.
 
-use anyhow::{bail, Result};
-use quick_xml::events::Event;
+use anyhow::{Result, bail};
 use quick_xml::Reader;
+use quick_xml::events::Event;
 
-use crate::model::{blank_to_none, join_parts, readable_comment, ParsedCase, RawFailure};
+use crate::model::{ParsedCase, RawFailure, blank_to_none, join_parts, readable_comment};
 
 #[derive(Clone, Default)]
 struct FailurePart {
@@ -50,7 +50,10 @@ impl OpenCase {
 }
 
 fn is_prior(tag: &str) -> bool {
-    matches!(tag, "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError")
+    matches!(
+        tag,
+        "flakyFailure" | "flakyError" | "rerunFailure" | "rerunError"
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -310,11 +313,7 @@ fn raw_failure(open: &OpenCase) -> Option<RawFailure> {
         stdout: blank_to_none(&open.stdout),
         stderr: blank_to_none(&open.stderr),
     };
-    if raw.is_empty() {
-        None
-    } else {
-        Some(raw)
-    }
+    if raw.is_empty() { None } else { Some(raw) }
 }
 
 fn flush_part(current: &mut OpenCase) {
@@ -371,8 +370,8 @@ fn apply_testcase_attrs(current: &mut OpenCase, attrs: &[(Vec<u8>, String)]) {
 
 fn part_from_attrs(attrs: &[(Vec<u8>, String)]) -> FailurePart {
     FailurePart {
-        failure_type: attr(attrs, b"type").and_then(|value| blank_to_none(value)),
-        message: attr(attrs, b"message").and_then(|value| blank_to_none(value)),
+        failure_type: attr(attrs, b"type").and_then(blank_to_none),
+        message: attr(attrs, b"message").and_then(blank_to_none),
         stack: String::new(),
     }
 }
@@ -555,11 +554,12 @@ line two of the stack</ns2:failure>
         assert_eq!(cases[0].comment, "line one");
         assert!(!cases[0].comment.contains("line two"));
         let raw = cases[0].raw_failure.as_ref().unwrap();
-        assert!(raw
-            .stack
-            .as_deref()
-            .unwrap()
-            .contains("line two of the stack"));
+        assert!(
+            raw.stack
+                .as_deref()
+                .unwrap()
+                .contains("line two of the stack")
+        );
         assert!(raw.stdout.is_none());
     }
 
@@ -592,9 +592,17 @@ line two of the stack</ns2:failure>
         </testsuite>"#;
         let cases = parse_junit_xml(xml).unwrap();
         assert_eq!(
-            cases.iter().map(|c| (c.status.as_str(), c.attempt)).collect::<Vec<_>>(),
-            [("failed", Some(1)), ("failed", Some(2)), ("passed", Some(3)),
-             ("failed", Some(1)), ("failed", Some(2))]
+            cases
+                .iter()
+                .map(|c| (c.status.as_str(), c.attempt))
+                .collect::<Vec<_>>(),
+            [
+                ("failed", Some(1)),
+                ("failed", Some(2)),
+                ("passed", Some(3)),
+                ("failed", Some(1)),
+                ("failed", Some(2))
+            ]
         );
     }
 }
