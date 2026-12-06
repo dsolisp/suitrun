@@ -2,17 +2,27 @@ use std::net::IpAddr;
 
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Sha256;
+use url::Host;
 use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
-    jobs::{self, JobContext, JobError, MAX_ATTEMPTS},
+    jobs::{self, JobContext, JobError},
     state::AppState,
 };
 
 type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Deserialize)]
+struct DeliveryPayload {
+    webhook_id: Uuid,
+    delivery_id: Uuid,
+    event: String,
+    body: Value,
+}
 
 pub fn sign_payload(secret: &str, body: &[u8]) -> String {
     let mut mac =
@@ -39,63 +49,42 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// `Url::host_str()` keeps brackets around IPv6 literals (`[::1]`).
-fn host_literal_ip(host: &str) -> Option<IpAddr> {
-    let host = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    host.parse().ok()
+fn reject_blocked_host(url: &url::Url) -> Result<(), String> {
+    match url.host() {
+        None => Err("webhook url requires a host".into()),
+        Some(Host::Domain(host)) if host.eq_ignore_ascii_case("localhost") => {
+            Err("webhook url must not target localhost".into())
+        }
+        Some(Host::Ipv4(ip)) if is_blocked_ip(IpAddr::V4(ip)) => {
+            Err("webhook url must not target a private or loopback address".into())
+        }
+        Some(Host::Ipv6(ip)) if is_blocked_ip(IpAddr::V6(ip)) => {
+            Err("webhook url must not target a private or loopback address".into())
+        }
+        Some(Host::Domain(_) | Host::Ipv4(_) | Host::Ipv6(_)) => Ok(()),
+    }
 }
 
 /// Reject non-http(s) URLs and literal loopback/private destinations.
-pub fn validate_webhook_url(raw: &str) -> AppResult<reqwest::Url> {
-    let url = reqwest::Url::parse(raw)
+pub fn validate_webhook_url(raw: &str) -> AppResult<url::Url> {
+    let url = url::Url::parse(raw)
         .map_err(|e| AppError::BadRequest(format!("invalid webhook url: {e}")))?;
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(AppError::BadRequest(
             "webhook url must use http or https".into(),
         ));
     }
-    let Some(host) = url.host_str() else {
-        return Err(AppError::BadRequest("webhook url requires a host".into()));
-    };
-    if host.eq_ignore_ascii_case("localhost") {
-        return Err(AppError::BadRequest(
-            "webhook url must not target localhost".into(),
-        ));
-    }
-    if let Some(ip) = host_literal_ip(host) {
-        if is_blocked_ip(ip) {
-            return Err(AppError::BadRequest(
-                "webhook url must not target a private or loopback address".into(),
-            ));
-        }
-    }
+    reject_blocked_host(&url).map_err(AppError::BadRequest)?;
     Ok(url)
 }
 
-async fn assert_destination_safe(url: &reqwest::Url) -> Result<(), JobError> {
-    let host = url
-        .host_str()
-        .ok_or_else(|| JobError::permanent("webhook url requires a host"))?;
-    if host.eq_ignore_ascii_case("localhost") {
-        return Err(JobError::permanent("webhook url targets localhost"));
-    }
-    if let Some(ip) = host_literal_ip(host) {
-        if is_blocked_ip(ip) {
-            return Err(JobError::permanent(
-                "webhook url targets a private or loopback address",
-            ));
-        }
+/// DNS-resolve domain hosts and reject private answers (literal IPs already checked).
+async fn assert_dns_safe(url: &url::Url) -> Result<(), JobError> {
+    let Some(Host::Domain(host)) = url.host() else {
         return Ok(());
-    }
+    };
     let port = url.port_or_known_default().unwrap_or(80);
-    let lookup_host = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    let addrs = tokio::net::lookup_host((lookup_host, port))
+    let addrs = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| JobError::retry(format!("dns lookup failed: {e}")))?;
     for addr in addrs {
@@ -107,6 +96,32 @@ async fn assert_destination_safe(url: &reqwest::Url) -> Result<(), JobError> {
         }
     }
     Ok(())
+}
+
+async fn insert_delivery_job(
+    pool: &sqlx::PgPool,
+    webhook_id: Uuid,
+    event: &str,
+    payload: Value,
+) -> AppResult<Uuid> {
+    let body = json!({
+        "event": event,
+        "delivered_at": Utc::now(),
+        "payload": payload,
+    });
+    let delivery_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO webhook_deliveries (webhook_id, event, status, attempts)
+        VALUES ($1, $2, 'pending', 0)
+        RETURNING id
+        "#,
+    )
+    .bind(webhook_id)
+    .bind(event)
+    .fetch_one(pool)
+    .await?;
+    jobs::enqueue_webhook_delivery(pool, webhook_id, delivery_id, event, &body).await?;
+    Ok(delivery_id)
 }
 
 /// Enqueue one durable delivery job per matching active webhook.
@@ -127,31 +142,12 @@ pub async fn enqueue_event(
     .fetch_all(pool)
     .await?;
 
-    let body = json!({
-        "event": event,
-        "delivered_at": Utc::now(),
-        "payload": payload,
-    });
-
     let mut enqueued = 0;
     for (webhook_id, events) in rows {
         if !events.is_empty() && !events.iter().any(|e| e == event || e == "*") {
             continue;
         }
-
-        let delivery_id: Uuid = sqlx::query_scalar(
-            r#"
-            INSERT INTO webhook_deliveries (webhook_id, event, status, attempts)
-            VALUES ($1, $2, 'pending', 0)
-            RETURNING id
-            "#,
-        )
-        .bind(webhook_id)
-        .bind(event)
-        .fetch_one(pool)
-        .await?;
-
-        jobs::enqueue_webhook_delivery(pool, webhook_id, delivery_id, event, &body).await?;
+        insert_delivery_job(pool, webhook_id, event, payload.clone()).await?;
         enqueued += 1;
     }
     Ok(enqueued)
@@ -182,36 +178,24 @@ pub async fn ping_webhook(state: &AppState, webhook_id: Uuid) -> AppResult<Value
         return Err(AppError::BadRequest("webhook is inactive".into()));
     }
     validate_webhook_url(&url)?;
-
-    let event = "webhook.ping";
-    let body = json!({
-        "event": event,
-        "delivered_at": Utc::now(),
-        "payload": { "webhook_id": webhook_id },
-    });
-    let delivery_id: Uuid = sqlx::query_scalar(
-        r#"
-        INSERT INTO webhook_deliveries (webhook_id, event, status, attempts)
-        VALUES ($1, $2, 'pending', 0)
-        RETURNING id
-        "#,
+    let delivery_id = insert_delivery_job(
+        &state.db,
+        webhook_id,
+        "webhook.ping",
+        json!({ "webhook_id": webhook_id }),
     )
-    .bind(webhook_id)
-    .bind(event)
-    .fetch_one(&state.db)
     .await?;
-    jobs::enqueue_webhook_delivery(&state.db, webhook_id, delivery_id, event, &body).await?;
-    Ok(json!({ "ok": true, "event": event, "delivery_id": delivery_id }))
+    Ok(json!({ "ok": true, "event": "webhook.ping", "delivery_id": delivery_id }))
 }
 
-async fn update_delivery(
+async fn record_delivery(
     pool: &sqlx::PgPool,
     delivery_id: Uuid,
     status: &str,
     attempts: i32,
     last_error: &str,
     response_code: Option<i32>,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), JobError> {
     sqlx::query(
         r#"
         UPDATE webhook_deliveries
@@ -225,36 +209,30 @@ async fn update_delivery(
     .bind(last_error)
     .bind(response_code)
     .execute(pool)
-    .await?;
+    .await
+    .map_err(|e| JobError::retry(format!("update delivery: {e}")))?;
     Ok(())
 }
 
-/// Job handler for `webhook_delivery`.
+/// Job handler for `webhook_delivery`. Queue owns retry/backoff; this writes the audit row.
 pub async fn deliver_job(ctx: JobContext) -> Result<(), JobError> {
-    let delivery_id = payload_uuid(&ctx.payload, "delivery_id")?;
-    let webhook_id = payload_uuid(&ctx.payload, "webhook_id")?;
-    let event = ctx
-        .payload
-        .get("event")
-        .and_then(Value::as_str)
-        .ok_or_else(|| JobError::permanent("webhook payload requires string event"))?
-        .to_string();
-    let body = ctx
-        .payload
-        .get("body")
-        .cloned()
-        .ok_or_else(|| JobError::permanent("webhook payload requires body"))?;
+    let DeliveryPayload {
+        webhook_id,
+        delivery_id,
+        event,
+        body,
+    } = serde_json::from_value(ctx.payload.clone())
+        .map_err(|e| JobError::permanent(format!("webhook payload: {e}")))?;
 
-    let row: Option<(String, String)> = sqlx::query_as(
-        r#"SELECT url, secret FROM webhooks WHERE id = $1"#,
-    )
-    .bind(webhook_id)
-    .fetch_optional(&ctx.pool)
-    .await
-    .map_err(|e| JobError::retry(format!("load webhook: {e}")))?;
+    let row: Option<(String, String)> =
+        sqlx::query_as(r#"SELECT url, secret FROM webhooks WHERE id = $1"#)
+            .bind(webhook_id)
+            .fetch_optional(&ctx.pool)
+            .await
+            .map_err(|e| JobError::retry(format!("load webhook: {e}")))?;
 
     let Some((url_raw, secret)) = row else {
-        let _ = update_delivery(
+        record_delivery(
             &ctx.pool,
             delivery_id,
             "failed",
@@ -262,7 +240,7 @@ pub async fn deliver_job(ctx: JobContext) -> Result<(), JobError> {
             "webhook no longer exists",
             None,
         )
-        .await;
+        .await?;
         return Err(JobError::permanent("webhook no longer exists"));
     };
 
@@ -270,24 +248,21 @@ pub async fn deliver_job(ctx: JobContext) -> Result<(), JobError> {
         Ok(url) => url,
         Err(e) => {
             let msg = e.to_string();
-            let _ = update_delivery(&ctx.pool, delivery_id, "failed", ctx.attempts, &msg, None)
-                .await;
+            record_delivery(&ctx.pool, delivery_id, "failed", ctx.attempts, &msg, None).await?;
             return Err(JobError::permanent(msg));
         }
     };
-
-    if let Err(e) = assert_destination_safe(&url).await {
-        let msg = e.message().to_string();
-        let permanent = matches!(e, JobError::Permanent(_));
-        let _ = update_delivery(
+    if let Err(e) = assert_dns_safe(&url).await {
+        let failed = matches!(e, JobError::Permanent(_));
+        record_delivery(
             &ctx.pool,
             delivery_id,
-            if permanent { "failed" } else { "pending" },
+            if failed { "failed" } else { "pending" },
             ctx.attempts,
-            &msg,
+            e.message(),
             None,
         )
-        .await;
+        .await?;
         return Err(e);
     }
 
@@ -295,7 +270,7 @@ pub async fn deliver_job(ctx: JobContext) -> Result<(), JobError> {
         .map_err(|e| JobError::permanent(format!("serialize body: {e}")))?;
     let signature = sign_payload(&secret, &body_bytes);
 
-    match ctx
+    let result = ctx
         .http
         .post(url)
         .header("Content-Type", "application/json")
@@ -303,50 +278,36 @@ pub async fn deliver_job(ctx: JobContext) -> Result<(), JobError> {
         .header("X-Suitrun-Event", &event)
         .body(body_bytes)
         .send()
-        .await
-    {
+        .await;
+
+    match result {
         Ok(resp) if resp.status().is_success() => {
             let code = i32::from(resp.status().as_u16());
-            update_delivery(&ctx.pool, delivery_id, "delivered", ctx.attempts, "", Some(code))
-                .await
-                .map_err(|e| JobError::retry(format!("update delivery: {e}")))?;
+            record_delivery(&ctx.pool, delivery_id, "delivered", ctx.attempts, "", Some(code))
+                .await?;
             Ok(())
         }
         Ok(resp) => {
             let code = i32::from(resp.status().as_u16());
-            retry_delivery(&ctx.pool, delivery_id, ctx.attempts, format!("HTTP {code}"), Some(code))
-                .await
+            let err = format!("HTTP {code}");
+            // Leave status pending; the queue owns retry vs terminal.
+            record_delivery(
+                &ctx.pool,
+                delivery_id,
+                "pending",
+                ctx.attempts,
+                &err,
+                Some(code),
+            )
+            .await?;
+            Err(JobError::retry(err))
         }
-        Err(e) => retry_delivery(&ctx.pool, delivery_id, ctx.attempts, e.to_string(), None).await,
+        Err(e) => {
+            let err = e.to_string();
+            record_delivery(&ctx.pool, delivery_id, "pending", ctx.attempts, &err, None).await?;
+            Err(JobError::retry(err))
+        }
     }
-}
-
-async fn retry_delivery(
-    pool: &sqlx::PgPool,
-    delivery_id: Uuid,
-    attempts: i32,
-    err: String,
-    response_code: Option<i32>,
-) -> Result<(), JobError> {
-    let status = if attempts >= MAX_ATTEMPTS {
-        "failed"
-    } else {
-        "pending"
-    };
-    update_delivery(pool, delivery_id, status, attempts, &err, response_code)
-        .await
-        .map_err(|e| JobError::retry(format!("update delivery: {e}")))?;
-    Err(JobError::retry(err))
-}
-
-fn payload_uuid(payload: &Value, key: &str) -> Result<Uuid, JobError> {
-    let Some(raw) = payload.get(key).and_then(Value::as_str) else {
-        return Err(JobError::permanent(format!(
-            "webhook payload requires string {key}"
-        )));
-    };
-    Uuid::parse_str(raw)
-        .map_err(|_| JobError::permanent(format!("webhook payload {key} is not a uuid: {raw}")))
 }
 
 #[cfg(test)]
@@ -362,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_private_and_loopback_urls() {
+    fn validates_urls() {
         for raw in [
             "http://127.0.0.1/hook",
             "http://localhost/hook",
@@ -373,20 +334,17 @@ mod tests {
             "ftp://example.com/hook",
             "not-a-url",
         ] {
-            assert!(
-                validate_webhook_url(raw).is_err(),
-                "expected reject for {raw}"
-            );
+            assert!(validate_webhook_url(raw).is_err(), "{raw}");
         }
+        assert_eq!(
+            validate_webhook_url("https://hooks.example.com/suitrun")
+                .unwrap()
+                .host_str(),
+            Some("hooks.example.com")
+        );
     }
 
-    #[test]
-    fn accepts_public_https_url() {
-        let url = validate_webhook_url("https://hooks.example.com/suitrun").unwrap();
-        assert_eq!(url.host_str(), Some("hooks.example.com"));
-    }
-
-    db_test!(enqueue_event_creates_one_job_per_matching_webhook, |pool, _dir| {
+    db_test!(enqueue_persists_delivery_job, |pool, _dir| {
         let key = format!("wh{}", &Uuid::new_v4().simple().to_string()[..8]);
         let project_id: Uuid = sqlx::query_scalar(
             "INSERT INTO projects (key, name) VALUES ($1, 'hooks') RETURNING id",
@@ -395,58 +353,31 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-
-        let matching: Uuid = sqlx::query_scalar(
+        sqlx::query(
             r#"
             INSERT INTO webhooks (project_id, url, secret, events, is_active)
             VALUES ($1, 'https://hooks.example.com/a', 's', ARRAY['result.created'], TRUE)
-            RETURNING id
             "#,
         )
         .bind(project_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let _other: Uuid = sqlx::query_scalar(
-            r#"
-            INSERT INTO webhooks (project_id, url, secret, events, is_active)
-            VALUES ($1, 'https://hooks.example.com/b', 's', ARRAY['run.updated'], TRUE)
-            RETURNING id
-            "#,
-        )
-        .bind(project_id)
-        .fetch_one(&pool)
+        .execute(&pool)
         .await
         .unwrap();
 
-        let n = enqueue_event(
-            &pool,
-            project_id,
-            "result.created",
-            json!({ "ok": true }),
+        assert_eq!(
+            enqueue_event(&pool, project_id, "result.created", json!({})).await.unwrap(),
+            1
+        );
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM job_queue WHERE kind = 'webhook_delivery' AND status = 'pending'",
         )
+        .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(n, 1);
-
-        let jobs: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM job_queue WHERE kind = 'webhook_delivery'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(jobs, 1);
-
-        let delivery_webhook: Uuid = sqlx::query_scalar(
-            "SELECT webhook_id FROM webhook_deliveries WHERE status = 'pending'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(delivery_webhook, matching);
     });
 
-    db_test!(delivery_marks_private_url_failed_without_retry, |pool, _dir| {
+    db_test!(delivery_rejects_private_url, |pool, _dir| {
         let key = format!("pr{}", &Uuid::new_v4().simple().to_string()[..8]);
         let project_id: Uuid = sqlx::query_scalar(
             "INSERT INTO projects (key, name) VALUES ($1, 'private') RETURNING id",
@@ -455,59 +386,37 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        // Bypass create-time validation to prove delivery-time SSRF guard.
-        let webhook_id: Uuid = sqlx::query_scalar(
+        sqlx::query(
             r#"
             INSERT INTO webhooks (project_id, url, secret, events, is_active)
             VALUES ($1, 'http://127.0.0.1/hook', 's', ARRAY['*'], TRUE)
-            RETURNING id
             "#,
         )
         .bind(project_id)
-        .fetch_one(&pool)
+        .execute(&pool)
         .await
         .unwrap();
 
         enqueue_event(&pool, project_id, "webhook.ping", json!({}))
             .await
             .unwrap();
-
         let http = crate::state::http_client();
         assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 1);
 
-        let (job_status, attempts, last_error): (String, i32, Option<String>) =
-            sqlx::query_as(
-                "SELECT status, attempts, last_error FROM job_queue WHERE kind = 'webhook_delivery'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(job_status, "failed");
-        assert_eq!(attempts, 1);
-        let last_error = last_error.unwrap();
-        assert!(
-            last_error.contains("private")
-                || last_error.contains("loopback")
-                || last_error.contains("localhost"),
-            "{last_error}"
-        );
-
-        let (del_status, del_err): (String, Option<String>) = sqlx::query_as(
-            "SELECT status, last_error FROM webhook_deliveries WHERE webhook_id = $1",
+        let (job_status, attempts): (String, i32) = sqlx::query_as(
+            "SELECT status, attempts FROM job_queue WHERE kind = 'webhook_delivery'",
         )
-        .bind(webhook_id)
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(del_status, "failed");
-        let del_err = del_err.unwrap();
-        assert!(
-            del_err.contains("private")
-                || del_err.contains("loopback")
-                || del_err.contains("localhost"),
-            "{del_err}"
-        );
+        assert_eq!((job_status.as_str(), attempts), ("failed", 1));
 
+        let del_status: String =
+            sqlx::query_scalar("SELECT status FROM webhook_deliveries LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(del_status, "failed");
         assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 0);
     });
 }

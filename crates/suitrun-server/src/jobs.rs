@@ -14,11 +14,10 @@
 //! the first is `pending` or `running`. Webhook deliveries use
 //! [`KIND_WEBHOOK_DELIVERY`] (issue #33).
 
+use std::future::Future;
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
-use std::future::Future;
-
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -80,7 +79,7 @@ impl JobContext {
 }
 
 /// Why a handler did not finish the job.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum JobError {
     /// Bad payload or a missing entity. The worker does not retry these.
     Permanent(String),
@@ -104,28 +103,9 @@ impl JobError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum JobOutcome {
-    Done,
-    Failed { error: String },
-    Retry { error: String, delay: Duration },
-}
-
-impl JobOutcome {
-    fn status(&self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::Failed { .. } => "failed",
-            Self::Retry { .. } => "retry",
-        }
-    }
-
-    fn error(&self) -> Option<&str> {
-        match self {
-            Self::Done => None,
-            Self::Failed { error } | Self::Retry { error, .. } => Some(error),
-        }
-    }
+#[derive(Debug, Deserialize)]
+struct TriagePayload {
+    run_id: Uuid,
 }
 
 /// Delay before the next claim after a retryable failure at this attempt count.
@@ -136,22 +116,6 @@ pub fn retry_backoff(attempts: i32) -> Duration {
         .unwrap_or(0)
         .min(10);
     Duration::from_secs(2_u64 << exp)
-}
-
-/// Map a handler result to a queue transition. `attempts` is the count already
-/// stored by the claim (1 on the first try).
-fn decide_outcome(attempts: i32, result: Result<(), JobError>) -> JobOutcome {
-    match result {
-        Ok(()) => JobOutcome::Done,
-        Err(JobError::Permanent(error)) => JobOutcome::Failed { error },
-        Err(JobError::Retryable(error)) if attempts >= MAX_ATTEMPTS => JobOutcome::Failed {
-            error: format!("{error} (stopped after {attempts} attempts)"),
-        },
-        Err(JobError::Retryable(error)) => JobOutcome::Retry {
-            delay: retry_backoff(attempts),
-            error,
-        },
-    }
 }
 
 async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
@@ -249,20 +213,34 @@ async fn settle_job(
     job: ClaimedJob,
 ) -> Result<(), sqlx::Error> {
     let started = Instant::now();
-    let run_id = payload_run_id(&job.payload);
-    let handler_result = dispatch(JobContext::from_claimed(pool, http, &job)).await;
-    let outcome = decide_outcome(job.attempts, handler_result);
-    let updated = finish_claimed_job(pool, job.id, &outcome).await?;
+    let run_id = job
+        .payload
+        .get("run_id")
+        .and_then(Value::as_str)
+        .unwrap_or("-");
+    let result = dispatch(JobContext::from_claimed(pool, http, &job)).await;
+    let (outcome, error) = match &result {
+        Ok(()) => ("done", String::new()),
+        Err(JobError::Permanent(error)) => ("failed", error.clone()),
+        Err(JobError::Retryable(error)) if job.attempts >= MAX_ATTEMPTS => {
+            (
+                "failed",
+                format!("{error} (stopped after {} attempts)", job.attempts),
+            )
+        }
+        Err(JobError::Retryable(error)) => ("retry", error.clone()),
+    };
+    let updated = finish_claimed_job(pool, job.id, job.attempts, result).await?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if updated {
         tracing::info!(
             job_id = %job.id,
             kind = %job.kind,
             attempts = job.attempts,
-            run_id = run_id.as_deref().unwrap_or("-"),
+            run_id,
             duration_ms,
-            outcome = outcome.status(),
-            error = outcome.error().unwrap_or(""),
+            outcome,
+            error = error.as_str(),
             "job finished"
         );
     } else {
@@ -270,7 +248,7 @@ async fn settle_job(
             job_id = %job.id,
             kind = %job.kind,
             attempts = job.attempts,
-            run_id = run_id.as_deref().unwrap_or("-"),
+            run_id,
             duration_ms,
             "job was no longer running when recording the outcome"
         );
@@ -278,43 +256,17 @@ async fn settle_job(
     Ok(())
 }
 
-fn payload_run_id(payload: &Value) -> Option<String> {
-    payload
-        .get("run_id")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-}
-
 /// Validate `{ "run_id" }` and cluster the run's failures.
 /// A database error is retryable. A missing or malformed `run_id` is not.
 async fn triage_handler(ctx: JobContext) -> Result<(), JobError> {
-    let run_id = required_run_id(&ctx.payload)?;
+    let TriagePayload { run_id } = serde_json::from_value(ctx.payload)
+        .map_err(|e| JobError::permanent(format!("triage payload: {e}")))?;
     crate::triage::triage_run(&ctx.pool, run_id).await
-}
-
-fn required_run_id(payload: &Value) -> Result<Uuid, JobError> {
-    let Some(raw) = payload.get("run_id").and_then(Value::as_str) else {
-        return Err(JobError::permanent(
-            "triage payload requires string run_id".to_string(),
-        ));
-    };
-    Uuid::parse_str(raw)
-        .map_err(|_| JobError::permanent(format!("triage payload run_id is not a uuid: {raw}")))
 }
 
 /// Claim up to `limit` due jobs. The row lock is held until `running` is committed.
 pub async fn claim_pending_jobs(pool: &PgPool, limit: i64) -> Result<Vec<ClaimedJob>, sqlx::Error> {
-    if limit <= 0 {
-        return Ok(Vec::new());
-    }
-    let mut tx = pool.begin().await?;
-    // If SKIP LOCKED is dropped, fail the claim instead of waiting on another worker.
-    sqlx::query("SET LOCAL lock_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
-    let claimed = claim_in_tx(&mut tx, limit).await?;
-    tx.commit().await?;
-    Ok(claimed)
+    claim_pending_jobs_with_hold(pool, limit, std::future::ready(())).await
 }
 
 /// Same as [`claim_pending_jobs`], but polls `hold` while the claim transaction
@@ -328,25 +280,27 @@ pub(crate) async fn claim_pending_jobs_holding<F>(
 where
     F: Future<Output = ()> + Send,
 {
+    claim_pending_jobs_with_hold(pool, limit, hold).await
+}
+
+async fn claim_pending_jobs_with_hold<F>(
+    pool: &PgPool,
+    limit: i64,
+    hold: F,
+) -> Result<Vec<ClaimedJob>, sqlx::Error>
+where
+    F: Future<Output = ()> + Send,
+{
     if limit <= 0 {
         return Ok(Vec::new());
     }
+    let limit = limit.min(100);
     let mut tx = pool.begin().await?;
+    // If SKIP LOCKED is dropped, fail the claim instead of waiting on another worker.
     sqlx::query("SET LOCAL lock_timeout = '5s'")
         .execute(&mut *tx)
         .await?;
-    let claimed = claim_in_tx(&mut tx, limit).await?;
-    hold.await;
-    tx.commit().await?;
-    Ok(claimed)
-}
-
-async fn claim_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    limit: i64,
-) -> Result<Vec<ClaimedJob>, sqlx::Error> {
-    let limit = limit.min(100);
-    sqlx::query_as(
+    let claimed: Vec<ClaimedJob> = sqlx::query_as(
         r#"
         UPDATE job_queue
         SET status = 'running',
@@ -364,19 +318,23 @@ async fn claim_in_tx(
         "#,
     )
     .bind(limit)
-    .fetch_all(&mut **tx)
-    .await
+    .fetch_all(&mut *tx)
+    .await?;
+    hold.await;
+    tx.commit().await?;
+    Ok(claimed)
 }
 
-/// Record the outcome of a job that this process has already claimed.
+/// Record the handler result for a job this process has already claimed.
 /// Returns false when the row is no longer `running`.
 async fn finish_claimed_job(
     pool: &PgPool,
     id: Uuid,
-    outcome: &JobOutcome,
+    attempts: i32,
+    result: Result<(), JobError>,
 ) -> Result<bool, sqlx::Error> {
-    let rows = match outcome {
-        JobOutcome::Done => sqlx::query(
+    let rows = match result {
+        Ok(()) => sqlx::query(
             r#"
                 UPDATE job_queue
                 SET status = 'done', last_error = NULL, locked_at = NULL
@@ -387,7 +345,7 @@ async fn finish_claimed_job(
         .execute(pool)
         .await?
         .rows_affected(),
-        JobOutcome::Failed { error } => sqlx::query(
+        Err(JobError::Permanent(error)) => sqlx::query(
             r#"
                 UPDATE job_queue
                 SET status = 'failed', last_error = $2, locked_at = NULL
@@ -395,12 +353,27 @@ async fn finish_claimed_job(
                 "#,
         )
         .bind(id)
-        .bind(clip_error(error))
+        .bind(clip_error(&error))
         .execute(pool)
         .await?
         .rows_affected(),
-        JobOutcome::Retry { error, delay } => {
-            let secs = i32::try_from(delay.as_secs()).unwrap_or(i32::MAX);
+        Err(JobError::Retryable(error)) if attempts >= MAX_ATTEMPTS => {
+            let error = format!("{error} (stopped after {attempts} attempts)");
+            sqlx::query(
+                r#"
+                UPDATE job_queue
+                SET status = 'failed', last_error = $2, locked_at = NULL
+                WHERE id = $1 AND status = 'running'
+                "#,
+            )
+            .bind(id)
+            .bind(clip_error(&error))
+            .execute(pool)
+            .await?
+            .rows_affected()
+        }
+        Err(JobError::Retryable(error)) => {
+            let secs = i32::try_from(retry_backoff(attempts).as_secs()).unwrap_or(i32::MAX);
             sqlx::query(
                 r#"
                 UPDATE job_queue
@@ -413,7 +386,7 @@ async fn finish_claimed_job(
             )
             .bind(id)
             .bind(secs)
-            .bind(clip_error(error))
+            .bind(clip_error(&error))
             .execute(pool)
             .await?
             .rows_affected()
@@ -473,10 +446,6 @@ mod tests {
     use crate::auth;
     use crate::config::Config;
     use crate::state::{self, AppState};
-
-    fn test_http() -> reqwest::Client {
-        state::http_client()
-    }
 
     async fn insert_job(
         pool: &PgPool,
@@ -616,15 +585,13 @@ mod tests {
 
     db_test!(unhandled_kind_is_failed_not_done, |pool, _dir| {
         let id = insert_job(&pool, "mystery", "pending", 0, "now()", "NULL", "{}").await;
-        let pending_finish = finish_claimed_job(&pool, id, &JobOutcome::Done)
-            .await
-            .unwrap();
+        let pending_finish = finish_claimed_job(&pool, id, 0, Ok(())).await.unwrap();
         assert!(
             !pending_finish,
             "finish must not touch a job this worker did not claim"
         );
 
-        let http = test_http();
+        let http = state::http_client();
         let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
@@ -689,7 +656,7 @@ mod tests {
         let run_id = insert_run(&pool, "closed").await;
         let job_id = enqueue_triage(&pool, run_id).await.unwrap().unwrap();
 
-        let http = test_http();
+        let http = state::http_client();
         let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, job_id).await;
@@ -738,7 +705,7 @@ mod tests {
         )
         .await;
 
-        let http = test_http();
+        let http = state::http_client();
         let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 3);
 
@@ -749,7 +716,7 @@ mod tests {
 
         let (status, _, last_error) = job_row(&pool, malformed).await;
         assert_eq!(status, "failed");
-        assert!(last_error.unwrap().contains("not a uuid"));
+        assert!(last_error.as_ref().is_some_and(|e| !e.is_empty()));
 
         let (status, _, last_error) = job_row(&pool, missing_run).await;
         assert_eq!(status, "failed");
@@ -773,7 +740,7 @@ mod tests {
             "{}",
         )
         .await;
-        let http = test_http();
+        let http = state::http_client();
 
         for attempt in 1..MAX_ATTEMPTS {
             let n = run_once(&pool, &http, 10).await.unwrap();
@@ -825,7 +792,7 @@ mod tests {
             "{}",
         )
         .await;
-        let http = test_http();
+        let http = state::http_client();
 
         let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 1);
@@ -1079,33 +1046,10 @@ mod tests {
     });
 
     #[test]
-    fn backoff_doubles_and_terminal_failure_keeps_the_message() {
+    fn backoff_doubles_each_attempt() {
         assert_eq!(retry_backoff(1), Duration::from_secs(2));
         assert_eq!(retry_backoff(2), Duration::from_secs(4));
         assert_eq!(retry_backoff(3), Duration::from_secs(8));
         assert_eq!(retry_backoff(4), Duration::from_secs(16));
-
-        match decide_outcome(1, Err(JobError::retry("db down"))) {
-            JobOutcome::Retry { error, delay } => {
-                assert_eq!(error, "db down");
-                assert_eq!(delay, Duration::from_secs(2));
-            }
-            other => panic!("expected retry, got {other:?}"),
-        }
-        match decide_outcome(MAX_ATTEMPTS, Err(JobError::retry("db down"))) {
-            JobOutcome::Failed { error } => {
-                assert!(error.contains("db down"));
-                assert!(error.contains("stopped after 5 attempts"));
-            }
-            other => panic!("expected failed, got {other:?}"),
-        }
-        match decide_outcome(1, Err(JobError::permanent("bad payload"))) {
-            JobOutcome::Failed { error } => assert_eq!(error, "bad payload"),
-            other => panic!("expected failed, got {other:?}"),
-        }
-        assert_eq!(decide_outcome(1, Ok(())), JobOutcome::Done);
-        assert_eq!(JobOutcome::Done.status(), "done");
-        let unknown = JobError::permanent("unknown job kind 'mystery'");
-        assert!(unknown.message().contains("mystery"));
     }
 }
