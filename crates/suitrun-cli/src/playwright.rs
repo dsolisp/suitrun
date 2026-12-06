@@ -3,46 +3,145 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde_json::Value;
+use serde::Deserialize;
 
 use crate::model::{
-    blank_to_none, decode_b64, infer_error_type, join_parts, readable_comment, ArtifactBody,
-    ParsedCase, PlannedArtifact, RawFailure,
+    blank_to_none, cap_raw_failure, decode_b64, infer_error_type, join_parts, readable_comment,
+    ArtifactBody, ParsedCase, PlannedArtifact, RawFailure,
 };
+
+#[derive(Debug, Deserialize)]
+struct Report {
+    #[serde(default)]
+    suites: Vec<Suite>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Suite {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    specs: Vec<Spec>,
+    #[serde(default)]
+    suites: Vec<Suite>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Spec {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    tests: Vec<PwTest>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PwTest {
+    #[serde(default, rename = "projectName")]
+    project_name: Option<String>,
+    #[serde(default)]
+    results: Vec<PwResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PwResult {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    retry: Option<i64>,
+    #[serde(default)]
+    errors: Vec<PwError>,
+    #[serde(default)]
+    error: Option<PwError>,
+    #[serde(default)]
+    stdout: Stdio,
+    #[serde(default)]
+    stderr: Stdio,
+    #[serde(default)]
+    attachments: Vec<PwAttachment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PwError {
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    stack: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(untagged)]
+enum Stdio {
+    #[default]
+    Missing,
+    Text(String),
+    Chunks(Vec<StdioChunk>),
+}
+
+#[derive(Debug, Deserialize)]
+struct StdioChunk {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    buffer: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PwAttachment {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default, rename = "contentType")]
+    content_type: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+}
 
 /// `retry` is 0-based in Playwright and becomes a 1-based `attempt`.
 /// Attachment paths are resolved relative to `report_dir`, then the process
 /// working directory. A path that does not exist is kept so a later upload can
 /// report it.
 pub fn parse_playwright_report(text: &str, report_dir: &Path) -> Result<Vec<ParsedCase>> {
-    let root: Value = serde_json::from_str(text).context("invalid Playwright JSON")?;
-    let suites = root
-        .get("suites")
-        .and_then(|value| value.as_array())
-        .context("Playwright JSON has no suites array; pass the JSON reporter output")?;
+    let root: Report = serde_json::from_str(text).context("invalid Playwright JSON")?;
+    if root.suites.is_empty() {
+        // Distinguish empty suites from a non-report JSON blob.
+        let value: serde_json::Value =
+            serde_json::from_str(text).context("invalid Playwright JSON")?;
+        if value.get("suites").and_then(|v| v.as_array()).is_none() {
+            anyhow::bail!(
+                "Playwright JSON has no suites array; pass the JSON reporter output"
+            );
+        }
+    }
     let mut cases = Vec::new();
-    for suite in suites {
+    for suite in &root.suites {
         walk_suite(suite, None, &[], report_dir, &mut cases);
     }
     Ok(cases)
 }
 
 fn walk_suite(
-    suite: &Value,
+    suite: &Suite,
     inherited_file: Option<&str>,
     suite_titles: &[String],
     report_dir: &Path,
     out: &mut Vec<ParsedCase>,
 ) {
     let file = suite
-        .get("file")
-        .and_then(|value| value.as_str())
+        .file
+        .as_deref()
         .filter(|value| !value.is_empty())
         .or(inherited_file);
     let mut titles = suite_titles.to_vec();
     if let Some(title) = suite
-        .get("title")
-        .and_then(|value| value.as_str())
+        .title
+        .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
@@ -55,50 +154,31 @@ fn walk_suite(
             titles.push(title.to_string());
         }
     }
-    if let Some(specs) = suite.get("specs").and_then(|value| value.as_array()) {
-        for spec in specs {
-            push_spec(spec, file, &titles, report_dir, out);
-        }
+    for spec in &suite.specs {
+        push_spec(spec, file, &titles, report_dir, out);
     }
-    if let Some(nested) = suite.get("suites").and_then(|value| value.as_array()) {
-        for child in nested {
-            walk_suite(child, file, &titles, report_dir, out);
-        }
+    for child in &suite.suites {
+        walk_suite(child, file, &titles, report_dir, out);
     }
 }
 
 fn push_spec(
-    spec: &Value,
+    spec: &Spec,
     inherited_file: Option<&str>,
     suite_titles: &[String],
     report_dir: &Path,
     out: &mut Vec<ParsedCase>,
 ) {
-    let title = spec
-        .get("title")
-        .and_then(|value| value.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let title = spec.title.trim().to_string();
     let file = spec
-        .get("file")
-        .and_then(|value| value.as_str())
+        .file
+        .as_deref()
         .filter(|value| !value.is_empty())
         .or(inherited_file)
         .unwrap_or("");
-    let Some(tests) = spec.get("tests").and_then(|value| value.as_array()) else {
-        return;
-    };
-    for test in tests {
-        let project = test
-            .get("projectName")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .trim();
-        let Some(results) = test.get("results").and_then(|value| value.as_array()) else {
-            continue;
-        };
-        for result in results {
+    for test in &spec.tests {
+        let project = test.project_name.as_deref().unwrap_or("").trim();
+        for result in &test.results {
             if let Some(case) = one_result(project, file, suite_titles, &title, result, report_dir)
             {
                 out.push(case);
@@ -112,23 +192,20 @@ fn one_result(
     file: &str,
     suite_titles: &[String],
     title: &str,
-    result: &Value,
+    result: &PwResult,
     report_dir: &Path,
 ) -> Option<ParsedCase> {
     if title.is_empty() && file.is_empty() && project.is_empty() {
         return None;
     }
     let errors = error_list(result);
-    let status_raw = result
-        .get("status")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
+    let status_raw = result.status.as_deref().unwrap_or("");
     let status = map_status(status_raw, !errors.is_empty());
-    let stdout = stdio_text(result.get("stdout"));
-    let stderr = stdio_text(result.get("stderr"));
+    let stdout = stdio_text(&result.stdout);
+    let stderr = stdio_text(&result.stderr);
     let mut raw = raw_from_errors(&errors, stdout, stderr);
     if let Some(raw) = raw.as_mut() {
-        raw.cap();
+        cap_raw_failure(raw);
     }
     let raw = raw.filter(|item| !item.is_empty());
     let comment = if status == "failed" {
@@ -150,10 +227,10 @@ fn one_result(
         title: case_title,
         status: status.to_string(),
         comment,
-        elapsed_ms: duration_ms(result),
-        attempt: retry_to_attempt(result.get("retry")),
+        elapsed_ms: duration_ms(result.duration),
+        attempt: retry_to_attempt(result.retry),
         raw_failure: raw,
-        artifacts: attachments(result, report_dir),
+        artifacts: attachments(&result.attachments, report_dir),
     })
 }
 
@@ -172,34 +249,23 @@ pub fn external_key(project: &str, file: &str, suite_titles: &[String], title: &
     parts.join(" > ")
 }
 
-fn error_list(result: &Value) -> Vec<&Value> {
-    if let Some(errors) = result.get("errors").and_then(|value| value.as_array()) {
-        let objects: Vec<&Value> = errors.iter().filter(|value| value.is_object()).collect();
-        if !objects.is_empty() {
-            return objects;
-        }
+fn error_list(result: &PwResult) -> Vec<&PwError> {
+    if !result.errors.is_empty() {
+        return result.errors.iter().collect();
     }
-    if let Some(error) = result.get("error").filter(|value| value.is_object()) {
+    if let Some(error) = &result.error {
         return vec![error];
     }
     Vec::new()
 }
 
-fn raw_from_errors(errors: &[&Value], stdout: String, stderr: String) -> Option<RawFailure> {
+fn raw_from_errors(errors: &[&PwError], stdout: String, stderr: String) -> Option<RawFailure> {
     let mut messages = Vec::new();
     let mut stacks = Vec::new();
     let mut failure_type = None;
     for error in errors {
-        let message = error
-            .get("message")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .trim();
-        let stack = error
-            .get("stack")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .trim();
+        let message = error.message.as_deref().unwrap_or("").trim();
+        let stack = error.stack.as_deref().unwrap_or("").trim();
         if message.is_empty() && stack.is_empty() {
             continue;
         }
@@ -239,23 +305,16 @@ fn map_status(status: &str, has_errors: bool) -> &'static str {
     }
 }
 
-fn retry_to_attempt(retry: Option<&Value>) -> Option<i32> {
-    let retry = retry?;
-    let value = retry
-        .as_i64()
-        .or_else(|| retry.as_u64().map(|n| n as i64))?;
+fn retry_to_attempt(retry: Option<i64>) -> Option<i32> {
+    let value = retry?;
     if value < 0 {
         return None;
     }
     i32::try_from(value).ok().map(|n| n.saturating_add(1))
 }
 
-fn duration_ms(result: &Value) -> Option<i32> {
-    let duration = result.get("duration")?;
-    let ms = duration
-        .as_f64()
-        .or_else(|| duration.as_i64().map(|n| n as f64))
-        .or_else(|| duration.as_u64().map(|n| n as f64))?;
+fn duration_ms(duration: Option<f64>) -> Option<i32> {
+    let ms = duration?;
     if !ms.is_finite() || ms < 0.0 {
         return None;
     }
@@ -266,20 +325,16 @@ fn duration_ms(result: &Value) -> Option<i32> {
     }
 }
 
-fn stdio_text(value: Option<&Value>) -> String {
-    let Some(value) = value else {
-        return String::new();
-    };
+fn stdio_text(value: &Stdio) -> String {
     match value {
-        Value::String(text) => text.clone(),
-        Value::Array(items) => {
+        Stdio::Missing => String::new(),
+        Stdio::Text(text) => text.clone(),
+        Stdio::Chunks(items) => {
             let mut out = String::new();
             for item in items {
-                if let Some(text) = item.get("text").and_then(|value| value.as_str()) {
+                if let Some(text) = &item.text {
                     out.push_str(text);
-                } else if let Some(text) = item.as_str() {
-                    out.push_str(text);
-                } else if let Some(buffer) = item.get("buffer").and_then(|value| value.as_str()) {
+                } else if let Some(buffer) = &item.buffer {
                     if let Some(bytes) = decode_b64(buffer) {
                         out.push_str(&String::from_utf8_lossy(&bytes));
                     }
@@ -287,33 +342,26 @@ fn stdio_text(value: Option<&Value>) -> String {
             }
             out
         }
-        _ => String::new(),
     }
 }
 
-fn attachments(result: &Value, report_dir: &Path) -> Vec<PlannedArtifact> {
-    let Some(items) = result.get("attachments").and_then(|value| value.as_array()) else {
-        return Vec::new();
-    };
+fn attachments(items: &[PwAttachment], report_dir: &Path) -> Vec<PlannedArtifact> {
     let mut out = Vec::new();
     for item in items {
-        let name = item
-            .get("name")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
+        let name = item.name.as_deref().unwrap_or("");
         let content_type = item
-            .get("contentType")
-            .and_then(|value| value.as_str())
+            .content_type
+            .as_deref()
             .filter(|value| !value.is_empty())
             .unwrap_or("application/octet-stream");
         let kind = infer_artifact_kind(name, content_type).to_string();
         let path = item
-            .get("path")
-            .and_then(|value| value.as_str())
+            .path
+            .as_deref()
             .filter(|value| !value.is_empty());
         let inline = item
-            .get("body")
-            .and_then(|value| value.as_str())
+            .body
+            .as_deref()
             .and_then(decode_b64)
             .filter(|bytes| !bytes.is_empty());
         if let Some(path) = path {
@@ -505,11 +553,11 @@ mod tests {
             attempt: Some(9),
         };
         let item = first.to_bulk_item(&ctx);
-        assert_eq!(item["attempt"], 1);
-        assert_eq!(item["commit_sha"], "deadbeef");
-        assert_eq!(item["branch"], "main");
-        assert_eq!(item["env"], "ci");
-        assert!(item.get("error_signature").is_none());
+        assert_eq!(item.attempt, Some(1));
+        assert_eq!(item.commit_sha.as_deref(), Some("deadbeef"));
+        assert_eq!(item.branch.as_deref(), Some("main"));
+        assert_eq!(item.env.as_deref(), Some("ci"));
+        assert!(item.error_signature.is_none());
     }
 
     #[test]

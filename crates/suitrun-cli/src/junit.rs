@@ -4,7 +4,9 @@ use anyhow::{Result, bail};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-use crate::model::{ParsedCase, RawFailure, blank_to_none, join_parts, readable_comment};
+use crate::model::{
+    blank_to_none, cap_raw_failure, join_parts, readable_comment, ParsedCase, RawFailure,
+};
 
 #[derive(Clone, Default)]
 struct FailurePart {
@@ -219,7 +221,7 @@ fn finish_cases(open: &OpenCase) -> Vec<ParsedCase> {
             stdout: None,
             stderr: None,
         };
-        raw.cap();
+        cap_raw_failure(&mut raw);
         let raw = (!raw.is_empty()).then_some(raw);
         out.push(ParsedCase {
             external_key: primary.external_key.clone(),
@@ -259,7 +261,7 @@ fn finish_case(open: &OpenCase) -> Option<ParsedCase> {
     };
     let mut raw = raw_failure(open);
     if let Some(raw) = raw.as_mut() {
-        raw.cap();
+        cap_raw_failure(raw);
     }
     let raw = raw.filter(|item| !item.is_empty());
     let comment = if status == "blocked" {
@@ -455,15 +457,15 @@ mod tests {
             .map(|case| case.to_bulk_item(&ctx))
             .collect();
         assert_eq!(results.len(), 2);
-        assert_eq!(results[0]["case_external_key"], "SR.1001 login");
-        assert_eq!(results[0]["case_title"], "1001 login");
-        assert_eq!(results[0]["status"], "passed");
-        assert!(results[0].get("raw_failure").is_none());
-        assert_eq!(results[1]["status"], "failed");
-        assert_eq!(results[1]["case_title"], "Verify behavior for scenario 2");
-        assert_eq!(results[1]["comment"], "boom");
-        assert_eq!(results[1]["raw_failure"]["message"], "boom");
-        assert!(results[1]["raw_failure"].get("stack").is_none());
+        assert_eq!(results[0].case_external_key.as_deref(), Some("SR.1001 login"));
+        assert_eq!(results[0].case_title.as_deref(), Some("1001 login"));
+        assert_eq!(results[0].status, "passed");
+        assert!(results[0].raw_failure.is_none());
+        assert_eq!(results[1].status, "failed");
+        assert_eq!(results[1].case_title.as_deref(), Some("Verify behavior for scenario 2"));
+        assert_eq!(results[1].comment, "boom");
+        assert_eq!(results[1].raw_failure.as_ref().unwrap().message.as_deref(), Some("boom"));
+        assert!(results[1].raw_failure.as_ref().unwrap().stack.is_none());
     }
 
     #[test]
@@ -526,15 +528,15 @@ mod tests {
             attempt: Some(9),
         };
         let passed = cases[0].to_bulk_item(&ctx);
-        assert_eq!(passed["attempt"], 9);
-        assert_eq!(passed["env"], "ci");
-        assert_eq!(passed["commit_sha"], "abc123");
-        assert_eq!(passed["branch"], "main");
-        assert!(passed.get("raw_failure").is_none());
+        assert_eq!(passed.attempt, Some(9));
+        assert_eq!(passed.env.as_deref(), Some("ci"));
+        assert_eq!(passed.commit_sha.as_deref(), Some("abc123"));
+        assert_eq!(passed.branch.as_deref(), Some("main"));
+        assert!(passed.raw_failure.is_none());
 
         let failed = cases[1].to_bulk_item(&ctx);
-        assert_eq!(failed["attempt"], 2);
-        assert_eq!(failed["commit_sha"], "abc123");
+        assert_eq!(failed.attempt, Some(2));
+        assert_eq!(failed.commit_sha.as_deref(), Some("abc123"));
     }
 
     #[test]

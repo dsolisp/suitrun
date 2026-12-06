@@ -1,0 +1,16 @@
+[package]
+name = "suitrun-api-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared Suitrun API DTOs for server and CLI"
+
+[features]
+default = []
+openapi = ["dep:utoipa"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+utoipa = { workspace = true, optional = true }

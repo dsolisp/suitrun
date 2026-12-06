@@ -2,13 +2,12 @@
 
 use std::path::PathBuf;
 
-use serde_json::{json, Value};
+use suitrun_api_types::BulkResultItem;
 
-/// Text kept out of the human `comment`. JSON keys match the API `raw_failure` object.
+pub use suitrun_api_types::RawFailure;
+
+/// Text kept out of the human `comment`.
 pub const RAW_TEXT_LIMIT: usize = 64 * 1024;
-
-/// Largest file the artifact API accepts.
-pub const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CiContext {
@@ -16,53 +15,6 @@ pub struct CiContext {
     pub commit_sha: Option<String>,
     pub branch: Option<String>,
     pub attempt: Option<i32>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RawFailure {
-    pub failure_type: Option<String>,
-    pub message: Option<String>,
-    pub stack: Option<String>,
-    pub stdout: Option<String>,
-    pub stderr: Option<String>,
-}
-
-impl RawFailure {
-    pub fn is_empty(&self) -> bool {
-        self.failure_type.is_none()
-            && self.message.is_none()
-            && self.stack.is_none()
-            && self.stdout.is_none()
-            && self.stderr.is_none()
-    }
-
-    pub fn cap(&mut self) {
-        self.failure_type = self.failure_type.take().map(|s| cap_text(s, 200));
-        self.message = self.message.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
-        self.stack = self.stack.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
-        self.stdout = self.stdout.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
-        self.stderr = self.stderr.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
-    }
-
-    pub fn to_json(&self) -> Value {
-        let mut obj = serde_json::Map::new();
-        if let Some(value) = &self.failure_type {
-            obj.insert("type".into(), json!(value));
-        }
-        if let Some(value) = &self.message {
-            obj.insert("message".into(), json!(value));
-        }
-        if let Some(value) = &self.stack {
-            obj.insert("stack".into(), json!(value));
-        }
-        if let Some(value) = &self.stdout {
-            obj.insert("stdout".into(), json!(value));
-        }
-        if let Some(value) = &self.stderr {
-            obj.insert("stderr".into(), json!(value));
-        }
-        Value::Object(obj)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,33 +47,35 @@ pub struct ParsedCase {
 impl ParsedCase {
     /// Bulk item. `elapsed_ms` is always present (null when unknown) so the payload
     /// stays compatible with the historical CLI body.
-    pub fn to_bulk_item(&self, ctx: &CiContext) -> Value {
-        let mut item = json!({
-            "case_external_key": self.external_key,
-            "case_title": self.title,
-            "status": self.status,
-            "comment": self.comment,
-            "elapsed_ms": self.elapsed_ms,
-        });
-        if let Some(env) = &ctx.env {
-            item["env"] = json!(env);
+    pub fn to_bulk_item(&self, ctx: &CiContext) -> BulkResultItem {
+        let raw_failure = self
+            .raw_failure
+            .clone()
+            .filter(|raw| !raw.is_empty());
+        BulkResultItem {
+            test_id: None,
+            case_external_key: Some(self.external_key.clone()),
+            case_title: Some(self.title.clone()),
+            status: self.status.clone(),
+            comment: self.comment.clone(),
+            elapsed_ms: self.elapsed_ms,
+            error_signature: None,
+            env: ctx.env.clone(),
+            commit_sha: ctx.commit_sha.clone(),
+            branch: ctx.branch.clone(),
+            attempt: self.attempt.or(ctx.attempt),
+            raw_failure,
         }
-        if let Some(commit_sha) = &ctx.commit_sha {
-            item["commit_sha"] = json!(commit_sha);
-        }
-        if let Some(branch) = &ctx.branch {
-            item["branch"] = json!(branch);
-        }
-        if let Some(attempt) = self.attempt.or(ctx.attempt) {
-            item["attempt"] = json!(attempt);
-        }
-        if let Some(raw) = &self.raw_failure {
-            if !raw.is_empty() {
-                item["raw_failure"] = raw.to_json();
-            }
-        }
-        item
     }
+}
+
+/// Cap raw failure text fields before they leave the CLI.
+pub fn cap_raw_failure(raw: &mut RawFailure) {
+    raw.failure_type = raw.failure_type.take().map(|s| cap_text(s, 200));
+    raw.message = raw.message.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
+    raw.stack = raw.stack.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
+    raw.stdout = raw.stdout.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
+    raw.stderr = raw.stderr.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
 }
 
 pub fn blank_to_none(value: impl AsRef<str>) -> Option<String> {

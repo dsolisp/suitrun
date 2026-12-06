@@ -7,29 +7,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::storage::{attachment_response, read_stored, remove_stored, safe_filename, store_bytes};
-use crate::openapi::{BulkIngestResponse, CreatedResultRef, UnmatchedItem};
 use crate::state::RunEvent;
 use crate::webhooks::spawn_deliver_event;
+use suitrun_api_types::{
+    ArtifactKind, BulkIngestResponse, BulkResultItem, BulkResults, CreatedResultRef, RawFailure,
+    UnmatchedItem, MAX_ARTIFACT_BYTES,
+};
 
-/// Largest accepted result-artifact file. Multipart overhead sits on top.
-pub(crate) const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_ARTIFACT_BODY: usize = MAX_ARTIFACT_BYTES + 256 * 1024;
-
-/// Failure payload as reported by the runner, separate from the human `comment`.
-#[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
-pub struct RawFailure {
-    /// Exception or assertion type, for example `AssertionError`.
-    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
-    pub failure_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stack: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stdout: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stderr: Option<String>,
-}
 
 /// Stored result, including evidence columns added for triage.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -302,46 +287,6 @@ pub(crate) async fn get_result(
     Ok(Json(load_result(&state, id).await?))
 }
 
-#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
-pub struct BulkResultItem {
-    pub test_id: Option<Uuid>,
-    pub case_external_key: Option<String>,
-    pub case_title: Option<String>,
-    pub status: String,
-    #[serde(default)]
-    pub comment: String,
-    pub elapsed_ms: Option<i32>,
-    /// Optional fingerprint. Clustering fills this later when omitted.
-    #[serde(default)]
-    pub error_signature: Option<String>,
-    /// Environment name.
-    #[serde(default)]
-    pub env: Option<String>,
-    #[serde(default)]
-    pub commit_sha: Option<String>,
-    #[serde(default)]
-    pub branch: Option<String>,
-    /// Retry number. `1` is the first execution. Negative values are rejected.
-    #[serde(default)]
-    pub attempt: Option<i32>,
-    #[serde(default)]
-    pub raw_failure: Option<RawFailure>,
-}
-
-#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
-pub struct BulkResults {
-    #[serde(default)]
-    pub dry_run: bool,
-    /// Fixed strategy: external_key_then_title
-    #[serde(default = "default_match_strategy")]
-    pub r#match: String,
-    pub results: Vec<BulkResultItem>,
-}
-
-fn default_match_strategy() -> String {
-    "external_key_then_title".into()
-}
-
 #[derive(Debug, sqlx::FromRow)]
 struct IdKey {
     id: Uuid,
@@ -564,20 +509,9 @@ pub(crate) async fn bulk_ingest_results(
 }
 
 pub(crate) fn parse_artifact_kind(raw: &str) -> AppResult<&'static str> {
-    let kind = raw.trim().to_ascii_lowercase();
-    match kind.as_str() {
-        "screenshot" => Ok("screenshot"),
-        "trace" => Ok("trace"),
-        "video" => Ok("video"),
-        "log" => Ok("log"),
-        "other" => Ok("other"),
-        "" => Err(AppError::BadRequest(
-            "kind is required (screenshot, trace, video, log, or other)".into(),
-        )),
-        _ => Err(AppError::BadRequest(
-            "kind must be one of: screenshot, trace, video, log, other".into(),
-        )),
-    }
+    ArtifactKind::parse(raw)
+        .map(ArtifactKind::as_str)
+        .map_err(|err| AppError::BadRequest(err.to_string()))
 }
 
 pub(crate) async fn result_project_id(state: &AppState, result_id: Uuid) -> AppResult<Uuid> {
@@ -948,7 +882,7 @@ pub(crate) async fn delete_attachment(
 
 #[cfg(test)]
 mod cli_payload_tests {
-    use super::BulkResultItem;
+    use suitrun_api_types::BulkResultItem;
 
     #[test]
     fn junit_cli_shape_deserializes_without_test_id() {

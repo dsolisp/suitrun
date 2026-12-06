@@ -4,12 +4,14 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use uuid::Uuid;
 
+mod client;
 mod context;
 mod ingest;
 mod junit;
 mod model;
 mod playwright;
 
+use client::ApiClient;
 use context::ContextFlags;
 use ingest::IngestOptions;
 use model::CiContext;
@@ -17,6 +19,10 @@ use model::CiContext;
 #[derive(Parser, Debug)]
 #[command(name = "suitrun-cli", about = "Suitrun CI helper CLI")]
 struct Cli {
+    #[arg(long, env = "SUITRUN_URL", global = true)]
+    url: String,
+    #[arg(long, env = "SUITRUN_TOKEN", global = true)]
+    token: String,
     #[command(subcommand)]
     command: Commands,
 }
@@ -44,10 +50,6 @@ enum Commands {
 enum AuthCmd {
     /// Create a scoped API token (requires session Bearer from login)
     CreateToken {
-        #[arg(long)]
-        url: String,
-        #[arg(long)]
-        token: String,
         #[arg(long, default_value = "ci")]
         name: String,
         #[arg(long, default_value = "results.write,runs.write")]
@@ -64,10 +66,6 @@ enum ResultsCmd {
     /// Upload one file as an artifact on an existing result
     UploadArtifact {
         #[arg(long)]
-        url: String,
-        #[arg(long)]
-        token: String,
-        #[arg(long)]
         result_id: Uuid,
         /// screenshot, trace, video, log, or other
         #[arg(long)]
@@ -81,10 +79,6 @@ enum ResultsCmd {
 
 #[derive(Args, Debug)]
 struct IngestArgs {
-    #[arg(long)]
-    url: String,
-    #[arg(long)]
-    token: String,
     #[arg(long)]
     run_id: Uuid,
     #[arg(long)]
@@ -136,10 +130,6 @@ enum CasesCmd {
     /// Upload a TestRail CSV to the Suitrun import API
     ImportTestrailCsv {
         #[arg(long)]
-        url: String,
-        #[arg(long)]
-        token: String,
-        #[arg(long)]
         project_id: Uuid,
         #[arg(long)]
         file: PathBuf,
@@ -161,38 +151,28 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let client = ApiClient::new(&cli.url, &cli.token);
     match cli.command {
         Commands::Auth {
-            command:
-                AuthCmd::CreateToken {
-                    url,
-                    token,
-                    name,
-                    scopes,
-                },
-        } => create_token(&url, &token, &name, &scopes).await?,
+            command: AuthCmd::CreateToken { name, scopes },
+        } => create_token(&client, &name, &scopes).await?,
         Commands::Results {
             command: ResultsCmd::ImportJunit(args),
-        } => run_import(args, ReportKind::Junit).await?,
+        } => run_import(&client, args, ReportKind::Junit).await?,
         Commands::Results {
             command: ResultsCmd::ImportPlaywright(args),
-        } => run_import(args, ReportKind::Playwright).await?,
+        } => run_import(&client, args, ReportKind::Playwright).await?,
         Commands::Results {
             command:
                 ResultsCmd::UploadArtifact {
-                    url,
-                    token,
                     result_id,
                     kind,
                     file,
                     content_type,
                 },
         } => {
-            let client = reqwest::Client::new();
             let body = ingest::upload_artifact_file(
                 &client,
-                &url,
-                &token,
                 result_id,
                 &kind,
                 &file,
@@ -203,34 +183,26 @@ async fn main() -> Result<()> {
         }
         Commands::Cases {
             command:
-                CasesCmd::ImportTestrailCsv {
-                    url,
-                    token,
-                    project_id,
-                    file,
-                },
-        } => import_testrail_csv(&url, &token, project_id, &file).await?,
+                CasesCmd::ImportTestrailCsv { project_id, file },
+        } => import_testrail_csv(&client, project_id, &file).await?,
     }
     Ok(())
 }
 
-async fn create_token(base_url: &str, token: &str, name: &str, scopes: &str) -> Result<()> {
+async fn create_token(client: &ApiClient, name: &str, scopes: &str) -> Result<()> {
     let scopes: Vec<String> = scopes
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let client = reqwest::Client::new();
-    let endpoint = format!("{}/api/v1/auth/tokens", base_url.trim_end_matches('/'));
-    let resp = client
-        .post(&endpoint)
-        .bearer_auth(token)
-        .json(&serde_json::json!({ "name": name, "scopes": scopes }))
-        .send()
+    let (status, body) = client
+        .post_json_text(
+            "/api/v1/auth/tokens",
+            &serde_json::json!({ "name": name, "scopes": scopes }),
+            &[],
+        )
         .await
         .context("POST /auth/tokens")?;
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         bail!("create token failed ({status}): {body}");
     }
@@ -238,7 +210,7 @@ async fn create_token(base_url: &str, token: &str, name: &str, scopes: &str) -> 
     Ok(())
 }
 
-async fn run_import(args: IngestArgs, kind: ReportKind) -> Result<()> {
+async fn run_import(client: &ApiClient, args: IngestArgs, kind: ReportKind) -> Result<()> {
     let ctx: CiContext = context::resolve_context_from_env(&args.context.flags())?;
     let text = std::fs::read_to_string(&args.file)
         .with_context(|| format!("read {}", args.file.display()))?;
@@ -255,11 +227,8 @@ async fn run_import(args: IngestArgs, kind: ReportKind) -> Result<()> {
             ReportKind::Playwright => bail!("no test results found in {}", args.file.display()),
         }
     }
-    let client = reqwest::Client::new();
     let outcome = ingest::ingest_cases(
-        &client,
-        &args.url,
-        &args.token,
+        client,
         args.run_id,
         &cases,
         &ctx,
@@ -295,31 +264,23 @@ async fn run_import(args: IngestArgs, kind: ReportKind) -> Result<()> {
 }
 
 async fn import_testrail_csv(
-    base_url: &str,
-    token: &str,
+    client: &ApiClient,
     project_id: Uuid,
     file: &PathBuf,
 ) -> Result<()> {
     let content =
         std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-    let client = reqwest::Client::new();
-    let endpoint = format!(
-        "{}/api/v1/imports/testrail-csv",
-        base_url.trim_end_matches('/')
-    );
-    let resp = client
-        .post(&endpoint)
-        .bearer_auth(token)
-        .json(&serde_json::json!({
-            "project_id": project_id,
-            "content": content
-        }))
-        .send()
+    let (status, body) = client
+        .post_json_text(
+            "/api/v1/imports/testrail-csv",
+            &serde_json::json!({
+                "project_id": project_id,
+                "content": content
+            }),
+            &[],
+        )
         .await
         .context("POST testrail csv import")?;
-
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         bail!("import failed ({status}): {body}");
     }
