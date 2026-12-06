@@ -13,9 +13,11 @@ After clustering, Suitrun can ask an OpenAI-compatible chat endpoint to suggest 
 | `SUITRUN_AI_TIMEOUT_SECS` | `60` | Per-request timeout on the shared HTTP client. |
 | `SUITRUN_TRIAGE_SHADOW` | `false` | Store model rows as `shadow` so they are not the default UI label. |
 
-Suggestions are cached by `(error_signature, model, prompt_version)`. Humans override with `POST /api/v1/clusters/{id}/override`; the API's `effective_label` prefers the latest human row, else the latest non-shadow model row. Both model labels and overrides write `audit_events`.
+Suggestions are cached by `(error_signature, model, prompt_version)`. Humans override with `POST /api/v1/clusters/{id}/override`; the API's `effective_label` prefers the latest human row, else the latest non-shadow model row. Both model labels and overrides write `audit_events`. Shadow mode never changes result status, files defects, or suggests quarantine on its own.
 
 Read clusters (with effective labels) via `GET /api/v1/runs/{id}/clusters` and `GET /api/v1/clusters/{id}`.
+
+Gold-set format, local eval (`cargo test -p suitrun triage_gold_eval -- --nocapture`), and how to grow fixtures: [`triage-evaluation.md`](triage-evaluation.md).
 
 ## AI draft (optional)
 
