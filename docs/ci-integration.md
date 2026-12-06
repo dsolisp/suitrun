@@ -77,3 +77,16 @@ Any runner that emits JUnit XML works (pytest, Jest, Playwright junit reporter, 
 ## Example workflow
 
 See [`.github/workflows/suitrun-results-example.yml`](../.github/workflows/suitrun-results-example.yml).
+
+## Close the run
+
+After ingest, close the run so Suitrun enqueues one `triage` job:
+
+```bash
+curl -sS -X PUT "$SUITRUN_URL/api/v1/runs/$SUITRUN_RUN_ID" \
+  -H "Authorization: Bearer $SUITRUN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"closed"}'
+```
+
+The job is processed by a separate worker process (`suitrun worker`), including the `worker` service in Docker Compose. Run it locally with `cargo run -p suitrun -- worker`. A repeated close while the job is still `pending` or `running` does not enqueue a second one. The current `triage` handler records that the run is ready; clustering runs in a later release.

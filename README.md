@@ -129,9 +129,26 @@ cp .env.example .env
 cargo run -p suitrun -- migrate
 cargo run -p suitrun -- serve
 
+# Background jobs (separate process). Default poll is 5 seconds.
+cargo run -p suitrun -- worker
+# cargo run -p suitrun -- worker --interval-secs 2
+
 # UI (proxies /api → :8080)
 cd apps/web && npm install && npm run dev
 ```
+
+`docker compose up` starts Postgres, the API (`app`), and the worker. The worker command is `suitrun worker`. Both processes apply migrations.
+
+Closing a run enqueues one `triage` job:
+
+```bash
+curl -sS -X PUT "$SUITRUN_URL/api/v1/runs/$RUN_ID" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"closed"}'
+```
+
+A second close while that job is `pending` or `running` does not insert another row. The handler checks `payload.run_id` and writes an audit event that the run is ready. Clustering is a later change. Unknown kinds are marked `failed`. A retryable handler error is stored on `last_error` and the job is claimed again after 2s, 4s, 8s, then 16s. The fifth failure is terminal.
 
 ## Backup
 

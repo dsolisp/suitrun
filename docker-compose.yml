@@ -34,6 +34,18 @@ services:
     volumes:
       - suitrun_attachments:/data/attachments
 
+  # Separate process from `app`. Polls job_queue and runs kind handlers.
+  # `suitrun worker` applies migrations, then claims due jobs every 5 seconds.
+  # Closing a run (PUT /api/v1/runs/{id} {"status":"closed"}) enqueues one triage job.
+  worker:
+    build: .
+    command: ["suitrun", "worker", "--interval-secs", "5"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://suitrun:suitrun@db:5432/suitrun
+
 volumes:
   suitrun_pg:
   suitrun_attachments:
