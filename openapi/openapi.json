@@ -1262,12 +1262,20 @@
           "unmatched",
           "errors",
           "dry_run",
-          "match"
+          "match",
+          "created_results"
         ],
         "properties": {
           "created": {
             "type": "integer",
             "format": "int32"
+          },
+          "created_results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreatedResultRef"
+            },
+            "description": "Ids created by this call, in request order. Empty on dry-run.\nClients use `index` to attach artifacts that belonged to that input row."
           },
           "dry_run": {
             "type": "boolean"
@@ -1542,6 +1550,30 @@
           },
           "status": {
             "type": "string"
+          }
+        }
+      },
+      "CreatedResultRef": {
+        "type": "object",
+        "description": "One result row inserted by bulk ingest. Empty when `dry_run` is true.",
+        "required": [
+          "index",
+          "result_id",
+          "key"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Index into the request `results` array."
+          },
+          "key": {
+            "type": "string",
+            "description": "External key of the matched case."
+          },
+          "result_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

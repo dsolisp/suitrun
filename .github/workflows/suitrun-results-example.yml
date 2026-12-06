@@ -21,10 +21,15 @@ jobs:
           test -n "${SUITRUN_TOKEN:-}"
           test -n "${SUITRUN_RUN_ID:-}"
           # Replace with your real report path after tests.
+          # Flags below are explicit. Omit them and the CLI reads
+          # GITHUB_SHA, GITHUB_REF_NAME, and GITHUB_RUN_ATTEMPT itself.
           cat > /tmp/example-junit.xml <<'XML'
           <?xml version="1.0"?>
           <testsuite name="example" tests="1">
-            <testcase classname="demo" name="smoke" time="0.01"/>
+            <testcase classname="demo" name="smoke" time="0.01">
+              <failure message="expected banner" type="AssertionError"><![CDATA[at demo.spec.js:10]]></failure>
+              <system-out>rendered home</system-out>
+            </testcase>
           </testsuite>
           XML
           cargo run -p suitrun-cli -- results import-junit \
@@ -32,5 +37,61 @@ jobs:
             --token "$SUITRUN_TOKEN" \
             --run-id "$SUITRUN_RUN_ID" \
             --file /tmp/example-junit.xml \
+            --commit-sha "${{ github.sha }}" \
+            --branch "${{ github.ref_name }}" \
+            --env ci \
+            --attempt "${{ github.run_attempt }}" \
             --strict \
-            --idempotency-key "gha-${{ github.run_id }}"
+            --idempotency-key "gha-${{ github.run_id }}-junit"
+      - name: Import Playwright JSON into Suitrun
+        env:
+          SUITRUN_URL: ${{ secrets.SUITRUN_URL }}
+          SUITRUN_TOKEN: ${{ secrets.SUITRUN_TOKEN }}
+          SUITRUN_RUN_ID: ${{ secrets.SUITRUN_RUN_ID }}
+        run: |
+          set -euo pipefail
+          # external_key: chromium > demo.spec.ts > smoke
+          # case_title fallback: smoke
+          mkdir -p /tmp/pw
+          printf 'png' > /tmp/pw/shot.png
+          cat > /tmp/playwright.json <<'JSON'
+          {
+            "suites": [{
+              "title": "demo.spec.ts",
+              "file": "demo.spec.ts",
+              "specs": [{
+                "title": "smoke",
+                "ok": false,
+                "tests": [{
+                  "projectName": "chromium",
+                  "results": [{
+                    "status": "failed",
+                    "duration": 20,
+                    "retry": 0,
+                    "errors": [{
+                      "message": "Error: expected banner",
+                      "stack": "Error: expected banner\n    at demo.spec.ts:4:2"
+                    }],
+                    "stdout": [],
+                    "stderr": [],
+                    "attachments": [{
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/tmp/pw/shot.png"
+                    }]
+                  }]
+                }]
+              }]
+            }]
+          }
+          JSON
+          cargo run -p suitrun-cli -- results import-playwright \
+            --url "$SUITRUN_URL" \
+            --token "$SUITRUN_TOKEN" \
+            --run-id "$SUITRUN_RUN_ID" \
+            --file /tmp/playwright.json \
+            --commit-sha "${{ github.sha }}" \
+            --branch "${{ github.ref_name }}" \
+            --env ci \
+            --strict \
+            --idempotency-key "gha-${{ github.run_id }}-playwright"

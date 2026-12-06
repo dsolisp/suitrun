@@ -1,0 +1,100 @@
+{
+  "config": {
+    "version": "1.49.0"
+  },
+  "suites": [
+    {
+      "title": "login.spec.ts",
+      "file": "tests/login.spec.ts",
+      "specs": [],
+      "suites": [
+        {
+          "title": "login",
+          "file": "tests/login.spec.ts",
+          "line": 3,
+          "column": 1,
+          "specs": [
+            {
+              "title": "shows an error banner",
+              "ok": false,
+              "tags": [],
+              "id": "fixture-shows-an-error-banner",
+              "file": "tests/login.spec.ts",
+              "line": 8,
+              "column": 3,
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectName": "chromium",
+                  "projectId": "chromium",
+                  "status": "unexpected",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "status": "failed",
+                      "duration": 1500,
+                      "errors": [
+                        {
+                          "message": "Error: expect(locator).toBeVisible() failed\n\nExpected: visible\nReceived: hidden",
+                          "stack": "Error: expect(locator).toBeVisible() failed\n    at /work/tests/login.spec.ts:18:24"
+                        }
+                      ],
+                      "stdout": [
+                        {
+                          "text": "navigated to /login\n"
+                        }
+                      ],
+                      "stderr": [
+                        {
+                          "text": "console.warn: slow response\n"
+                        }
+                      ],
+                      "retry": 0,
+                      "startTime": "2026-01-01T00:00:00.000Z",
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "playwright/screenshot.png"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "playwright/trace.zip"
+                        }
+                      ]
+                    },
+                    {
+                      "workerIndex": 1,
+                      "status": "failed",
+                      "duration": 800,
+                      "retry": 1,
+                      "errors": [
+                        {
+                          "message": "Error: expect(locator).toBeVisible() failed\n\nExpected: visible",
+                          "stack": "Error: expect(locator).toBeVisible() failed\n    at /work/tests/login.spec.ts:18:24"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "attachments": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "expected": 0,
+    "unexpected": 1,
+    "flaky": 0,
+    "skipped": 0
+  }
+}

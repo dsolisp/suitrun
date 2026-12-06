@@ -58,7 +58,54 @@ cargo run -p suitrun-cli -- results import-junit \
   --idempotency-key "gha-$GITHUB_RUN_ID"
 ```
 
-`--strict` exits non-zero if any result is unmatched or errored. `Idempotency-Key` prevents double-ingest on job retries (24h window).
+`--strict` exits non-zero if any result is unmatched or errored, or if an artifact upload fails. `Idempotency-Key` prevents double-ingest of the result rows on job retries (24h window). Artifact bytes are uploaded after that call. A retry that receives the stored bulk response skips a file when the same kind and sha256 are already on the result.
+
+## 4. Commit, branch, environment, attempt
+
+Pass them explicitly, or let the CLI read GitHub Actions / GitLab / generic git variables (see [import-formats.md](import-formats.md)):
+
+```bash
+cargo run -p suitrun-cli -- results import-junit \
+  --url "$SUITRUN_URL" \
+  --token "$SUITRUN_TOKEN" \
+  --run-id "$SUITRUN_RUN_ID" \
+  --file target/surefire-reports/TEST.xml \
+  --commit-sha "$GITHUB_SHA" \
+  --branch "$GITHUB_REF_NAME" \
+  --env ci \
+  --attempt "$GITHUB_RUN_ATTEMPT" \
+  --strict \
+  --idempotency-key "gha-$GITHUB_RUN_ID"
+```
+
+On GitHub Actions the same four values are picked up with the flags omitted. They are stored on each result row. JUnit `system-out` and `system-err` go to `raw_failure`, not to `comment`.
+
+## 5. Playwright JSON and artifacts
+
+```bash
+npx playwright test --reporter=json > playwright-report.json
+
+cargo run -p suitrun-cli -- results import-playwright \
+  --url "$SUITRUN_URL" \
+  --token "$SUITRUN_TOKEN" \
+  --run-id "$SUITRUN_RUN_ID" \
+  --file playwright-report.json \
+  --strict \
+  --idempotency-key "gha-$GITHUB_RUN_ID-pw"
+```
+
+Screenshots, traces, and videos referenced by the report are uploaded to `POST /api/v1/results/{id}/artifacts` (64 MiB). The bulk response includes `created_results[].result_id` for that. To attach a file to a result you already have:
+
+```bash
+cargo run -p suitrun-cli -- results upload-artifact \
+  --url "$SUITRUN_URL" \
+  --token "$SUITRUN_TOKEN" \
+  --result-id "$RESULT_ID" \
+  --kind screenshot \
+  --file test-results/failure.png
+```
+
+`--dry-run` still writes nothing, including artifacts. `--no-artifacts` imports rows and skips files.
 
 ## Matching rules
 
@@ -72,7 +119,7 @@ cargo run -p suitrun-cli -- results import-junit \
 
 ## Frameworks
 
-Any runner that emits JUnit XML works (pytest, Jest, Playwright junit reporter, surefire). For custom HTTP clients use `@suitrun/api-client` or the OpenAPI spec at `/api-docs/openapi.json` (Swagger UI: `/docs`).
+Any runner that emits JUnit XML works (pytest, Jest, Playwright junit reporter, surefire). Playwright's JSON reporter is a separate command, `results import-playwright`, and is what carries traces and screenshots. For custom HTTP clients use `@suitrun/api-client` or the OpenAPI spec at `/api-docs/openapi.json` (Swagger UI: `/docs`). The bulk response field `created_results` lists `{index, result_id, key}` for rows that were inserted.
 
 ## Example workflow
 

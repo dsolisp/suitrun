@@ -1,0 +1,600 @@
+//! Playwright JSON report → bulk result items and artifact plans.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde_json::Value;
+
+use crate::model::{
+    blank_to_none, decode_b64, infer_error_type, join_parts, readable_comment, ArtifactBody,
+    ParsedCase, PlannedArtifact, RawFailure,
+};
+
+/// `retry` is 0-based in Playwright and becomes a 1-based `attempt`.
+/// Attachment paths are resolved relative to `report_dir`, then the process
+/// working directory. A path that does not exist is kept so a later upload can
+/// report it.
+pub fn parse_playwright_report(text: &str, report_dir: &Path) -> Result<Vec<ParsedCase>> {
+    let root: Value = serde_json::from_str(text).context("invalid Playwright JSON")?;
+    let suites = root
+        .get("suites")
+        .and_then(|value| value.as_array())
+        .context("Playwright JSON has no suites array; pass the JSON reporter output")?;
+    let mut cases = Vec::new();
+    for suite in suites {
+        walk_suite(suite, None, &[], report_dir, &mut cases);
+    }
+    Ok(cases)
+}
+
+fn walk_suite(
+    suite: &Value,
+    inherited_file: Option<&str>,
+    suite_titles: &[String],
+    report_dir: &Path,
+    out: &mut Vec<ParsedCase>,
+) {
+    let file = suite
+        .get("file")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .or(inherited_file);
+    let mut titles = suite_titles.to_vec();
+    if let Some(title) = suite
+        .get("title")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let base = file
+            .and_then(|path| Path::new(path).file_name())
+            .and_then(|name| name.to_str());
+        let duplicates_file =
+            suite_titles.is_empty() && (base == Some(title) || file == Some(title));
+        if !duplicates_file {
+            titles.push(title.to_string());
+        }
+    }
+    if let Some(specs) = suite.get("specs").and_then(|value| value.as_array()) {
+        for spec in specs {
+            push_spec(spec, file, &titles, report_dir, out);
+        }
+    }
+    if let Some(nested) = suite.get("suites").and_then(|value| value.as_array()) {
+        for child in nested {
+            walk_suite(child, file, &titles, report_dir, out);
+        }
+    }
+}
+
+fn push_spec(
+    spec: &Value,
+    inherited_file: Option<&str>,
+    suite_titles: &[String],
+    report_dir: &Path,
+    out: &mut Vec<ParsedCase>,
+) {
+    let title = spec
+        .get("title")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let file = spec
+        .get("file")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .or(inherited_file)
+        .unwrap_or("");
+    let Some(tests) = spec.get("tests").and_then(|value| value.as_array()) else {
+        return;
+    };
+    for test in tests {
+        let project = test
+            .get("projectName")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim();
+        let Some(results) = test.get("results").and_then(|value| value.as_array()) else {
+            continue;
+        };
+        for result in results {
+            if let Some(case) = one_result(project, file, suite_titles, &title, result, report_dir)
+            {
+                out.push(case);
+            }
+        }
+    }
+}
+
+fn one_result(
+    project: &str,
+    file: &str,
+    suite_titles: &[String],
+    title: &str,
+    result: &Value,
+    report_dir: &Path,
+) -> Option<ParsedCase> {
+    if title.is_empty() && file.is_empty() && project.is_empty() {
+        return None;
+    }
+    let errors = error_list(result);
+    let status_raw = result
+        .get("status")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let status = map_status(status_raw, !errors.is_empty());
+    let stdout = stdio_text(result.get("stdout"));
+    let stderr = stdio_text(result.get("stderr"));
+    let mut raw = raw_from_errors(&errors, stdout, stderr);
+    if let Some(raw) = raw.as_mut() {
+        raw.cap();
+    }
+    let raw = raw.filter(|item| !item.is_empty());
+    let comment = if status == "failed" {
+        readable_comment(
+            raw.as_ref().and_then(|item| item.failure_type.as_deref()),
+            raw.as_ref().and_then(|item| item.message.as_deref()),
+            raw.as_ref().and_then(|item| item.stack.as_deref()),
+        )
+    } else {
+        String::new()
+    };
+    let case_title = if title.is_empty() {
+        file.to_string()
+    } else {
+        title.to_string()
+    };
+    Some(ParsedCase {
+        external_key: external_key(project, file, suite_titles, &case_title),
+        title: case_title,
+        status: status.to_string(),
+        comment,
+        elapsed_ms: duration_ms(result),
+        attempt: retry_to_attempt(result.get("retry")),
+        raw_failure: raw,
+        artifacts: attachments(result, report_dir),
+    })
+}
+
+pub fn external_key(project: &str, file: &str, suite_titles: &[String], title: &str) -> String {
+    let mut parts = Vec::new();
+    if !project.is_empty() {
+        parts.push(project.to_string());
+    }
+    if !file.is_empty() {
+        parts.push(file.to_string());
+    }
+    parts.extend(suite_titles.iter().cloned());
+    if !title.is_empty() && parts.last().is_none_or(|last| last != title) {
+        parts.push(title.to_string());
+    }
+    parts.join(" > ")
+}
+
+fn error_list(result: &Value) -> Vec<&Value> {
+    if let Some(errors) = result.get("errors").and_then(|value| value.as_array()) {
+        let objects: Vec<&Value> = errors.iter().filter(|value| value.is_object()).collect();
+        if !objects.is_empty() {
+            return objects;
+        }
+    }
+    if let Some(error) = result.get("error").filter(|value| value.is_object()) {
+        return vec![error];
+    }
+    Vec::new()
+}
+
+fn raw_from_errors(errors: &[&Value], stdout: String, stderr: String) -> Option<RawFailure> {
+    let mut messages = Vec::new();
+    let mut stacks = Vec::new();
+    let mut failure_type = None;
+    for error in errors {
+        let message = error
+            .get("message")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim();
+        let stack = error
+            .get("stack")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim();
+        if message.is_empty() && stack.is_empty() {
+            continue;
+        }
+        if failure_type.is_none() {
+            let source = if message.is_empty() { stack } else { message };
+            failure_type = infer_error_type(source);
+        }
+        if !message.is_empty() {
+            messages.push(message.to_string());
+        }
+        if !stack.is_empty() {
+            stacks.push(stack.to_string());
+        }
+    }
+    let raw = RawFailure {
+        failure_type,
+        message: join_parts(&messages),
+        stack: join_parts(&stacks),
+        stdout: blank_to_none(stdout),
+        stderr: blank_to_none(stderr),
+    };
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
+fn map_status(status: &str, has_errors: bool) -> &'static str {
+    match status {
+        "passed" => "passed",
+        "skipped" => "blocked",
+        "failed" | "timedOut" | "timedout" | "interrupted" => "failed",
+        "" if has_errors => "failed",
+        "" => "passed",
+        _ => "failed",
+    }
+}
+
+fn retry_to_attempt(retry: Option<&Value>) -> Option<i32> {
+    let retry = retry?;
+    let value = retry
+        .as_i64()
+        .or_else(|| retry.as_u64().map(|n| n as i64))?;
+    if value < 0 {
+        return None;
+    }
+    i32::try_from(value).ok().map(|n| n.saturating_add(1))
+}
+
+fn duration_ms(result: &Value) -> Option<i32> {
+    let duration = result.get("duration")?;
+    let ms = duration
+        .as_f64()
+        .or_else(|| duration.as_i64().map(|n| n as f64))
+        .or_else(|| duration.as_u64().map(|n| n as f64))?;
+    if !ms.is_finite() || ms < 0.0 {
+        return None;
+    }
+    if ms > i32::MAX as f64 {
+        Some(i32::MAX)
+    } else {
+        Some(ms.round() as i32)
+    }
+}
+
+fn stdio_text(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return String::new();
+    };
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => {
+            let mut out = String::new();
+            for item in items {
+                if let Some(text) = item.get("text").and_then(|value| value.as_str()) {
+                    out.push_str(text);
+                } else if let Some(text) = item.as_str() {
+                    out.push_str(text);
+                } else if let Some(buffer) = item.get("buffer").and_then(|value| value.as_str()) {
+                    if let Some(bytes) = decode_b64(buffer) {
+                        out.push_str(&String::from_utf8_lossy(&bytes));
+                    }
+                }
+            }
+            out
+        }
+        _ => String::new(),
+    }
+}
+
+fn attachments(result: &Value, report_dir: &Path) -> Vec<PlannedArtifact> {
+    let Some(items) = result.get("attachments").and_then(|value| value.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let name = item
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let content_type = item
+            .get("contentType")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("application/octet-stream");
+        let kind = infer_artifact_kind(name, content_type).to_string();
+        let path = item
+            .get("path")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty());
+        let inline = item
+            .get("body")
+            .and_then(|value| value.as_str())
+            .and_then(decode_b64)
+            .filter(|bytes| !bytes.is_empty());
+        if let Some(path) = path {
+            let resolved = resolve_report_path(report_dir, path);
+            if resolved.is_file() || inline.is_none() {
+                let filename = resolved
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.to_string())
+                    .unwrap_or_else(|| fallback_filename(name, content_type));
+                if resolved.is_file() {
+                    out.push(PlannedArtifact {
+                        kind,
+                        filename,
+                        content_type: content_type.to_string(),
+                        body: ArtifactBody::Path(resolved),
+                    });
+                    continue;
+                }
+                if inline.is_none() {
+                    out.push(PlannedArtifact {
+                        kind,
+                        filename,
+                        content_type: content_type.to_string(),
+                        body: ArtifactBody::Path(resolved),
+                    });
+                    continue;
+                }
+            }
+        }
+        if let Some(bytes) = inline {
+            out.push(PlannedArtifact {
+                kind,
+                filename: fallback_filename(name, content_type),
+                content_type: content_type.to_string(),
+                body: ArtifactBody::Bytes(bytes),
+            });
+        }
+    }
+    out
+}
+
+pub fn resolve_report_path(report_dir: &Path, raw: &str) -> PathBuf {
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        return path;
+    }
+    let beside = report_dir.join(&path);
+    if beside.is_file() {
+        return beside;
+    }
+    if path.is_file() {
+        return path;
+    }
+    beside
+}
+
+pub fn infer_artifact_kind(name: &str, content_type: &str) -> &'static str {
+    let name = name.to_ascii_lowercase();
+    let content_type = content_type.to_ascii_lowercase();
+    if name.contains("screenshot") {
+        "screenshot"
+    } else if name.contains("trace") {
+        "trace"
+    } else if name.contains("video") {
+        "video"
+    } else if content_type.starts_with("image/") {
+        "screenshot"
+    } else if content_type.starts_with("video/") {
+        "video"
+    } else if name.contains("stdout")
+        || name.contains("stderr")
+        || name.contains("log")
+        || name.contains("error-context")
+        || content_type.starts_with("text/")
+    {
+        "log"
+    } else {
+        "other"
+    }
+}
+
+fn fallback_filename(name: &str, content_type: &str) -> String {
+    let ext = match content_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "video/webm" => "webm",
+        "video/mp4" => "mp4",
+        "application/zip" => "zip",
+        "text/plain" => "txt",
+        "text/html" => "html",
+        "text/markdown" => "md",
+        "application/json" => "json",
+        _ => "bin",
+    };
+    format!("{}.{ext}", sanitize_stem(name))
+}
+
+fn sanitize_stem(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if out.len() >= 80 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else if ch.is_whitespace() {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "artifact".into()
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ArtifactBody, CiContext};
+    use std::path::PathBuf;
+
+    fn fixtures_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
+    }
+
+    #[test]
+    fn fixture_maps_retry_screenshot_and_trace() {
+        let dir = fixtures_dir();
+        let text = std::fs::read_to_string(dir.join("playwright-report.json")).unwrap();
+        let cases = parse_playwright_report(&text, &dir).unwrap();
+        assert_eq!(cases.len(), 2);
+
+        let first = &cases[0];
+        assert_eq!(first.status, "failed");
+        assert_eq!(first.attempt, Some(1));
+        assert_eq!(first.elapsed_ms, Some(1500));
+        assert_eq!(first.title, "shows an error banner");
+        assert_eq!(
+            first.external_key,
+            "chromium > tests/login.spec.ts > login > shows an error banner"
+        );
+        assert_eq!(first.comment, "Error: expect(locator).toBeVisible() failed");
+        assert!(!first.comment.contains("Expected: visible"));
+        assert!(!first.comment.contains("/work/tests/login.spec.ts"));
+        let raw = first.raw_failure.as_ref().unwrap();
+        assert_eq!(raw.failure_type.as_deref(), Some("Error"));
+        assert!(raw
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("Expected: visible"));
+        assert!(raw.message.as_deref().unwrap().contains("Received: hidden"));
+        assert!(raw
+            .stack
+            .as_deref()
+            .unwrap()
+            .contains("login.spec.ts:18:24"));
+        assert_eq!(raw.stdout.as_deref(), Some("navigated to /login"));
+        assert_eq!(raw.stderr.as_deref(), Some("console.warn: slow response"));
+        assert_eq!(first.artifacts.len(), 2);
+        assert_eq!(first.artifacts[0].kind, "screenshot");
+        assert_eq!(first.artifacts[0].filename, "screenshot.png");
+        assert_eq!(first.artifacts[1].kind, "trace");
+        assert_eq!(first.artifacts[1].filename, "trace.zip");
+        match &first.artifacts[0].body {
+            ArtifactBody::Path(path) => assert!(path.is_file(), "{}", path.display()),
+            ArtifactBody::Bytes(_) => panic!("screenshot should be a file"),
+        }
+        match &first.artifacts[1].body {
+            ArtifactBody::Path(path) => assert!(path.is_file(), "{}", path.display()),
+            ArtifactBody::Bytes(_) => panic!("trace should be a file"),
+        }
+
+        let retry = &cases[1];
+        assert_eq!(retry.status, "failed");
+        assert_eq!(retry.attempt, Some(2));
+        assert_eq!(retry.elapsed_ms, Some(800));
+        assert!(retry.artifacts.is_empty());
+        assert!(retry.raw_failure.as_ref().unwrap().stdout.is_none());
+
+        let ctx = CiContext {
+            env: Some("ci".into()),
+            commit_sha: Some("deadbeef".into()),
+            branch: Some("main".into()),
+            attempt: Some(9),
+        };
+        let item = first.to_bulk_item(&ctx);
+        assert_eq!(item["attempt"], 1);
+        assert_eq!(item["commit_sha"], "deadbeef");
+        assert_eq!(item["branch"], "main");
+        assert_eq!(item["env"], "ci");
+        assert!(item.get("error_signature").is_none());
+    }
+
+    #[test]
+    fn snippet_maps_timeout_skip_video_log_and_inline_bytes() {
+        let json = r#"{
+          "suites": [{
+            "title": "flat.spec.ts",
+            "file": "flat.spec.ts",
+            "specs": [
+              {
+                "title": "times out",
+                "tests": [{
+                  "projectName": "",
+                  "results": [{
+                    "status": "timedOut",
+                    "duration": 30000,
+                    "retry": 0,
+                    "error": {"message": "TimeoutError: locator.click: Timeout 30000ms exceeded"},
+                    "stdout": [{"buffer": "aGk="}],
+                    "attachments": [
+                      {"name": "video", "contentType": "video/webm", "path": "missing/video.webm"},
+                      {"name": "error-context", "contentType": "text/markdown", "body": "aGk="}
+                    ]
+                  }]
+                }]
+              },
+              {
+                "title": "not run",
+                "tests": [{
+                  "results": [{"status": "skipped", "duration": 0, "retry": 2}]
+                }]
+              }
+            ]
+          }]
+        }"#;
+        let cases = parse_playwright_report(json, Path::new("/no/such/report/dir")).unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].status, "failed");
+        assert_eq!(cases[0].attempt, Some(1));
+        assert_eq!(
+            cases[0]
+                .raw_failure
+                .as_ref()
+                .unwrap()
+                .failure_type
+                .as_deref(),
+            Some("TimeoutError")
+        );
+        assert_eq!(
+            cases[0].raw_failure.as_ref().unwrap().stdout.as_deref(),
+            Some("hi")
+        );
+        assert_eq!(
+            cases[0].comment,
+            "TimeoutError: locator.click: Timeout 30000ms exceeded"
+        );
+        assert_eq!(cases[0].artifacts.len(), 2);
+        assert_eq!(cases[0].artifacts[0].kind, "video");
+        match &cases[0].artifacts[0].body {
+            ArtifactBody::Path(path) => {
+                assert!(path.ends_with("missing/video.webm") || path.ends_with("video.webm"));
+            }
+            ArtifactBody::Bytes(_) => panic!("missing video stays a path"),
+        }
+        assert_eq!(cases[0].artifacts[1].kind, "log");
+        match &cases[0].artifacts[1].body {
+            ArtifactBody::Bytes(bytes) => assert_eq!(bytes, b"hi"),
+            ArtifactBody::Path(_) => panic!("inline body"),
+        }
+        assert_eq!(cases[1].status, "blocked");
+        assert_eq!(cases[1].attempt, Some(3));
+        assert!(cases[1].raw_failure.is_none());
+        assert_eq!(cases[0].external_key, "flat.spec.ts > times out");
+    }
+
+    #[test]
+    fn kind_inference() {
+        assert_eq!(infer_artifact_kind("screenshot", "image/png"), "screenshot");
+        assert_eq!(infer_artifact_kind("trace", "application/zip"), "trace");
+        assert_eq!(infer_artifact_kind("video", "video/webm"), "video");
+        assert_eq!(infer_artifact_kind("error-context", "text/markdown"), "log");
+        assert_eq!(infer_artifact_kind("page", "image/png"), "screenshot");
+        assert_eq!(
+            infer_artifact_kind("notes", "application/octet-stream"),
+            "other"
+        );
+    }
+}
