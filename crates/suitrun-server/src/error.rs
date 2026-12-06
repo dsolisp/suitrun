@@ -1,7 +1,7 @@
 use axum::{
-    Json,
     http::StatusCode,
     response::{IntoResponse, Response},
+    Json,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -64,12 +64,7 @@ impl IntoResponse for AppError {
                 "Not Found",
                 "Resource not found".into(),
             ),
-            AppError::Conflict(d) => (
-                StatusCode::CONFLICT,
-                "conflict",
-                "Conflict",
-                d.clone(),
-            ),
+            AppError::Conflict(d) => (StatusCode::CONFLICT, "conflict", "Conflict", d.clone()),
             AppError::Db(e) => {
                 tracing::error!(error = %e, "database error");
                 (

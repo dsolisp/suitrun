@@ -560,8 +560,9 @@ mod tests {
 
     db_test!(unhandled_kind_is_failed_not_done, |pool, _dir| {
         let id = insert_job(&pool, "mystery", "pending", 0, "now()", "NULL", "{}").await;
-        let pending_finish =
-            finish_claimed_job(&pool, id, &job_transition(&Ok(()), 0)).await.unwrap();
+        let pending_finish = finish_claimed_job(&pool, id, &job_transition(&Ok(()), 0))
+            .await
+            .unwrap();
         assert!(
             !pending_finish,
             "finish must not touch a job this worker did not claim"

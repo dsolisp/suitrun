@@ -297,7 +297,12 @@ async fn create_run_batches_cases_and_preserves_step_shape(pool: PgPool) {
     let pid = project["id"].as_str().unwrap();
     let (status, folders) = json(
         &app,
-        req("GET", &format!("/projects/{pid}/folders"), Some(&session), None),
+        req(
+            "GET",
+            &format!("/projects/{pid}/folders"),
+            Some(&session),
+            None,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{folders}");
@@ -328,7 +333,12 @@ async fn create_run_batches_cases_and_preserves_step_shape(pool: PgPool) {
 
     let (status, detail) = json(
         &app,
-        req("GET", &format!("/cases/{}", case_ids[0]), Some(&session), None),
+        req(
+            "GET",
+            &format!("/cases/{}", case_ids[0]),
+            Some(&session),
+            None,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{detail}");
@@ -338,7 +348,11 @@ async fn create_run_batches_cases_and_preserves_step_shape(pool: PgPool) {
     assert_eq!(steps[0]["action"], "alpha-1");
     assert_eq!(steps[1]["expected"], "still-ok");
 
-    let ordered = vec![case_ids[2].clone(), Uuid::new_v4().to_string(), case_ids[0].clone()];
+    let ordered = vec![
+        case_ids[2].clone(),
+        Uuid::new_v4().to_string(),
+        case_ids[0].clone(),
+    ];
     let (status, run) = json(
         &app,
         req(
@@ -353,13 +367,22 @@ async fn create_run_batches_cases_and_preserves_step_shape(pool: PgPool) {
     assert_eq!(run["test_count"], 2);
     let run_id = run["id"].as_str().unwrap();
 
-    let (status, got) = json(&app, req("GET", &format!("/runs/{run_id}"), Some(&session), None)).await;
+    let (status, got) = json(
+        &app,
+        req("GET", &format!("/runs/{run_id}"), Some(&session), None),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{got}");
     assert_eq!(got["test_count"], 2);
 
     let (status, tests) = json(
         &app,
-        req("GET", &format!("/runs/{run_id}/tests"), Some(&session), None),
+        req(
+            "GET",
+            &format!("/runs/{run_id}/tests"),
+            Some(&session),
+            None,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{tests}");
@@ -403,7 +426,12 @@ async fn list_endpoints_clamp_limit_and_paginate(pool: PgPool) {
     let pid = project["id"].as_str().unwrap();
     let (status, folders) = json(
         &app,
-        req("GET", &format!("/projects/{pid}/folders"), Some(&session), None),
+        req(
+            "GET",
+            &format!("/projects/{pid}/folders"),
+            Some(&session),
+            None,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{folders}");

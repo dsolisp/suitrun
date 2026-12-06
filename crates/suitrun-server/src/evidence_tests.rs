@@ -598,131 +598,135 @@ fn multipart_attachment(
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
-db_test!(attachment_upload_rejects_path_traversal_filenames, |pool, dir| {
-    let (app, token, _test_id, project_id, case_id) = harness(&pool, &dir).await;
-    let outside = dir.parent().unwrap().join(format!("suitrun-escape-{}", Uuid::new_v4()));
-    let _ = std::fs::remove_file(&outside);
+db_test!(
+    attachment_upload_rejects_path_traversal_filenames,
+    |pool, dir| {
+        let (app, token, _test_id, project_id, case_id) = harness(&pool, &dir).await;
+        let outside = dir
+            .parent()
+            .unwrap()
+            .join(format!("suitrun-escape-{}", Uuid::new_v4()));
+        let _ = std::fs::remove_file(&outside);
 
-    for (raw_name, expected_meta) in [
-        ("../../escape.txt", "escape.txt"),
-        ("/tmp/absolute.bin", "absolute.bin"),
-        ("..%2Fencoded.txt", "2Fencoded.txt"),
-    ] {
-        let before = files_under(&dir);
-        let (content_type, body) = multipart_attachment(
-            "case",
-            &case_id.to_string(),
-            &project_id.to_string(),
-            raw_name,
-            b"owned",
-        );
-        let upload = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/attachments")
-                    .header("authorization", format!("Bearer {token}"))
-                    .header("content-type", content_type)
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let (status, created) = read_json(upload).await;
-        assert_eq!(status, StatusCode::CREATED, "{raw_name}: {created}");
-        assert_eq!(created["filename"], expected_meta, "{raw_name}");
-
-        let after = files_under(&dir);
-        assert_eq!(after.len(), before.len() + 1, "{raw_name}");
-        assert!(!outside.exists(), "{raw_name} wrote outside attachment_dir");
-
-        let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-        let storage_key: String =
-            sqlx::query_scalar("SELECT storage_key FROM attachments WHERE id = $1")
-                .bind(id)
-                .fetch_one(&pool)
+        for (raw_name, expected_meta) in [
+            ("../../escape.txt", "escape.txt"),
+            ("/tmp/absolute.bin", "absolute.bin"),
+            ("..%2Fencoded.txt", "2Fencoded.txt"),
+        ] {
+            let before = files_under(&dir);
+            let (content_type, body) = multipart_attachment(
+                "case",
+                &case_id.to_string(),
+                &project_id.to_string(),
+                raw_name,
+                b"owned",
+            );
+            let upload = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/attachments")
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("content-type", content_type)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
-        let stored = dir.join(&storage_key);
-        assert!(
-            stored.starts_with(&dir),
-            "{raw_name} escaped attachment dir: {}",
-            stored.display()
-        );
-        assert!(
-            !storage_key.contains(".."),
-            "{raw_name} kept traversal in storage_key: {storage_key}"
-        );
-        assert_eq!(std::fs::read(&stored).unwrap(), b"owned");
+            let (status, created) = read_json(upload).await;
+            assert_eq!(status, StatusCode::CREATED, "{raw_name}: {created}");
+            assert_eq!(created["filename"], expected_meta, "{raw_name}");
 
-        let download = app
-            .clone()
-            .oneshot(authed("GET", &format!("/attachments/{id}"), &token, None))
-            .await
-            .unwrap();
-        let disposition = download
-            .headers()
-            .get("content-disposition")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        assert!(
-            disposition.contains(expected_meta),
-            "{raw_name}: {disposition}"
-        );
-        assert!(!disposition.contains(".."));
-        let (status, bytes) = read_bytes(download).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(bytes, b"owned");
+            let after = files_under(&dir);
+            assert_eq!(after.len(), before.len() + 1, "{raw_name}");
+            assert!(!outside.exists(), "{raw_name} wrote outside attachment_dir");
+
+            let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+            let storage_key: String =
+                sqlx::query_scalar("SELECT storage_key FROM attachments WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let stored = dir.join(&storage_key);
+            assert!(
+                stored.starts_with(&dir),
+                "{raw_name} escaped attachment dir: {}",
+                stored.display()
+            );
+            assert!(
+                !storage_key.contains(".."),
+                "{raw_name} kept traversal in storage_key: {storage_key}"
+            );
+            assert_eq!(std::fs::read(&stored).unwrap(), b"owned");
+
+            let download = app
+                .clone()
+                .oneshot(authed("GET", &format!("/attachments/{id}"), &token, None))
+                .await
+                .unwrap();
+            let disposition = download
+                .headers()
+                .get("content-disposition")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(
+                disposition.contains(expected_meta),
+                "{raw_name}: {disposition}"
+            );
+            assert!(!disposition.contains(".."));
+            let (status, bytes) = read_bytes(download).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(bytes, b"owned");
+        }
     }
-});
+);
 
-db_test!(attachment_download_escapes_content_disposition_quotes, |pool, dir| {
-    let (app, token, _test_id, project_id, case_id) = harness(&pool, &dir).await;
-    // Bypass upload sanitization: store a quote-bearing name as metadata only.
-    let storage_key = format!("{project_id}/{}", Uuid::new_v4());
-    let path = dir.join(&storage_key);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, b"quoted").unwrap();
-    let id: Uuid = sqlx::query_scalar(
-        r#"
+db_test!(
+    attachment_download_escapes_content_disposition_quotes,
+    |pool, dir| {
+        let (app, token, _test_id, project_id, case_id) = harness(&pool, &dir).await;
+        // Bypass upload sanitization: store a quote-bearing name as metadata only.
+        let storage_key = format!("{project_id}/{}", Uuid::new_v4());
+        let path = dir.join(&storage_key);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"quoted").unwrap();
+        let id: Uuid = sqlx::query_scalar(
+            r#"
         INSERT INTO attachments (
             owner_type, owner_id, project_id, filename, content_type, byte_size, sha256, storage_key
         )
         VALUES ('case', $1, $2, $3, 'text/plain', 6, 'abc', $4)
         RETURNING id
         "#,
-    )
-    .bind(case_id)
-    .bind(project_id)
-    .bind("say\"hi.txt")
-    .bind(&storage_key)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let download = app
-        .clone()
-        .oneshot(authed(
-            "GET",
-            &format!("/attachments/{id}"),
-            &token,
-            None,
-        ))
+        )
+        .bind(case_id)
+        .bind(project_id)
+        .bind("say\"hi.txt")
+        .bind(&storage_key)
+        .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(download.status(), StatusCode::OK);
-    let disposition = download
-        .headers()
-        .get("content-disposition")
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert_eq!(disposition, "attachment; filename=\"say_hi.txt\"");
-    assert_eq!(disposition.matches('"').count(), 2);
-});
+
+        let download = app
+            .clone()
+            .oneshot(authed("GET", &format!("/attachments/{id}"), &token, None))
+            .await
+            .unwrap();
+        assert_eq!(download.status(), StatusCode::OK);
+        let disposition = download
+            .headers()
+            .get("content-disposition")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(disposition, "attachment; filename=\"say_hi.txt\"");
+        assert_eq!(disposition.matches('"').count(), 2);
+    }
+);
 
 db_test!(artifact_upload_above_default_body_limit, |pool, dir| {
     let (app, token, test_id, _project_id, _case_id) = harness(&pool, &dir).await;

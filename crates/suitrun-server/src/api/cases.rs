@@ -2,7 +2,6 @@ use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView};
 use chrono::{DateTime, Utc};
 
-
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct CreateCase {
     pub folder_id: Uuid,

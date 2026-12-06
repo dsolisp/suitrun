@@ -14,8 +14,8 @@ pub struct ImportedCase {
 
 /// Minimal TestLink XML parser: walks `<testcase>` nodes and pulls name/summary/steps.
 pub fn parse_testlink_xml(xml: &str) -> AppResult<Vec<ImportedCase>> {
-    use quick_xml::Reader;
     use quick_xml::events::Event;
+    use quick_xml::Reader;
 
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);

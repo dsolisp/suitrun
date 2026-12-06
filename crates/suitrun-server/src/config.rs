@@ -20,9 +20,8 @@ impl Config {
     pub fn from_env() -> Self {
         dotenvy::dotenv().ok();
         Self {
-            database_url: std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-                "postgres://suitrun:suitrun@127.0.0.1:5432/suitrun".into()
-            }),
+            database_url: std::env::var("DATABASE_URL")
+                .unwrap_or_else(|_| "postgres://suitrun:suitrun@127.0.0.1:5432/suitrun".into()),
             bind_addr: std::env::var("SUITRUN_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into()),
             jwt_secret: std::env::var("SUITRUN_JWT_SECRET")
                 .unwrap_or_else(|_| DEFAULT_JWT_SECRET.into()),
@@ -62,10 +61,7 @@ pub fn check_serve_secrets(env: &str, password: &str, secret: &str) -> Result<()
             "Refusing to start: set SUITRUN_ADMIN_PASSWORD to a non-default value of at least 12 characters, or set SUITRUN_ENV=dev|test",
         );
     }
-    if secret.is_empty()
-        || secret == DEFAULT_JWT_SECRET
-        || secret == "change-me-in-production"
-    {
+    if secret.is_empty() || secret == DEFAULT_JWT_SECRET || secret == "change-me-in-production" {
         return Err(
             "Refusing to start: set SUITRUN_JWT_SECRET to a non-default value, or set SUITRUN_ENV=dev|test",
         );
@@ -80,15 +76,35 @@ mod tests {
     #[test]
     fn check_serve_secrets_table() {
         let cases: &[(&str, &str, &str, bool)] = &[
-            ("dev", "adminadmin", "dev-only-change-me-suitrun-secret", true),
+            (
+                "dev",
+                "adminadmin",
+                "dev-only-change-me-suitrun-secret",
+                true,
+            ),
             ("test", "adminadmin", "", true),
             ("development", "x", "y", true),
             ("", "correct-horse-battery", "not-a-default-secret", true),
             ("prod", "adminadmin", "not-a-default-secret", false),
             ("prod", "shortpass", "not-a-default-secret", false),
-            ("prod", "correct-horse-battery", "dev-only-change-me-suitrun-secret", false),
-            ("prod", "correct-horse-battery", "change-me-in-production", false),
-            ("prod", "correct-horse-battery", "not-a-default-secret", true),
+            (
+                "prod",
+                "correct-horse-battery",
+                "dev-only-change-me-suitrun-secret",
+                false,
+            ),
+            (
+                "prod",
+                "correct-horse-battery",
+                "change-me-in-production",
+                false,
+            ),
+            (
+                "prod",
+                "correct-horse-battery",
+                "not-a-default-secret",
+                true,
+            ),
         ];
         for &(env, password, secret, ok) in cases {
             assert_eq!(

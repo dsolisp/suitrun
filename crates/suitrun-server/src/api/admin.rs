@@ -18,7 +18,10 @@ pub struct ImportBody {
 pub enum ImportCaseItem {
     Ok(super::cases::CaseCreated),
     #[allow(dead_code)] // public import response schema; bulk import is all-or-nothing
-    Err { error: String, title: String },
+    Err {
+        error: String,
+        title: String,
+    },
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]

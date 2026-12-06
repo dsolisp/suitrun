@@ -45,10 +45,7 @@ pub struct FolderCreated {
     pub parent_id: Option<Uuid>,
 }
 
-pub(crate) async fn projects_list(
-    state: &AppState,
-    q: ListQuery,
-) -> AppResult<Page<Project>> {
+pub(crate) async fn projects_list(state: &AppState, q: ListQuery) -> AppResult<Page<Project>> {
     list_page(
         &state.db,
         r#"SELECT id, key, name, description, case_counter, created_at FROM projects ORDER BY name LIMIT $1 OFFSET $2"#,

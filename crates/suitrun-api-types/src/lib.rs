@@ -155,9 +155,9 @@ pub enum ArtifactKindError {
 impl std::fmt::Display for ArtifactKindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Required => f.write_str(
-                "kind is required (screenshot, trace, video, log, or other)",
-            ),
+            Self::Required => {
+                f.write_str("kind is required (screenshot, trace, video, log, or other)")
+            }
             Self::Unknown => {
                 f.write_str("kind must be one of: screenshot, trace, video, log, other")
             }

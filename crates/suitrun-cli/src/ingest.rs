@@ -300,9 +300,7 @@ async fn upload_planned(
     Ok(Upload::Stored { sha256 })
 }
 
-async fn artifact_part(
-    artifact: &PlannedArtifact,
-) -> Result<(String, reqwest::multipart::Part)> {
+async fn artifact_part(artifact: &PlannedArtifact) -> Result<(String, reqwest::multipart::Part)> {
     let content_type = sanitize_content_type(&artifact.content_type);
     let (sha256, part) = match &artifact.body {
         ArtifactBody::Bytes(bytes) => {
@@ -778,7 +776,11 @@ mod tests {
         .unwrap();
         assert_eq!(report.uploaded, 3);
         assert_eq!(report.skipped_duplicates, 0);
-        assert!(report.artifact_errors.is_empty(), "{:?}", report.artifact_errors);
+        assert!(
+            report.artifact_errors.is_empty(),
+            "{:?}",
+            report.artifact_errors
+        );
         let hits = server.hits.lock().unwrap();
         let posts = hits
             .iter()

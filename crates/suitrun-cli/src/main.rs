@@ -182,8 +182,7 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&body)?);
         }
         Commands::Cases {
-            command:
-                CasesCmd::ImportTestrailCsv { project_id, file },
+            command: CasesCmd::ImportTestrailCsv { project_id, file },
         } => import_testrail_csv(&client, project_id, &file).await?,
     }
     Ok(())
@@ -263,11 +262,7 @@ async fn run_import(client: &ApiClient, args: IngestArgs, kind: ReportKind) -> R
     }
 }
 
-async fn import_testrail_csv(
-    client: &ApiClient,
-    project_id: Uuid,
-    file: &PathBuf,
-) -> Result<()> {
+async fn import_testrail_csv(client: &ApiClient, project_id: Uuid, file: &PathBuf) -> Result<()> {
     let content =
         std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
     let (status, body) = client

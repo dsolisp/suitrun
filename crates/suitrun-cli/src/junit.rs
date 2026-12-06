@@ -1,8 +1,8 @@
 //! JUnit XML → bulk result items.
 
-use anyhow::{Result, bail};
-use quick_xml::Reader;
+use anyhow::{bail, Result};
 use quick_xml::events::Event;
+use quick_xml::Reader;
 
 use crate::model::{
     blank_to_none, cap_raw_failure, join_parts, readable_comment, ParsedCase, RawFailure,
@@ -315,7 +315,11 @@ fn raw_failure(open: &OpenCase) -> Option<RawFailure> {
         stdout: blank_to_none(&open.stdout),
         stderr: blank_to_none(&open.stderr),
     };
-    if raw.is_empty() { None } else { Some(raw) }
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw)
+    }
 }
 
 fn flush_part(current: &mut OpenCase) {
@@ -457,14 +461,23 @@ mod tests {
             .map(|case| case.to_bulk_item(&ctx))
             .collect();
         assert_eq!(results.len(), 2);
-        assert_eq!(results[0].case_external_key.as_deref(), Some("SR.1001 login"));
+        assert_eq!(
+            results[0].case_external_key.as_deref(),
+            Some("SR.1001 login")
+        );
         assert_eq!(results[0].case_title.as_deref(), Some("1001 login"));
         assert_eq!(results[0].status, "passed");
         assert!(results[0].raw_failure.is_none());
         assert_eq!(results[1].status, "failed");
-        assert_eq!(results[1].case_title.as_deref(), Some("Verify behavior for scenario 2"));
+        assert_eq!(
+            results[1].case_title.as_deref(),
+            Some("Verify behavior for scenario 2")
+        );
         assert_eq!(results[1].comment, "boom");
-        assert_eq!(results[1].raw_failure.as_ref().unwrap().message.as_deref(), Some("boom"));
+        assert_eq!(
+            results[1].raw_failure.as_ref().unwrap().message.as_deref(),
+            Some("boom")
+        );
         assert!(results[1].raw_failure.as_ref().unwrap().stack.is_none());
     }
 
@@ -556,12 +569,11 @@ line two of the stack</ns2:failure>
         assert_eq!(cases[0].comment, "line one");
         assert!(!cases[0].comment.contains("line two"));
         let raw = cases[0].raw_failure.as_ref().unwrap();
-        assert!(
-            raw.stack
-                .as_deref()
-                .unwrap()
-                .contains("line two of the stack")
-        );
+        assert!(raw
+            .stack
+            .as_deref()
+            .unwrap()
+            .contains("line two of the stack"));
         assert!(raw.stdout.is_none());
     }
 

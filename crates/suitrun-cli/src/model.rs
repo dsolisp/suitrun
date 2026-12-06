@@ -48,10 +48,7 @@ impl ParsedCase {
     /// Bulk item. `elapsed_ms` is always present (null when unknown) so the payload
     /// stays compatible with the historical CLI body.
     pub fn to_bulk_item(&self, ctx: &CiContext) -> BulkResultItem {
-        let raw_failure = self
-            .raw_failure
-            .clone()
-            .filter(|raw| !raw.is_empty());
+        let raw_failure = self.raw_failure.clone().filter(|raw| !raw.is_empty());
         BulkResultItem {
             test_id: None,
             case_external_key: Some(self.external_key.clone()),

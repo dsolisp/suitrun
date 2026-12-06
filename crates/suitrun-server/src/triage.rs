@@ -52,8 +52,14 @@ const NORMALIZE: &[Rule] = &[
 ];
 
 const REDACT: &[Rule] = &[
-    (r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+", "${1}[REDACTED]"),
-    (r"(?i)(authorization\s*[:=]\s*basic\s+)\S+", "${1}[REDACTED]"),
+    (
+        r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+",
+        "${1}[REDACTED]",
+    ),
+    (
+        r"(?i)(authorization\s*[:=]\s*basic\s+)\S+",
+        "${1}[REDACTED]",
+    ),
     (r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*", "[REDACTED]"),
     (r"(?i)\bbasic\s+[A-Za-z0-9+/]+=*", "[REDACTED]"),
     (
@@ -150,10 +156,20 @@ fn hash_canonical(canonical: &str) -> String {
 
 fn representative_text(raw: &RawFailure) -> String {
     let mut parts = Vec::new();
-    if let Some(t) = raw.failure_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(t) = raw
+        .failure_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         parts.push(t.to_string());
     }
-    if let Some(m) = raw.message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(m) = raw
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         parts.push(m.lines().next().unwrap_or(m).to_string());
     }
     if let Some(stack) = raw.stack.as_deref() {
@@ -207,7 +223,12 @@ struct Hist {
 fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
     let mut by_commit: HashMap<&str, (bool, bool)> = HashMap::new();
     for r in rows {
-        let Some(c) = r.commit_sha.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(c) = r
+            .commit_sha
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let e = by_commit.entry(c).or_default();
@@ -508,10 +529,7 @@ mod tests {
             hist("passed", Some("abc"), 1),
             hist("failed", Some("abc"), 2),
         ];
-        let red = [
-            hist("failed", Some("c1"), 1),
-            hist("failed", Some("c2"), 2),
-        ];
+        let red = [hist("failed", Some("c1"), 1), hist("failed", Some("c2"), 2)];
         let s = compute_flake(&mix, now);
         assert!(s.is_flaky_candidate && s.strong_signal && !s.consistently_failing);
         let s = compute_flake(&red, now);

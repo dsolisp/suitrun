@@ -331,10 +331,7 @@ fn attachments(items: &[PwAttachment], report_dir: &Path) -> Vec<PlannedArtifact
             .filter(|value| !value.is_empty())
             .unwrap_or("application/octet-stream");
         let kind = infer_artifact_kind(name, content_type).to_string();
-        let path = item
-            .path
-            .as_deref()
-            .filter(|value| !value.is_empty());
+        let path = item.path.as_deref().filter(|value| !value.is_empty());
         let inline = item
             .body
             .as_deref()
