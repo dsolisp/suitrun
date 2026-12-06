@@ -17,31 +17,10 @@ struct GoldItem {
     /// Expected cluster bucket (same key ⇒ same signature after normalize).
     cluster_key: String,
     raw_failure: RawFailure,
-    #[serde(default)]
-    #[allow(dead_code)]
-    log_snippet: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    history: Vec<GoldHistory>,
     /// Human ground truth.
     label: Label,
     /// Deterministic stand-in for a model prediction (CI; no LLM).
     mock_label: Label,
-    #[serde(default)]
-    #[allow(dead_code)]
-    notes: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct GoldHistory {
-    #[allow(dead_code)]
-    status: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    commit: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    env: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,9 +50,10 @@ fn ratio(num: usize, den: usize) -> f64 {
 fn load_jsonl(text: &str) -> Result<Vec<GoldItem>, String> {
     text.lines()
         .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(i, line)| (i, line.trim()))
+        .filter(|(_, line)| !line.is_empty())
         .map(|(i, line)| {
-            serde_json::from_str(line.trim()).map_err(|e| format!("gold.jsonl line {}: {e}", i + 1))
+            serde_json::from_str(line).map_err(|e| format!("gold.jsonl line {}: {e}", i + 1))
         })
         .collect()
 }
