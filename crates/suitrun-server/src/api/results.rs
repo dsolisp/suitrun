@@ -393,7 +393,6 @@ pub(crate) async fn bulk_ingest_results(
     headers: axum::http::HeaderMap,
     Json(body): Json<BulkResults>,
 ) -> AppResult<Json<Value>> {
-
     let body_hash = {
         let mut hasher = Sha256::new();
         hasher.update(serde_json::to_vec(&body).unwrap_or_default());
@@ -649,11 +648,12 @@ pub(crate) async fn upload_result_artifact(
         )));
     }
 
-    let storage_key = format!(
-        "{project_id}/results/{result_id}/{}_{filename}",
-        Uuid::new_v4()
-    );
-    let sha256 = store_bytes(&state, &storage_key, &data).await?;
+    let stored = store_bytes(
+        &state.config.attachment_dir,
+        format!("{project_id}/results/{result_id}/{}", Uuid::new_v4()),
+        &data,
+    )
+    .await?;
 
     let row: ArtifactRow = sqlx::query_as(
         r#"
@@ -669,9 +669,9 @@ pub(crate) async fn upload_result_artifact(
     .bind(kind)
     .bind(&filename)
     .bind(&content_type)
-    .bind(data.len() as i64)
-    .bind(&sha256)
-    .bind(&storage_key)
+    .bind(stored.byte_size)
+    .bind(&stored.sha256)
+    .bind(&stored.storage_key)
     .bind(user.id)
     .fetch_one(&state.db)
     .await?;
@@ -759,7 +759,6 @@ pub(crate) async fn upload_attachment(
     user: CasesEdit,
     mut multipart: Multipart,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-
     let mut owner_type = String::from("case");
     let mut owner_id: Option<Uuid> = None;
     let mut project_id: Option<Uuid> = None;
@@ -801,7 +800,7 @@ pub(crate) async fn upload_attachment(
             }
             "file" => {
                 if let Some(fname) = field.file_name() {
-                    filename = fname.to_string();
+                    filename = safe_filename(fname);
                 }
                 if let Some(ct) = field.content_type() {
                     content_type = ct.to_string();
@@ -823,8 +822,12 @@ pub(crate) async fn upload_attachment(
         return Err(AppError::BadRequest("file required".into()));
     }
 
-    let storage_key = format!("{}/{}_{}", project_id, Uuid::new_v4(), filename);
-    let sha256 = store_bytes(&state, &storage_key, &data).await?;
+    let stored = store_bytes(
+        &state.config.attachment_dir,
+        format!("{project_id}/{}", Uuid::new_v4()),
+        &data,
+    )
+    .await?;
 
     let id: Uuid = sqlx::query_scalar(
         r#"
@@ -838,9 +841,9 @@ pub(crate) async fn upload_attachment(
     .bind(project_id)
     .bind(&filename)
     .bind(&content_type)
-    .bind(data.len() as i64)
-    .bind(&sha256)
-    .bind(&storage_key)
+    .bind(stored.byte_size)
+    .bind(&stored.sha256)
+    .bind(&stored.storage_key)
     .bind(user.id)
     .fetch_one(&state.db)
     .await?;
@@ -851,8 +854,8 @@ pub(crate) async fn upload_attachment(
             "id": id,
             "filename": filename,
             "content_type": content_type,
-            "byte_size": data.len(),
-            "sha256": sha256
+            "byte_size": stored.byte_size,
+            "sha256": stored.sha256
         })),
     ))
 }
