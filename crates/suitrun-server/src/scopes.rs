@@ -31,10 +31,7 @@ pub fn scope_grants(scope: &str, permission: &str) -> bool {
     match scope {
         "cases.read" => matches!(permission, "cases.view" | "reports.view"),
         "cases.write" => {
-            matches!(
-                permission,
-                "cases.view" | "cases.edit" | "reports.view"
-            )
+            matches!(permission, "cases.view" | "cases.edit" | "reports.view")
         }
         "runs.write" => matches!(
             permission,
@@ -44,10 +41,7 @@ pub fn scope_grants(scope: &str, permission: &str) -> bool {
             permission,
             "cases.view" | "results.edit" | "runs.execute" | "reports.view"
         ),
-        "attachments.write" => matches!(
-            permission,
-            "cases.view" | "cases.edit" | "results.edit"
-        ),
+        "attachments.write" => matches!(permission, "cases.view" | "cases.edit" | "results.edit"),
         _ => false,
     }
 }
@@ -94,9 +88,7 @@ pub fn validate_requested_scopes(
             // legacy catch-all → expand to all allowed
             return Ok(allowed);
         }
-        if !allowed.iter().any(|a| a == &scope)
-            && !permissions.iter().any(|p| p == "admin")
-        {
+        if !allowed.iter().any(|a| a == &scope) && !permissions.iter().any(|p| p == "admin") {
             return Err(format!("scope not permitted: {scope}"));
         }
         if !normalized.contains(&scope) {
@@ -122,8 +114,7 @@ mod tests {
     #[test]
     fn validates_subset_of_role() {
         let perms = vec!["cases.view".into(), "results.edit".into()];
-        let scopes =
-            validate_requested_scopes(&["results.write".into()], &perms).unwrap();
+        let scopes = validate_requested_scopes(&["results.write".into()], &perms).unwrap();
         assert_eq!(scopes, vec!["results.write".to_string()]);
         assert!(validate_requested_scopes(&["admin".into()], &perms).is_err());
     }

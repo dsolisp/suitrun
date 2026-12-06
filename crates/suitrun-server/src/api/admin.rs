@@ -14,17 +14,9 @@ pub struct ImportBody {
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-#[serde(untagged)]
-pub enum ImportCaseItem {
-    Ok(super::cases::CaseCreated),
-    #[allow(dead_code)] // public import response schema; bulk import is all-or-nothing
-    Err { error: String, title: String },
-}
-
-#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ImportResult {
     pub created: usize,
-    pub cases: Vec<ImportCaseItem>,
+    pub cases: Vec<CaseCreated>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -164,14 +156,12 @@ pub(crate) async fn import_cases_into_project(
         .iter()
         .zip(external_keys.iter())
         .zip(titles.iter())
-        .map(|((id, external_key), title)| {
-            ImportCaseItem::Ok(CaseCreated {
-                id: *id,
-                external_key: external_key.clone(),
-                title: (*title).to_string(),
-                project_id,
-                current_version: 1,
-            })
+        .map(|((id, external_key), title)| CaseCreated {
+            id: *id,
+            external_key: external_key.clone(),
+            title: (*title).to_string(),
+            project_id,
+            current_version: 1,
         })
         .collect();
 

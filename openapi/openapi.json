@@ -4685,28 +4685,6 @@
           }
         }
       },
-      "ImportCaseItem": {
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/CaseCreated"
-          },
-          {
-            "type": "object",
-            "required": [
-              "error",
-              "title"
-            ],
-            "properties": {
-              "error": {
-                "type": "string"
-              },
-              "title": {
-                "type": "string"
-              }
-            }
-          }
-        ]
-      },
       "ImportResult": {
         "type": "object",
         "required": [
@@ -4717,7 +4695,7 @@
           "cases": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ImportCaseItem"
+              "$ref": "#/components/schemas/CaseCreated"
             }
           },
           "created": {

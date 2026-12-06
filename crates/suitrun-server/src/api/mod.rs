@@ -28,10 +28,10 @@ pub use plans::{CreatePlan, Plan, PlanCreated};
 pub use projects::{CreateProject, Project, ProjectCreated};
 pub use reports::{SearchHit, SearchOut};
 pub use results::{AttachmentCreated, CreateResult, ResultArtifactRecord, ResultRecord};
-pub use suitrun_api_types::{BulkResultItem, BulkResults, RawFailure};
 pub use runs::{
     ClusterDetail, ClusterMemberRecord, ClusterRecord, CreateRun, Run, RunCreated, TestInRun,
 };
+pub use suitrun_api_types::{BulkResultItem, BulkResults, RawFailure};
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Page<T> {

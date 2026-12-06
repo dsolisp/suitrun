@@ -14,15 +14,10 @@
   },
   "scripts": {
     "generate": "openapi-typescript ../../openapi/openapi.json -o src/schema.ts",
-    "openapi:client": "npm run generate",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "openapi-fetch": "^0.14.0"
-  },
-  "devDependencies": {
-    "openapi-typescript": "^6.7.6",
-    "typescript": "~5.9.0"
   }
 }

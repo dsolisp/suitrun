@@ -249,7 +249,12 @@ async fn attempt_delivery(
 
     let body_bytes = match serde_json::to_vec(&payload.body) {
         Ok(bytes) => bytes,
-        Err(e) => return (Err(JobError::permanent(format!("serialize body: {e}"))), None),
+        Err(e) => {
+            return (
+                Err(JobError::permanent(format!("serialize body: {e}"))),
+                None,
+            )
+        }
     };
     let signature = sign_payload(&secret, &body_bytes);
 
@@ -360,7 +365,9 @@ mod tests {
         let project_id =
             seed_webhook(&pool, "https://hooks.example.com/a", &["result.created"]).await;
         assert_eq!(
-            enqueue_event(&pool, project_id, "result.created", json!({})).await.unwrap(),
+            enqueue_event(&pool, project_id, "result.created", json!({}))
+                .await
+                .unwrap(),
             1
         );
         let n: i64 = sqlx::query_scalar(

@@ -26,12 +26,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-machete
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo machete
-      - run: cargo build -p suitrun -p suitrun-cli
       - run: cargo test -p suitrun -p suitrun-cli -- --nocapture
       - run: cargo run -p suitrun -- migrate
       - name: OpenAPI drift check
@@ -47,30 +50,10 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: |
-            apps/web/package-lock.json
-            packages/api-client/package-lock.json
-      # api-client deps must exist: web imports the package source (openapi-fetch resolves from there).
-      - run: npm ci || npm install
-        working-directory: packages/api-client
-      - run: npm ci || npm install
-        working-directory: apps/web
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run lint
       - run: npm run typecheck
-        working-directory: apps/web
       - run: npm run build
-        working-directory: apps/web
-
-  api-client:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/api-client
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - run: npm install
       - run: npm run generate
-      - run: git diff --exit-code -- src/schema.ts
-      - run: npm run typecheck
+      - run: git diff --exit-code -- packages/api-client/src/schema.ts
