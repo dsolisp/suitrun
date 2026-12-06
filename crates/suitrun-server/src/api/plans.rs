@@ -516,3 +516,32 @@ pub(crate) async fn unlink_requirement_case(
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct RequirementCoverageRow {
+    pub id: Uuid,
+    pub external_key: String,
+    pub title: String,
+    pub linked_cases: i64,
+}
+
+/// Linked-case counts per requirement (cheap via `requirement_cases`).
+pub(crate) async fn requirement_coverage(
+    state: &AppState,
+    project_id: Uuid,
+) -> AppResult<Vec<RequirementCoverageRow>> {
+    Ok(sqlx::query_as(
+        r#"
+        SELECT r.id, r.external_key, r.title,
+               COUNT(rc.case_id)::bigint AS linked_cases
+        FROM requirements r
+        LEFT JOIN requirement_cases rc ON rc.requirement_id = r.id
+        WHERE r.project_id = $1
+        GROUP BY r.id
+        ORDER BY r.external_key
+        "#,
+    )
+    .bind(project_id)
+    .fetch_all(&state.db)
+    .await?)
+}

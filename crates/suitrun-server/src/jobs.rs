@@ -945,7 +945,7 @@ mod tests {
     db_test!(closing_a_run_enqueues_one_triage_job, |pool, _dir| {
         let state = AppState::new(pool.clone(), test_config());
         auth::bootstrap_admin(&state).await.expect("admin");
-        let app = api::router().with_state(state);
+        let app = api::router(state);
 
         let (status, login) = send(
             &app,

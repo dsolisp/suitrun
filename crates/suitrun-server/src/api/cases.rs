@@ -115,6 +115,10 @@ pub struct SharedStepCreated {
 #[into_params(parameter_in = Query)]
 pub struct ListCasesQuery {
     pub folder_id: Option<Uuid>,
+    /// Substring match on title or external_key (case-insensitive).
+    pub q: Option<String>,
+    /// Exact external_key match.
+    pub external_key: Option<String>,
     #[serde(default = "super::default_limit")]
     pub limit: i64,
     #[serde(default)]
@@ -131,27 +135,46 @@ pub(crate) async fn cases_list(
         offset: q.offset,
     }
     .bounds();
+    let text = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let key = q
+        .external_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let items = sqlx::query_as(
         r#"
         SELECT id, project_id, folder_id, external_key, title, priority, case_type, current_version,
                updated_at, NULL::text[] AS tags, NULL::text AS summary, NULL::text AS preconditions
         FROM cases
-        WHERE project_id = $1 AND ($2::uuid IS NULL OR folder_id = $2)
+        WHERE project_id = $1
+          AND ($2::uuid IS NULL OR folder_id = $2)
+          AND ($3::text IS NULL OR external_key = $3)
+          AND ($4::text IS NULL OR title ILIKE '%' || $4 || '%' OR external_key ILIKE '%' || $4 || '%')
         ORDER BY external_key
-        LIMIT $3 OFFSET $4
+        LIMIT $5 OFFSET $6
         "#,
     )
     .bind(project_id)
     .bind(q.folder_id)
+    .bind(key)
+    .bind(text)
     .bind(limit)
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
     let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM cases WHERE project_id = $1 AND ($2::uuid IS NULL OR folder_id = $2)",
+        r#"
+        SELECT count(*) FROM cases
+        WHERE project_id = $1
+          AND ($2::uuid IS NULL OR folder_id = $2)
+          AND ($3::text IS NULL OR external_key = $3)
+          AND ($4::text IS NULL OR title ILIKE '%' || $4 || '%' OR external_key ILIKE '%' || $4 || '%')
+        "#,
     )
     .bind(project_id)
     .bind(q.folder_id)
+    .bind(key)
+    .bind(text)
     .fetch_one(&state.db)
     .await?;
     Ok(Page {

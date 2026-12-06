@@ -79,12 +79,6 @@ export interface paths {
   "/api/v1/integrations/oidc": {
     get: operations["oidc_status"];
   };
-  "/api/v1/mcp/call": {
-    post: operations["mcp_call"];
-  };
-  "/api/v1/mcp/tools": {
-    get: operations["mcp_tools"];
-  };
   "/api/v1/milestones/{id}": {
     get: operations["get_milestone"];
     put: operations["update_milestone"];
@@ -650,10 +644,6 @@ export interface components {
       csrf_token: string;
       token: string;
       user: components["schemas"]["AuthUser"];
-    };
-    McpCall: {
-      arguments?: unknown;
-      name: string;
     };
     Milestone: {
       description: string;
@@ -1874,27 +1864,6 @@ export interface operations {
   oidc_status: {
     responses: {
       /** @description OIDC status JSON */
-      200: {
-        content: never;
-      };
-    };
-  };
-  mcp_call: {
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["McpCall"];
-      };
-    };
-    responses: {
-      /** @description Tool call result JSON */
-      200: {
-        content: never;
-      };
-    };
-  };
-  mcp_tools: {
-    responses: {
-      /** @description Available MCP tools JSON */
       200: {
         content: never;
       };

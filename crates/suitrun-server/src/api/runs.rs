@@ -183,7 +183,7 @@ pub(crate) async fn create_run(
     ))
 }
 
-async fn run_get(state: &AppState, id: Uuid) -> AppResult<Run> {
+pub(crate) async fn run_get(state: &AppState, id: Uuid) -> AppResult<Run> {
     fetch_one(
         &state.db,
         r#"
@@ -474,14 +474,11 @@ const CLUSTER_SELECT: &str = r#"
     ) l ON TRUE
 "#;
 
-#[utoipa::path(get, path = "/api/v1/runs/{id}/clusters", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id"), ListQuery),
-    responses( (status = 200, description = "Clusters for the run", body = Page<ClusterRecord>), (status = 404, description = "Run not found", body = crate::error::ErrorBody) ))]
-pub(crate) async fn list_run_clusters(
-    State(state): State<AppState>,
-    _user: CasesView,
-    Path(run_id): Path<Uuid>,
-    Query(q): Query<ListQuery>,
-) -> AppResult<Json<Page<ClusterRecord>>> {
+pub(crate) async fn clusters_list(
+    state: &AppState,
+    run_id: Uuid,
+    q: ListQuery,
+) -> AppResult<Page<ClusterRecord>> {
     if sqlx::query_scalar::<_, Uuid>("SELECT id FROM runs WHERE id = $1")
         .bind(run_id)
         .fetch_optional(&state.db)
@@ -503,12 +500,60 @@ pub(crate) async fn list_run_clusters(
         .bind(run_id)
         .fetch_one(&state.db)
         .await?;
-    Ok(Json(Page {
+    Ok(Page {
         items,
         total,
         limit,
         offset,
-    }))
+    })
+}
+
+/// Flaky-candidate clusters for a project (bounded).
+pub(crate) async fn flaky_clusters(
+    state: &AppState,
+    project_id: Uuid,
+    q: ListQuery,
+) -> AppResult<Page<ClusterRecord>> {
+    let (limit, offset) = q.bounds();
+    let items = sqlx::query_as::<_, ClusterRecord>(&format!(
+        "{CLUSTER_SELECT}
+         WHERE c.project_id = $1
+           AND COALESCE((c.flake_stats->>'is_flaky_candidate')::boolean, false)
+         ORDER BY c.created_at DESC, c.signature
+         LIMIT $2 OFFSET $3"
+    ))
+    .bind(project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let total: i64 = sqlx::query_scalar(
+        r#"
+        SELECT count(*) FROM result_clusters c
+        WHERE c.project_id = $1
+          AND COALESCE((c.flake_stats->>'is_flaky_candidate')::boolean, false)
+        "#,
+    )
+    .bind(project_id)
+    .fetch_one(&state.db)
+    .await?;
+    Ok(Page {
+        items,
+        total,
+        limit,
+        offset,
+    })
+}
+
+#[utoipa::path(get, path = "/api/v1/runs/{id}/clusters", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id"), ListQuery),
+    responses( (status = 200, description = "Clusters for the run", body = Page<ClusterRecord>), (status = 404, description = "Run not found", body = crate::error::ErrorBody) ))]
+pub(crate) async fn list_run_clusters(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path(run_id): Path<Uuid>,
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<Page<ClusterRecord>>> {
+    Ok(Json(clusters_list(&state, run_id, q).await?))
 }
 
 #[utoipa::path(get, path = "/api/v1/clusters/{id}", tag = "triage", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Cluster id")),

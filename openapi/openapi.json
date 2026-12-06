@@ -1200,47 +1200,6 @@
         }
       }
     },
-    "/api/v1/mcp/call": {
-      "post": {
-        "tags": [
-          "mcp"
-        ],
-        "operationId": "mcp_call",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/McpCall"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Tool call result JSON"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/mcp/tools": {
-      "get": {
-        "tags": [
-          "mcp"
-        ],
-        "operationId": "mcp_tools",
-        "responses": {
-          "200": {
-            "description": "Available MCP tools JSON"
-          }
-        }
-      }
-    },
     "/api/v1/milestones/{id}": {
       "get": {
         "tags": [
@@ -5198,18 +5157,6 @@
           }
         }
       },
-      "McpCall": {
-        "type": "object",
-        "required": [
-          "name"
-        ],
-        "properties": {
-          "arguments": {},
-          "name": {
-            "type": "string"
-          }
-        }
-      },
       "Milestone": {
         "type": "object",
         "required": [
@@ -7609,10 +7556,6 @@
     {
       "name": "ai",
       "description": "AI helpers"
-    },
-    {
-      "name": "mcp",
-      "description": "MCP tool bridge"
     }
   ]
 }
