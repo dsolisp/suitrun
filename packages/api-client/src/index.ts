@@ -121,6 +121,37 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
         body: JSON.stringify(body),
       }),
 
+    createResult: (
+      testId: string,
+      body: {
+        status: string
+        comment?: string
+        elapsed_ms?: number | null
+        error_signature?: string | null
+        env?: string | null
+        commit_sha?: string | null
+        branch?: string | null
+        attempt?: number | null
+        raw_failure?: {
+          type?: string | null
+          message?: string | null
+          stack?: string | null
+          stdout?: string | null
+          stderr?: string | null
+        } | null
+      },
+    ) =>
+      request<unknown>(options, `/api/v1/tests/${testId}/results`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    getResult: (resultId: string) =>
+      request<unknown>(options, `/api/v1/results/${resultId}`),
+
+    listResultArtifacts: (resultId: string) =>
+      request<unknown[]>(options, `/api/v1/results/${resultId}/artifacts`),
+
     bulkResults: (
       runId: string,
       body: {
@@ -133,6 +164,18 @@ export function createSuitrunClient(options: SuitrunClientOptions) {
           status: string
           comment?: string
           elapsed_ms?: number
+          error_signature?: string | null
+          env?: string | null
+          commit_sha?: string | null
+          branch?: string | null
+          attempt?: number | null
+          raw_failure?: {
+            type?: string | null
+            message?: string | null
+            stack?: string | null
+            stdout?: string | null
+            stderr?: string | null
+          } | null
         }>
       },
       headers?: { idempotencyKey?: string },

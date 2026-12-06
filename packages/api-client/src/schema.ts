@@ -58,6 +58,17 @@ export interface paths {
   "/api/v1/projects/{project_id}/webhooks": {
     get: operations["list_webhooks_doc"];
   };
+  "/api/v1/results/{id}": {
+    get: operations["get_result_doc"];
+  };
+  "/api/v1/results/{id}/artifacts": {
+    get: operations["list_result_artifacts_doc"];
+    post: operations["upload_result_artifact_doc"];
+  };
+  "/api/v1/results/{id}/artifacts/{artifact_id}": {
+    get: operations["download_result_artifact_doc"];
+    delete: operations["delete_result_artifact_doc"];
+  };
   "/api/v1/runs/{id}/results/bulk": {
     post: operations["bulk_results_doc"];
   };
@@ -112,11 +123,23 @@ export interface components {
       unmatched: components["schemas"]["UnmatchedItem"][];
     };
     BulkResultItem: {
+      /**
+       * Format: int32
+       * @description Retry number. `1` is the first execution. Negative values are rejected.
+       */
+      attempt?: number | null;
+      branch?: string | null;
       case_external_key?: string | null;
       case_title?: string | null;
       comment?: string;
+      commit_sha?: string | null;
       /** Format: int32 */
       elapsed_ms?: number | null;
+      /** @description Environment name. */
+      env?: string | null;
+      /** @description Optional fingerprint. Clustering fills this later when omitted. */
+      error_signature?: string | null;
+      raw_failure?: null | components["schemas"]["RawFailure"];
       status: string;
       /** Format: uuid */
       test_id?: string | null;
@@ -152,9 +175,21 @@ export interface components {
       token: string;
     };
     CreateResult: {
+      /**
+       * Format: int32
+       * @description Retry number. `1` is the first execution. Negative values are rejected.
+       */
+      attempt?: number | null;
+      branch?: string | null;
       comment?: string;
+      commit_sha?: string | null;
       /** Format: int32 */
       elapsed_ms?: number | null;
+      /** @description Environment name. A formal environments table is deferred. */
+      env?: string | null;
+      /** @description Optional fingerprint. Clustering fills this later when omitted. */
+      error_signature?: string | null;
+      raw_failure?: null | components["schemas"]["RawFailure"];
       status: string;
     };
     /** @description Stable API error body (OpenAPI + clients). */
@@ -192,6 +227,60 @@ export interface components {
       description?: string;
       key: string;
       name: string;
+    };
+    /** @description Failure payload as reported by the runner, separate from the human `comment`. */
+    RawFailure: {
+      message?: string | null;
+      stack?: string | null;
+      stderr?: string | null;
+      stdout?: string | null;
+      /** @description Exception or assertion type, for example `AssertionError`. */
+      type?: string | null;
+    };
+    ResultArtifactRecord: {
+      /** Format: int64 */
+      byte_size: number;
+      content_type: string;
+      /** Format: date-time */
+      created_at: string;
+      filename: string;
+      /** Format: uuid */
+      id: string;
+      kind: string;
+      /** Format: uuid */
+      project_id: string;
+      /** Format: uuid */
+      result_id: string;
+      sha256: string;
+      /** Format: uuid */
+      uploaded_by?: string | null;
+    };
+    /** @description Stored result, including evidence columns added for triage. */
+    ResultRecord: {
+      /**
+       * Format: int32
+       * @description Retry number. `1` is the first execution; `0` is accepted.
+       */
+      attempt?: number | null;
+      branch?: string | null;
+      comment: string;
+      commit_sha?: string | null;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: int32 */
+      elapsed_ms?: number | null;
+      /** @description Environment name. */
+      env?: string | null;
+      /** @description Normalized fingerprint. Null until clustering fills it, unless the client sent one. */
+      error_signature?: string | null;
+      /** Format: uuid */
+      id: string;
+      raw_failure?: null | components["schemas"]["RawFailure"];
+      /** Format: uuid */
+      reporter_id?: string | null;
+      status: string;
+      /** Format: uuid */
+      test_id: string;
     };
     RunBody: {
       case_ids?: string[];
@@ -540,6 +629,122 @@ export interface operations {
       };
     };
   };
+  get_result_doc: {
+    parameters: {
+      path: {
+        /** @description Result id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Result */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ResultRecord"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  list_result_artifacts_doc: {
+    parameters: {
+      path: {
+        /** @description Result id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Artifacts for the result */
+      200: {
+        content: {
+          "application/json": components["schemas"]["ResultArtifactRecord"][];
+        };
+      };
+      /** @description Result not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  upload_result_artifact_doc: {
+    parameters: {
+      path: {
+        /** @description Result id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Uploaded. Multipart fields: kind (screenshot | trace | video | log | other) and file. Maximum file size is 64 MiB. */
+      201: {
+        content: {
+          "application/json": components["schemas"]["ResultArtifactRecord"];
+        };
+      };
+      /** @description Invalid kind or empty file */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Result not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  download_result_artifact_doc: {
+    parameters: {
+      path: {
+        /** @description Result id */
+        id: string;
+        /** @description Artifact id */
+        artifact_id: string;
+      };
+    };
+    responses: {
+      /** @description Artifact bytes */
+      200: {
+        content: never;
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  delete_result_artifact_doc: {
+    parameters: {
+      path: {
+        /** @description Result id */
+        id: string;
+        /** @description Artifact id */
+        artifact_id: string;
+      };
+    };
+    responses: {
+      /** @description Deleted */
+      204: {
+        content: never;
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
   bulk_results_doc: {
     parameters: {
       path: {
@@ -612,7 +817,15 @@ export interface operations {
     responses: {
       /** @description Result recorded */
       201: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["ResultRecord"];
+        };
+      };
+      /** @description Invalid evidence */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
       };
     };
   };

@@ -10,11 +10,9 @@ use tower_http::{
     services::ServeDir,
     trace::TraceLayer,
 };
-use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-use suitrun::{
-    api, auth, config::Config, openapi, state::AppState,
-};
+use suitrun::{api, auth, config::Config, jobs, openapi, state::AppState};
 
 #[derive(Parser, Debug)]
 #[command(name = "suitrun", about = "Suitrun test management server")]
@@ -147,50 +145,40 @@ async fn run_worker(config: Config, interval_secs: u64) -> anyhow::Result<()> {
     tracing::info!(interval_secs, "worker started");
 
     loop {
-        let jobs: Vec<(uuid::Uuid, String, serde_json::Value, i32)> = sqlx::query_as(
-            r#"
-            SELECT id, kind, payload, attempts
-            FROM job_queue
-            WHERE status = 'pending' AND run_at <= now()
-            ORDER BY run_at
-            LIMIT 10
-            FOR UPDATE SKIP LOCKED
-            "#,
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::error!(error = %e, "failed to poll job_queue");
-            Vec::new()
-        });
+        match jobs::reclaim_stale_jobs(&pool, jobs::STALE_LOCK).await {
+            Ok(0) => {}
+            Ok(n) => tracing::warn!(reclaimed = n, "reclaimed stale running jobs"),
+            Err(e) => tracing::error!(error = %e, "failed to reclaim stale jobs"),
+        }
 
-        for (id, kind, payload, attempts) in jobs {
-            tracing::info!(%id, %kind, attempts, ?payload, "processing job");
-            let result = sqlx::query(
-                r#"
-                UPDATE job_queue
-                SET status = 'done', locked_at = now(), attempts = attempts + 1
-                WHERE id = $1
-                "#,
-            )
-            .bind(id)
-            .execute(&pool)
-            .await;
-
-            if let Err(e) = result {
-                tracing::error!(%id, error = %e, "failed to mark job done");
-                let _ = sqlx::query(
-                    r#"
-                    UPDATE job_queue
-                    SET status = 'pending', attempts = attempts + 1, last_error = $2, locked_at = now()
-                    WHERE id = $1
-                    "#,
-                )
-                .bind(id)
-                .bind(e.to_string())
-                .execute(&pool)
-                .await;
+        match jobs::claim_pending_jobs(&pool, 10).await {
+            Ok(claimed) => {
+                for job in claimed {
+                    let started = std::time::Instant::now();
+                    // Claim is already committed. Handlers are issue #6; do not
+                    // mark an unhandled job done.
+                    let outcome = jobs::outcome_for_kind(&job.kind);
+                    match jobs::finish_claimed_job(&pool, job.id, &outcome).await {
+                        Ok(true) => tracing::info!(
+                            id = %job.id,
+                            kind = %job.kind,
+                            attempts = job.attempts,
+                            outcome = outcome.status(),
+                            error = outcome.error().unwrap_or(""),
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "job finished"
+                        ),
+                        Ok(false) => tracing::error!(
+                            id = %job.id,
+                            "job was no longer running when recording the outcome"
+                        ),
+                        Err(e) => {
+                            tracing::error!(id = %job.id, error = %e, "failed to record job outcome")
+                        }
+                    }
+                }
             }
+            Err(e) => tracing::error!(error = %e, "failed to claim jobs"),
         }
 
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;

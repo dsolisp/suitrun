@@ -2,7 +2,10 @@
 
 use utoipa::OpenApi;
 
-use crate::api::{BulkResultItem, BulkResults, CaseStepInput, CreateResult};
+use crate::api::{
+    BulkResultItem, BulkResults, CaseStepInput, CreateResult, RawFailure, ResultArtifactRecord,
+    ResultRecord,
+};
 use crate::auth::{
     ApiTokenInfo, AuthUser, CreateApiTokenRequest, CreateApiTokenResponse, LoginRequest,
     LoginResponse,
@@ -33,7 +36,12 @@ use crate::error::ErrorBody;
         create_run_doc,
         list_tests_doc,
         create_result_doc,
+        get_result_doc,
         bulk_results_doc,
+        list_result_artifacts_doc,
+        upload_result_artifact_doc,
+        download_result_artifact_doc,
+        delete_result_artifact_doc,
         list_plans_doc,
         create_plan_doc,
         list_milestones_doc,
@@ -57,6 +65,9 @@ use crate::error::ErrorBody;
         RunBody,
         CaseStepInput,
         CreateResult,
+        RawFailure,
+        ResultRecord,
+        ResultArtifactRecord,
         BulkResultItem,
         BulkResults,
         BulkIngestResponse,
@@ -74,7 +85,8 @@ use crate::error::ErrorBody;
         (name = "plans", description = "Test plans"),
         (name = "milestones", description = "Milestones"),
         (name = "requirements", description = "Requirements"),
-        (name = "attachments", description = "File attachments"),
+        (name = "attachments", description = "Case and step file attachments"),
+        (name = "artifacts", description = "Per-result evidence files"),
         (name = "reports", description = "Reports"),
         (name = "webhooks", description = "Webhooks"),
         (name = "search", description = "Search"),
@@ -337,9 +349,84 @@ async fn list_tests_doc() {}
     security(("bearer" = [])),
     params(("id" = uuid::Uuid, Path, description = "Test id")),
     request_body = CreateResult,
-    responses((status = 201, description = "Result recorded"))
+    responses(
+        (status = 201, description = "Result recorded", body = ResultRecord),
+        (status = 400, description = "Invalid evidence", body = ErrorBody)
+    )
 )]
 async fn create_result_doc() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/results/{id}",
+    tag = "runs",
+    security(("bearer" = [])),
+    params(("id" = uuid::Uuid, Path, description = "Result id")),
+    responses(
+        (status = 200, description = "Result", body = ResultRecord),
+        (status = 404, description = "Not found", body = ErrorBody)
+    )
+)]
+async fn get_result_doc() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/results/{id}/artifacts",
+    tag = "artifacts",
+    security(("bearer" = [])),
+    params(("id" = uuid::Uuid, Path, description = "Result id")),
+    responses(
+        (status = 200, description = "Artifacts for the result", body = Vec<ResultArtifactRecord>),
+        (status = 404, description = "Result not found", body = ErrorBody)
+    )
+)]
+async fn list_result_artifacts_doc() {}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/results/{id}/artifacts",
+    tag = "artifacts",
+    security(("bearer" = [])),
+    params(("id" = uuid::Uuid, Path, description = "Result id")),
+    responses(
+        (status = 201, description = "Uploaded. Multipart fields: kind (screenshot | trace | video | log | other) and file. Maximum file size is 64 MiB.", body = ResultArtifactRecord),
+        (status = 400, description = "Invalid kind or empty file", body = ErrorBody),
+        (status = 404, description = "Result not found", body = ErrorBody)
+    )
+)]
+async fn upload_result_artifact_doc() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/results/{id}/artifacts/{artifact_id}",
+    tag = "artifacts",
+    security(("bearer" = [])),
+    params(
+        ("id" = uuid::Uuid, Path, description = "Result id"),
+        ("artifact_id" = uuid::Uuid, Path, description = "Artifact id")
+    ),
+    responses(
+        (status = 200, description = "Artifact bytes"),
+        (status = 404, description = "Not found", body = ErrorBody)
+    )
+)]
+async fn download_result_artifact_doc() {}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/results/{id}/artifacts/{artifact_id}",
+    tag = "artifacts",
+    security(("bearer" = [])),
+    params(
+        ("id" = uuid::Uuid, Path, description = "Result id"),
+        ("artifact_id" = uuid::Uuid, Path, description = "Artifact id")
+    ),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 404, description = "Not found", body = ErrorBody)
+    )
+)]
+async fn delete_result_artifact_doc() {}
 
 #[utoipa::path(
     post,
@@ -450,9 +537,8 @@ where
     S: Clone + Send + Sync + 'static,
 {
     use utoipa_swagger_ui::SwaggerUi;
-    axum::Router::new().merge(
-        SwaggerUi::new("/docs").url("/api-docs/openapi.json", ApiDoc::openapi()),
-    )
+    axum::Router::new()
+        .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", ApiDoc::openapi()))
 }
 
 /// Serialize the OpenAPI document to pretty JSON.
