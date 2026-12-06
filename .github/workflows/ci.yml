@@ -52,9 +52,8 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
-      - run: npm run lint -w suitrun-web
-      - run: npm run typecheck -w suitrun-web
-      - run: npm run build -w suitrun-web
-      - run: npm run generate -w @suitrun/api-client
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run generate
       - run: git diff --exit-code -- packages/api-client/src/schema.ts
-      - run: npm run typecheck -w @suitrun/api-client
