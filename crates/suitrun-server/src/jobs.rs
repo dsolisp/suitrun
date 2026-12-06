@@ -95,12 +95,6 @@ impl JobError {
     pub fn retry(message: impl Into<String>) -> Self {
         Self::Retryable(message.into())
     }
-
-    pub fn message(&self) -> &str {
-        match self {
-            Self::Permanent(message) | Self::Retryable(message) => message,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,6 +110,41 @@ pub fn retry_backoff(attempts: i32) -> Duration {
         .unwrap_or(0)
         .min(10);
     Duration::from_secs(2_u64 << exp)
+}
+
+/// Queue transition derived from a handler result. Shared by settle, finish, and
+/// webhook audit so retry-vs-terminal is decided once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobTransition {
+    /// `done`, `failed`, or `pending` (retry).
+    pub status: &'static str,
+    pub error: Option<String>,
+    pub retry_delay: Option<Duration>,
+}
+
+pub fn job_transition(result: &Result<(), JobError>, attempts: i32) -> JobTransition {
+    match result {
+        Ok(()) => JobTransition {
+            status: "done",
+            error: None,
+            retry_delay: None,
+        },
+        Err(JobError::Permanent(error)) => JobTransition {
+            status: "failed",
+            error: Some(error.clone()),
+            retry_delay: None,
+        },
+        Err(JobError::Retryable(error)) if attempts >= MAX_ATTEMPTS => JobTransition {
+            status: "failed",
+            error: Some(format!("{error} (stopped after {attempts} attempts)")),
+            retry_delay: None,
+        },
+        Err(JobError::Retryable(error)) => JobTransition {
+            status: "pending",
+            error: Some(error.clone()),
+            retry_delay: Some(retry_backoff(attempts)),
+        },
+    }
 }
 
 async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
@@ -222,18 +251,8 @@ async fn settle_job(
         .and_then(Value::as_str)
         .unwrap_or("-");
     let result = dispatch(JobContext::from_claimed(pool, http, &job)).await;
-    let (outcome, error) = match &result {
-        Ok(()) => ("done", String::new()),
-        Err(JobError::Permanent(error)) => ("failed", error.clone()),
-        Err(JobError::Retryable(error)) if job.attempts >= MAX_ATTEMPTS => {
-            (
-                "failed",
-                format!("{error} (stopped after {} attempts)", job.attempts),
-            )
-        }
-        Err(JobError::Retryable(error)) => ("retry", error.clone()),
-    };
-    let updated = finish_claimed_job(pool, job.id, job.attempts, result).await?;
+    let transition = job_transition(&result, job.attempts);
+    let updated = finish_claimed_job(pool, job.id, &transition).await?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if updated {
         tracing::info!(
@@ -242,8 +261,8 @@ async fn settle_job(
             attempts = job.attempts,
             run_id,
             duration_ms,
-            outcome,
-            error = error.as_str(),
+            outcome = transition.status,
+            error = transition.error.as_deref().unwrap_or(""),
             "job finished"
         );
     } else {
@@ -322,68 +341,32 @@ where
 async fn finish_claimed_job(
     pool: &PgPool,
     id: Uuid,
-    attempts: i32,
-    result: Result<(), JobError>,
+    transition: &JobTransition,
 ) -> Result<bool, sqlx::Error> {
-    let rows = match result {
-        Ok(()) => sqlx::query(
-            r#"
-                UPDATE job_queue
-                SET status = 'done', last_error = NULL, locked_at = NULL
-                WHERE id = $1 AND status = 'running'
-                "#,
-        )
-        .bind(id)
-        .execute(pool)
-        .await?
-        .rows_affected(),
-        Err(JobError::Permanent(error)) => sqlx::query(
-            r#"
-                UPDATE job_queue
-                SET status = 'failed', last_error = $2, locked_at = NULL
-                WHERE id = $1 AND status = 'running'
-                "#,
-        )
-        .bind(id)
-        .bind(clip_error(&error))
-        .execute(pool)
-        .await?
-        .rows_affected(),
-        Err(JobError::Retryable(error)) if attempts >= MAX_ATTEMPTS => {
-            let error = format!("{error} (stopped after {attempts} attempts)");
-            sqlx::query(
-                r#"
-                UPDATE job_queue
-                SET status = 'failed', last_error = $2, locked_at = NULL
-                WHERE id = $1 AND status = 'running'
-                "#,
-            )
-            .bind(id)
-            .bind(clip_error(&error))
-            .execute(pool)
-            .await?
-            .rows_affected()
-        }
-        Err(JobError::Retryable(error)) => {
-            let secs = i32::try_from(retry_backoff(attempts).as_secs()).unwrap_or(i32::MAX);
-            sqlx::query(
-                r#"
-                UPDATE job_queue
-                SET status = 'pending',
-                    run_at = now() + make_interval(secs => $2),
-                    last_error = $3,
-                    locked_at = NULL
-                WHERE id = $1 AND status = 'running'
-                "#,
-            )
-            .bind(id)
-            .bind(secs)
-            .bind(clip_error(&error))
-            .execute(pool)
-            .await?
-            .rows_affected()
-        }
-    };
+    let last_error = transition.error.as_deref().map(clip_error);
+    let delay_secs = transition
+        .retry_delay
+        .map(|d| i32::try_from(d.as_secs()).unwrap_or(i32::MAX));
+    let rows = sqlx::query(
+        r#"
+        UPDATE job_queue
+        SET status = $2,
+            last_error = $3,
+            locked_at = NULL,
+            run_at = CASE
+                WHEN $4::int IS NULL THEN run_at
+                ELSE now() + make_interval(secs => $4)
+            END
+        WHERE id = $1 AND status = 'running'
+        "#,
+    )
+    .bind(id)
+    .bind(transition.status)
+    .bind(last_error)
+    .bind(delay_secs)
+    .execute(pool)
+    .await?
+    .rows_affected();
     Ok(rows == 1)
 }
 
@@ -577,7 +560,8 @@ mod tests {
 
     db_test!(unhandled_kind_is_failed_not_done, |pool, _dir| {
         let id = insert_job(&pool, "mystery", "pending", 0, "now()", "NULL", "{}").await;
-        let pending_finish = finish_claimed_job(&pool, id, 0, Ok(())).await.unwrap();
+        let pending_finish =
+            finish_claimed_job(&pool, id, &job_transition(&Ok(()), 0)).await.unwrap();
         assert!(
             !pending_finish,
             "finish must not touch a job this worker did not claim"
@@ -1043,5 +1027,29 @@ mod tests {
         assert_eq!(retry_backoff(2), Duration::from_secs(4));
         assert_eq!(retry_backoff(3), Duration::from_secs(8));
         assert_eq!(retry_backoff(4), Duration::from_secs(16));
+    }
+
+    #[test]
+    fn job_transition_covers_done_fail_retry_and_terminal() {
+        assert_eq!(
+            job_transition(&Ok(()), 1),
+            JobTransition {
+                status: "done",
+                error: None,
+                retry_delay: None,
+            }
+        );
+        assert_eq!(
+            job_transition(&Err(JobError::permanent("bad")), 1).status,
+            "failed"
+        );
+        let retry = job_transition(&Err(JobError::retry("http")), 1);
+        assert_eq!(retry.status, "pending");
+        assert_eq!(retry.error.as_deref(), Some("http"));
+        assert_eq!(retry.retry_delay, Some(Duration::from_secs(2)));
+        let terminal = job_transition(&Err(JobError::retry("http")), MAX_ATTEMPTS);
+        assert_eq!(terminal.status, "failed");
+        assert!(terminal.error.as_ref().unwrap().contains("stopped after"));
+        assert!(terminal.retry_delay.is_none());
     }
 }

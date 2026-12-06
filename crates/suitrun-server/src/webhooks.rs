@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
-    jobs::{self, JobContext, JobError, MAX_ATTEMPTS},
+    jobs::{self, job_transition, JobContext, JobError},
     state::AppState,
 };
 
@@ -195,15 +195,6 @@ pub async fn ping_webhook(state: &AppState, webhook_id: Uuid) -> AppResult<Value
     Ok(json!({ "ok": true, "event": event, "delivery_id": delivery_id }))
 }
 
-fn audit_status(result: &Result<(), JobError>, attempts: i32) -> &'static str {
-    match result {
-        Ok(()) => "delivered",
-        Err(JobError::Permanent(_)) => "failed",
-        Err(JobError::Retryable(_)) if attempts >= MAX_ATTEMPTS => "failed",
-        Err(JobError::Retryable(_)) => "pending",
-    }
-}
-
 async fn record_delivery(
     pool: &sqlx::PgPool,
     delivery_id: Uuid,
@@ -290,17 +281,17 @@ pub async fn deliver_job(ctx: JobContext) -> Result<(), JobError> {
         .map_err(|e| JobError::permanent(format!("webhook payload: {e}")))?;
 
     let (result, response_code) = attempt_delivery(&ctx, &payload).await;
-    let status = audit_status(&result, ctx.attempts);
-    let last_error = match &result {
-        Ok(()) => "",
-        Err(e) => e.message(),
+    let transition = job_transition(&result, ctx.attempts);
+    let status = match transition.status {
+        "done" => "delivered",
+        other => other,
     };
     record_delivery(
         &ctx.pool,
         payload.delivery_id,
         status,
         ctx.attempts,
-        last_error,
+        transition.error.as_deref().unwrap_or(""),
         response_code,
     )
     .await?;
@@ -338,23 +329,6 @@ mod tests {
                 .unwrap()
                 .host_str(),
             Some("hooks.example.com")
-        );
-    }
-
-    #[test]
-    fn audit_status_marks_terminal_retry_failed() {
-        assert_eq!(audit_status(&Ok(()), 1), "delivered");
-        assert_eq!(
-            audit_status(&Err(JobError::permanent("bad")), 1),
-            "failed"
-        );
-        assert_eq!(
-            audit_status(&Err(JobError::retry("http")), 1),
-            "pending"
-        );
-        assert_eq!(
-            audit_status(&Err(JobError::retry("http")), MAX_ATTEMPTS),
-            "failed"
         );
     }
 
