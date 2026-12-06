@@ -105,7 +105,7 @@ cargo run -p suitrun-cli -- results upload-artifact \
   --file test-results/failure.png
 ```
 
-`--dry-run` still writes nothing, including artifacts. `--no-artifacts` imports rows and skips files.
+Kinds: `screenshot`, `trace`, `video`, `log`, `other`, plus `baseline` / `actual` for visual triage ([visual-triage.md](visual-triage.md)). `--dry-run` still writes nothing, including artifacts. `--no-artifacts` imports rows and skips files.
 
 ## Matching rules
 
@@ -136,4 +136,4 @@ curl -sS -X PUT "$SUITRUN_URL/api/v1/runs/$SUITRUN_RUN_ID" \
   -d '{"status":"closed"}'
 ```
 
-The job is processed by a separate worker process (`suitrun worker`), including the `worker` service in Docker Compose. Run it locally with `cargo run -p suitrun -- worker`. A repeated close while the job is still `pending` or `running` does not enqueue a second one. The `triage` handler normalizes stacks, writes `error_signature`, upserts `result_clusters` / `result_cluster_members`, and stores flake stats (data only; nothing is skipped or quarantined). When `SUITRUN_AI_ENABLED=true`, it also requests structured LLM labels via an OpenAI-compatible endpoint (see [ai-and-mcp.md](ai-and-mcp.md)); model failures leave clusters unlabeled. Read clusters with `GET /api/v1/runs/{id}/clusters` and `GET /api/v1/clusters/{id}`; override with `POST /api/v1/clusters/{id}/override`.
+The job is processed by a separate worker process (`suitrun worker`), including the `worker` service in Docker Compose. Run it locally with `cargo run -p suitrun -- worker`. Details: [triage.md](triage.md). LLM labels: [local-ai.md](local-ai.md).
