@@ -11,8 +11,8 @@ use uuid::Uuid;
 use crate::api;
 use crate::auth;
 use crate::config::Config;
-use crate::jobs::{self, JobHandlers};
-use crate::state::AppState;
+use crate::jobs;
+use crate::state::{self, AppState};
 
 fn cfg(dir: &std::path::Path) -> Config {
     Config {
@@ -170,12 +170,8 @@ db_test!(triage_clusters_flake_redacts_and_is_idempotent, |pool, dir| {
         .0,
         StatusCode::OK
     );
-    assert_eq!(
-        jobs::run_once(&pool, &JobHandlers::production(), 10)
-            .await
-            .unwrap(),
-        1
-    );
+    let http = state::http_client();
+    assert_eq!(jobs::run_once(&pool, &http, 10).await.unwrap(), 1);
 
     let (st, clusters) = send(
         &app,
@@ -212,9 +208,7 @@ db_test!(triage_clusters_flake_redacts_and_is_idempotent, |pool, dir| {
         .await
         .unwrap()
         .is_some());
-    jobs::run_once(&pool, &JobHandlers::production(), 10)
-        .await
-        .unwrap();
+    jobs::run_once(&pool, &http, 10).await.unwrap();
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
         .bind(Uuid::parse_str(run_id).unwrap())
         .fetch_one(&pool)

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::storage::{attachment_response, read_stored, remove_stored, safe_filename, store_bytes};
 use crate::state::RunEvent;
-use crate::webhooks::spawn_deliver_event;
+use crate::webhooks::enqueue_event_best_effort;
 use suitrun_api_types::{
     ArtifactKind, BulkIngestResponse, BulkResultItem, BulkResults, CreatedResultRef, RawFailure,
     UnmatchedItem, MAX_ARTIFACT_BYTES,
@@ -250,13 +250,14 @@ pub(crate) async fn create_result(
         kind: "result.created".into(),
         payload: payload.clone(),
     });
-    spawn_deliver_event(state.clone(), project_id, "result.created", payload);
-    spawn_deliver_event(
-        state.clone(),
+    enqueue_event_best_effort(&state.db, project_id, "result.created", payload).await;
+    enqueue_event_best_effort(
+        &state.db,
         project_id,
         "run.updated",
         json!({ "run_id": run_id }),
-    );
+    )
+    .await;
 
     let record = load_result(&state, result_id).await?;
     Ok((StatusCode::CREATED, Json(record)))

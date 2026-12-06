@@ -1,4 +1,4 @@
-//! Job queue: transactional claim, per-kind handlers, retry, triage enqueue.
+//! Job queue: transactional claim, match-dispatch handlers, retry, enqueue.
 //!
 //! Claim commits `pending` → `running` before a handler runs, so a slow handler
 //! does not hold the row lock. `FOR UPDATE SKIP LOCKED` stays inside that
@@ -6,20 +6,19 @@
 //!
 //! Retryable handler errors go back to `pending` with `run_at` set in the
 //! future and `last_error` stored. After [`MAX_ATTEMPTS`] the row is `failed`
-//! and is not claimed again. Unknown kinds and invalid triage payloads fail
+//! and is not claimed again. Unknown kinds and invalid payloads fail
 //! immediately.
 //!
 //! Closing a run enqueues one `triage` job. A partial unique index on
 //! `(kind, dedupe_key)` keeps a second close from inserting another row while
-//! the first is `pending` or `running`. The triage handler clusters failures
-//! and writes flake stats (issue #7).
+//! the first is `pending` or `running`. Webhook deliveries use
+//! [`KIND_WEBHOOK_DELIVERY`] (issue #33).
 
-use std::collections::HashMap;
-use std::future::Future;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::future::BoxFuture;
+#[cfg(test)]
+use std::future::Future;
+
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -33,13 +32,21 @@ pub const STALE_LOCK: Duration = Duration::from_secs(15 * 60);
 /// handler runs, so the fifth failure is terminal.
 pub const MAX_ATTEMPTS: i32 = 5;
 
-/// First worker kind. Payload is `{ "run_id": "<uuid>" }`.
+/// Payload is `{ "run_id": "<uuid>" }`.
 pub const KIND_TRIAGE: &str = "triage";
+
+/// Payload is `{ webhook_id, delivery_id, event, body }`.
+pub const KIND_WEBHOOK_DELIVERY: &str = "webhook_delivery";
 
 /// Audit action written when triage finishes clustering a run.
 pub const TRIAGE_CLUSTERED_ACTION: &str = "triage.clustered";
 
 const LAST_ERROR_MAX: usize = 2000;
+
+#[cfg(test)]
+const KIND_TEST_ALWAYS_RETRY: &str = "test_always_retry";
+#[cfg(test)]
+const KIND_TEST_RETRY_THEN_OK: &str = "test_retry_then_ok";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ClaimedJob {
@@ -52,6 +59,7 @@ pub struct ClaimedJob {
 #[derive(Debug, Clone)]
 pub struct JobContext {
     pub pool: PgPool,
+    pub http: reqwest::Client,
     pub id: Uuid,
     pub kind: String,
     pub payload: Value,
@@ -59,9 +67,10 @@ pub struct JobContext {
 }
 
 impl JobContext {
-    fn from_claimed(pool: &PgPool, job: &ClaimedJob) -> Self {
+    fn from_claimed(pool: &PgPool, http: &reqwest::Client, job: &ClaimedJob) -> Self {
         Self {
             pool: pool.clone(),
+            http: http.clone(),
             id: job.id,
             kind: job.kind.clone(),
             payload: job.payload.clone(),
@@ -72,14 +81,14 @@ impl JobContext {
 
 /// Why a handler did not finish the job.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HandlerFault {
-    /// Bad payload or a missing run. The worker does not retry these.
+pub enum JobError {
+    /// Bad payload or a missing entity. The worker does not retry these.
     Permanent(String),
     /// Transient failure. Reschedule until [`MAX_ATTEMPTS`].
     Retryable(String),
 }
 
-impl HandlerFault {
+impl JobError {
     pub fn permanent(message: impl Into<String>) -> Self {
         Self::Permanent(message.into())
     }
@@ -96,14 +105,14 @@ impl HandlerFault {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JobOutcome {
+enum JobOutcome {
     Done,
     Failed { error: String },
     Retry { error: String, delay: Duration },
 }
 
 impl JobOutcome {
-    pub fn status(&self) -> &'static str {
+    fn status(&self) -> &'static str {
         match self {
             Self::Done => "done",
             Self::Failed { .. } => "failed",
@@ -111,7 +120,7 @@ impl JobOutcome {
         }
     }
 
-    pub fn error(&self) -> Option<&str> {
+    fn error(&self) -> Option<&str> {
         match self {
             Self::Done => None,
             Self::Failed { error } | Self::Retry { error, .. } => Some(error),
@@ -131,63 +140,35 @@ pub fn retry_backoff(attempts: i32) -> Duration {
 
 /// Map a handler result to a queue transition. `attempts` is the count already
 /// stored by the claim (1 on the first try).
-pub fn decide_outcome(attempts: i32, result: Result<(), HandlerFault>) -> JobOutcome {
+fn decide_outcome(attempts: i32, result: Result<(), JobError>) -> JobOutcome {
     match result {
         Ok(()) => JobOutcome::Done,
-        Err(HandlerFault::Permanent(error)) => JobOutcome::Failed { error },
-        Err(HandlerFault::Retryable(error)) if attempts >= MAX_ATTEMPTS => JobOutcome::Failed {
+        Err(JobError::Permanent(error)) => JobOutcome::Failed { error },
+        Err(JobError::Retryable(error)) if attempts >= MAX_ATTEMPTS => JobOutcome::Failed {
             error: format!("{error} (stopped after {attempts} attempts)"),
         },
-        Err(HandlerFault::Retryable(error)) => JobOutcome::Retry {
+        Err(JobError::Retryable(error)) => JobOutcome::Retry {
             delay: retry_backoff(attempts),
             error,
         },
     }
 }
 
-pub type Handler =
-    Arc<dyn Fn(JobContext) -> BoxFuture<'static, Result<(), HandlerFault>> + Send + Sync>;
-
-pub fn boxed_handler<F, Fut>(function: F) -> Handler
-where
-    F: Fn(JobContext) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), HandlerFault>> + Send + 'static,
-{
-    Arc::new(move |ctx| Box::pin(function(ctx)))
-}
-
-/// Dispatch table keyed by `job_queue.kind`.
-#[derive(Clone, Default)]
-pub struct JobHandlers {
-    map: HashMap<String, Handler>,
-}
-
-impl JobHandlers {
-    pub fn new() -> Self {
-        Self {
-            map: HashMap::new(),
+async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
+    match ctx.kind.as_str() {
+        KIND_TRIAGE => triage_handler(ctx).await,
+        KIND_WEBHOOK_DELIVERY => crate::webhooks::deliver_job(ctx).await,
+        #[cfg(test)]
+        KIND_TEST_ALWAYS_RETRY => Err(JobError::retry("database unavailable")),
+        #[cfg(test)]
+        KIND_TEST_RETRY_THEN_OK => {
+            if ctx.attempts < 3 {
+                Err(JobError::retry(format!("transient {}", ctx.attempts)))
+            } else {
+                Ok(())
+            }
         }
-    }
-
-    pub fn register(&mut self, kind: impl Into<String>, handler: Handler) {
-        self.map.insert(kind.into(), handler);
-    }
-
-    /// Handlers shipped with the server.
-    pub fn production() -> Self {
-        let mut handlers = Self::new();
-        handlers.register(KIND_TRIAGE, boxed_handler(triage_handler));
-        handlers
-    }
-
-    async fn invoke(&self, ctx: JobContext) -> Result<(), HandlerFault> {
-        let kind = ctx.kind.clone();
-        match self.map.get(&kind).cloned() {
-            Some(handler) => handler(ctx).await,
-            None => Err(HandlerFault::permanent(format!(
-                "no handler registered for kind '{kind}'"
-            ))),
-        }
+        other => Err(JobError::permanent(format!("unknown job kind '{other}'"))),
     }
 }
 
@@ -213,11 +194,38 @@ where
     .await
 }
 
+/// Insert a `webhook_delivery` job. Each delivery row gets its own job.
+pub async fn enqueue_webhook_delivery(
+    pool: &PgPool,
+    webhook_id: Uuid,
+    delivery_id: Uuid,
+    event: &str,
+    body: &Value,
+) -> Result<Uuid, sqlx::Error> {
+    let payload = json!({
+        "webhook_id": webhook_id,
+        "delivery_id": delivery_id,
+        "event": event,
+        "body": body,
+    });
+    sqlx::query_scalar(
+        r#"
+        INSERT INTO job_queue (kind, payload)
+        VALUES ($1, $2)
+        RETURNING id
+        "#,
+    )
+    .bind(KIND_WEBHOOK_DELIVERY)
+    .bind(&payload)
+    .fetch_one(pool)
+    .await
+}
+
 /// Reclaim stale locks, claim due jobs, and run their handlers.
 /// Returns how many jobs were claimed on this pass.
 pub async fn run_once(
     pool: &PgPool,
-    handlers: &JobHandlers,
+    http: &reqwest::Client,
     limit: i64,
 ) -> Result<usize, sqlx::Error> {
     let reclaimed = reclaim_stale_jobs(pool, STALE_LOCK).await?;
@@ -228,7 +236,7 @@ pub async fn run_once(
     let claimed = claim_pending_jobs(pool, limit).await?;
     let count = claimed.len();
     for job in claimed {
-        if let Err(error) = settle_job(pool, handlers, job).await {
+        if let Err(error) = settle_job(pool, http, job).await {
             tracing::error!(error = %error, "failed to record job outcome");
         }
     }
@@ -237,12 +245,12 @@ pub async fn run_once(
 
 async fn settle_job(
     pool: &PgPool,
-    handlers: &JobHandlers,
+    http: &reqwest::Client,
     job: ClaimedJob,
 ) -> Result<(), sqlx::Error> {
     let started = Instant::now();
     let run_id = payload_run_id(&job.payload);
-    let handler_result = handlers.invoke(JobContext::from_claimed(pool, &job)).await;
+    let handler_result = dispatch(JobContext::from_claimed(pool, http, &job)).await;
     let outcome = decide_outcome(job.attempts, handler_result);
     let updated = finish_claimed_job(pool, job.id, &outcome).await?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -279,30 +287,39 @@ fn payload_run_id(payload: &Value) -> Option<String> {
 
 /// Validate `{ "run_id" }` and cluster the run's failures.
 /// A database error is retryable. A missing or malformed `run_id` is not.
-async fn triage_handler(ctx: JobContext) -> Result<(), HandlerFault> {
+async fn triage_handler(ctx: JobContext) -> Result<(), JobError> {
     let run_id = required_run_id(&ctx.payload)?;
     crate::triage::triage_run(&ctx.pool, run_id).await
 }
 
-fn required_run_id(payload: &Value) -> Result<Uuid, HandlerFault> {
+fn required_run_id(payload: &Value) -> Result<Uuid, JobError> {
     let Some(raw) = payload.get("run_id").and_then(Value::as_str) else {
-        return Err(HandlerFault::permanent(
+        return Err(JobError::permanent(
             "triage payload requires string run_id".to_string(),
         ));
     };
     Uuid::parse_str(raw)
-        .map_err(|_| HandlerFault::permanent(format!("triage payload run_id is not a uuid: {raw}")))
+        .map_err(|_| JobError::permanent(format!("triage payload run_id is not a uuid: {raw}")))
 }
 
 /// Claim up to `limit` due jobs. The row lock is held until `running` is committed.
 pub async fn claim_pending_jobs(pool: &PgPool, limit: i64) -> Result<Vec<ClaimedJob>, sqlx::Error> {
-    claim_pending_jobs_holding(pool, limit, std::future::ready(())).await
+    if limit <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut tx = pool.begin().await?;
+    // If SKIP LOCKED is dropped, fail the claim instead of waiting on another worker.
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    let claimed = claim_in_tx(&mut tx, limit).await?;
+    tx.commit().await?;
+    Ok(claimed)
 }
 
 /// Same as [`claim_pending_jobs`], but polls `hold` while the claim transaction
-/// still holds row locks (after the single `UPDATE … RETURNING`). Tests use that
-/// window to prove a second worker cannot take the same rows. Production passes
-/// a ready future.
+/// still holds row locks. Test-only.
+#[cfg(test)]
 pub(crate) async fn claim_pending_jobs_holding<F>(
     pool: &PgPool,
     limit: i64,
@@ -314,15 +331,22 @@ where
     if limit <= 0 {
         return Ok(Vec::new());
     }
-    let limit = limit.min(100);
-
     let mut tx = pool.begin().await?;
-    // If SKIP LOCKED is dropped, fail the claim instead of waiting on another worker.
     sqlx::query("SET LOCAL lock_timeout = '5s'")
         .execute(&mut *tx)
         .await?;
+    let claimed = claim_in_tx(&mut tx, limit).await?;
+    hold.await;
+    tx.commit().await?;
+    Ok(claimed)
+}
 
-    let claimed: Vec<ClaimedJob> = sqlx::query_as(
+async fn claim_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    limit: i64,
+) -> Result<Vec<ClaimedJob>, sqlx::Error> {
+    let limit = limit.min(100);
+    sqlx::query_as(
         r#"
         UPDATE job_queue
         SET status = 'running',
@@ -340,19 +364,13 @@ where
         "#,
     )
     .bind(limit)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    // Hold while row locks remain; tests prove a second worker cannot take them.
-    hold.await;
-
-    tx.commit().await?;
-    Ok(claimed)
+    .fetch_all(&mut **tx)
+    .await
 }
 
 /// Record the outcome of a job that this process has already claimed.
 /// Returns false when the row is no longer `running`.
-pub async fn finish_claimed_job(
+async fn finish_claimed_job(
     pool: &PgPool,
     id: Uuid,
     outcome: &JobOutcome,
@@ -454,7 +472,11 @@ mod tests {
     use crate::api;
     use crate::auth;
     use crate::config::Config;
-    use crate::state::AppState;
+    use crate::state::{self, AppState};
+
+    fn test_http() -> reqwest::Client {
+        state::http_client()
+    }
 
     async fn insert_job(
         pool: &PgPool,
@@ -524,10 +546,6 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-    }
-
-    fn failing_handler(message: &'static str) -> Handler {
-        boxed_handler(move |_ctx| async move { Err(HandlerFault::retry(message)) })
     }
 
     db_test!(claim_holds_locks_until_status_changes, |pool, _dir| {
@@ -606,20 +624,17 @@ mod tests {
             "finish must not touch a job this worker did not claim"
         );
 
-        let n = run_once(&pool, &JobHandlers::production(), 10)
-            .await
-            .unwrap();
+        let http = test_http();
+        let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
         assert_eq!(attempts, 1);
         let last_error = last_error.unwrap();
-        assert!(last_error.contains("no handler registered"));
+        assert!(last_error.contains("unknown job kind"));
         assert!(last_error.contains("mystery"));
 
-        let again = run_once(&pool, &JobHandlers::production(), 10)
-            .await
-            .unwrap();
+        let again = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(again, 0);
     });
 
@@ -674,9 +689,8 @@ mod tests {
         let run_id = insert_run(&pool, "closed").await;
         let job_id = enqueue_triage(&pool, run_id).await.unwrap().unwrap();
 
-        let n = run_once(&pool, &JobHandlers::production(), 10)
-            .await
-            .unwrap();
+        let http = test_http();
+        let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, job_id).await;
         assert_eq!(status, "done");
@@ -696,9 +710,7 @@ mod tests {
         .unwrap();
         assert_eq!(audits, 1);
 
-        let again = run_once(&pool, &JobHandlers::production(), 10)
-            .await
-            .unwrap();
+        let again = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(again, 0);
     });
 
@@ -726,9 +738,8 @@ mod tests {
         )
         .await;
 
-        let n = run_once(&pool, &JobHandlers::production(), 10)
-            .await
-            .unwrap();
+        let http = test_http();
+        let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 3);
 
         let (status, attempts, last_error) = job_row(&pool, missing).await;
@@ -747,19 +758,25 @@ mod tests {
         make_due(&pool, missing).await;
         make_due(&pool, malformed).await;
         make_due(&pool, missing_run).await;
-        let again = run_once(&pool, &JobHandlers::production(), 10)
-            .await
-            .unwrap();
+        let again = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(again, 0, "permanent failures must not be claimed again");
     });
 
     db_test!(retryable_handler_backs_off_then_stops, |pool, _dir| {
-        let id = insert_job(&pool, "flaky", "pending", 0, "now()", "NULL", "{}").await;
-        let mut handlers = JobHandlers::new();
-        handlers.register("flaky", failing_handler("database unavailable"));
+        let id = insert_job(
+            &pool,
+            KIND_TEST_ALWAYS_RETRY,
+            "pending",
+            0,
+            "now()",
+            "NULL",
+            "{}",
+        )
+        .await;
+        let http = test_http();
 
         for attempt in 1..MAX_ATTEMPTS {
-            let n = run_once(&pool, &handlers, 10).await.unwrap();
+            let n = run_once(&pool, &http, 10).await.unwrap();
             assert_eq!(n, 1, "attempt {attempt} should claim the job");
             let (status, attempts, last_error) = job_row(&pool, id).await;
             assert_eq!(status, "pending");
@@ -772,7 +789,7 @@ mod tests {
                 "attempt {attempt} delay {delay}s, expected about {expected}s"
             );
 
-            let skipped = run_once(&pool, &handlers, 10).await.unwrap();
+            let skipped = run_once(&pool, &http, 10).await.unwrap();
             assert_eq!(
                 skipped, 0,
                 "a backed-off job must not be claimed immediately"
@@ -780,7 +797,7 @@ mod tests {
             make_due(&pool, id).await;
         }
 
-        let n = run_once(&pool, &handlers, 10).await.unwrap();
+        let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
@@ -790,7 +807,7 @@ mod tests {
         assert!(last_error.contains("stopped after 5 attempts"));
 
         make_due(&pool, id).await;
-        let again = run_once(&pool, &handlers, 10).await.unwrap();
+        let again = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(again, 0);
         let (status, attempts, _) = job_row(&pool, id).await;
         assert_eq!(status, "failed");
@@ -798,20 +815,19 @@ mod tests {
     });
 
     db_test!(retryable_handler_succeeds_before_the_cap, |pool, _dir| {
-        let id = insert_job(&pool, "flaky", "pending", 0, "now()", "NULL", "{}").await;
-        let mut handlers = JobHandlers::new();
-        handlers.register(
-            "flaky",
-            boxed_handler(|ctx| async move {
-                if ctx.attempts < 3 {
-                    Err(HandlerFault::retry(format!("transient {}", ctx.attempts)))
-                } else {
-                    Ok(())
-                }
-            }),
-        );
+        let id = insert_job(
+            &pool,
+            KIND_TEST_RETRY_THEN_OK,
+            "pending",
+            0,
+            "now()",
+            "NULL",
+            "{}",
+        )
+        .await;
+        let http = test_http();
 
-        let n = run_once(&pool, &handlers, 10).await.unwrap();
+        let n = run_once(&pool, &http, 10).await.unwrap();
         assert_eq!(n, 1);
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "pending");
@@ -819,13 +835,13 @@ mod tests {
         assert_eq!(last_error.as_deref(), Some("transient 1"));
 
         make_due(&pool, id).await;
-        run_once(&pool, &handlers, 10).await.unwrap();
+        run_once(&pool, &http, 10).await.unwrap();
         let (status, attempts, _) = job_row(&pool, id).await;
         assert_eq!(status, "pending");
         assert_eq!(attempts, 2);
 
         make_due(&pool, id).await;
-        run_once(&pool, &handlers, 10).await.unwrap();
+        run_once(&pool, &http, 10).await.unwrap();
         let (status, attempts, last_error) = job_row(&pool, id).await;
         assert_eq!(status, "done");
         assert_eq!(attempts, 3);
@@ -1069,27 +1085,27 @@ mod tests {
         assert_eq!(retry_backoff(3), Duration::from_secs(8));
         assert_eq!(retry_backoff(4), Duration::from_secs(16));
 
-        match decide_outcome(1, Err(HandlerFault::retry("db down"))) {
+        match decide_outcome(1, Err(JobError::retry("db down"))) {
             JobOutcome::Retry { error, delay } => {
                 assert_eq!(error, "db down");
                 assert_eq!(delay, Duration::from_secs(2));
             }
             other => panic!("expected retry, got {other:?}"),
         }
-        match decide_outcome(MAX_ATTEMPTS, Err(HandlerFault::retry("db down"))) {
+        match decide_outcome(MAX_ATTEMPTS, Err(JobError::retry("db down"))) {
             JobOutcome::Failed { error } => {
                 assert!(error.contains("db down"));
                 assert!(error.contains("stopped after 5 attempts"));
             }
             other => panic!("expected failed, got {other:?}"),
         }
-        match decide_outcome(1, Err(HandlerFault::permanent("bad payload"))) {
+        match decide_outcome(1, Err(JobError::permanent("bad payload"))) {
             JobOutcome::Failed { error } => assert_eq!(error, "bad payload"),
             other => panic!("expected failed, got {other:?}"),
         }
         assert_eq!(decide_outcome(1, Ok(())), JobOutcome::Done);
         assert_eq!(JobOutcome::Done.status(), "done");
-        let unknown = HandlerFault::permanent("no handler registered for kind 'mystery'");
+        let unknown = JobError::permanent("unknown job kind 'mystery'");
         assert!(unknown.message().contains("mystery"));
     }
 }

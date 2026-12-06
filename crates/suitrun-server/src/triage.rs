@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use uuid::Uuid;
 
 use crate::api::RawFailure;
-use crate::jobs::HandlerFault;
+use crate::jobs::JobError;
 
 const TOP_FRAMES: usize = 8;
 const SIG_LEN: usize = 32;
@@ -268,14 +268,14 @@ async fn flake_for_case(
 }
 
 /// Cluster a run's failures and write flake_stats. Idempotent for a run.
-pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault> {
+pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
     let project_id: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1")
         .bind(run_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| HandlerFault::retry(format!("load run: {e}")))?;
+        .map_err(|e| JobError::retry(format!("load run: {e}")))?;
     let Some(project_id) = project_id else {
-        return Err(HandlerFault::permanent(format!(
+        return Err(JobError::permanent(format!(
             "triage run {run_id} does not exist"
         )));
     };
@@ -298,7 +298,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault>
     .bind(run_id)
     .fetch_all(pool)
     .await
-    .map_err(|e| HandlerFault::retry(format!("load failures: {e}")))?;
+    .map_err(|e| JobError::retry(format!("load failures: {e}")))?;
 
     let now = Utc::now();
     struct Member {
@@ -313,7 +313,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault>
     for row in rows {
         let raw: RawFailure = match row.raw_failure {
             Some(v) if !v.is_null() => serde_json::from_value(v)
-                .map_err(|e| HandlerFault::retry(format!("raw_failure {}: {e}", row.id)))?,
+                .map_err(|e| JobError::retry(format!("raw_failure {}: {e}", row.id)))?,
             _ => RawFailure {
                 failure_type: None,
                 message: None,
@@ -326,7 +326,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault>
             .unwrap_or_else(|| hash_canonical(&format!("result:{}", row.id)));
         let flake = flake_for_case(pool, project_id, row.case_id, now)
             .await
-            .map_err(|e| HandlerFault::retry(format!("flake: {e}")))?;
+            .map_err(|e| JobError::retry(format!("flake: {e}")))?;
         members.push(Member {
             id: row.id,
             signature,
@@ -344,7 +344,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault>
     let mut tx = pool
         .begin()
         .await
-        .map_err(|e| HandlerFault::retry(format!("begin: {e}")))?;
+        .map_err(|e| JobError::retry(format!("begin: {e}")))?;
 
     for m in &members {
         sqlx::query("UPDATE results SET error_signature = $2 WHERE id = $1")
@@ -352,14 +352,14 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault>
             .bind(&m.signature)
             .execute(&mut *tx)
             .await
-            .map_err(|e| HandlerFault::retry(format!("signature: {e}")))?;
+            .map_err(|e| JobError::retry(format!("signature: {e}")))?;
     }
 
     sqlx::query("DELETE FROM result_clusters WHERE run_id = $1")
         .bind(run_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| HandlerFault::retry(format!("clear: {e}")))?;
+        .map_err(|e| JobError::retry(format!("clear: {e}")))?;
 
     let mut cluster_count = 0usize;
     for (signature, group) in groups {
@@ -390,7 +390,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault>
         .bind(flake.to_json())
         .fetch_one(&mut *tx)
         .await
-        .map_err(|e| HandlerFault::retry(format!("insert cluster: {e}")))?;
+        .map_err(|e| JobError::retry(format!("insert cluster: {e}")))?;
 
         for m in &group {
             sqlx::query(
@@ -400,7 +400,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault>
             .bind(m.id)
             .execute(&mut *tx)
             .await
-            .map_err(|e| HandlerFault::retry(format!("member: {e}")))?;
+            .map_err(|e| JobError::retry(format!("member: {e}")))?;
         }
         cluster_count += 1;
     }
@@ -416,11 +416,11 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), HandlerFault>
     .bind(json!({ "run_id": run_id, "cluster_count": cluster_count }))
     .execute(&mut *tx)
     .await
-    .map_err(|e| HandlerFault::retry(format!("audit: {e}")))?;
+    .map_err(|e| JobError::retry(format!("audit: {e}")))?;
 
     tx.commit()
         .await
-        .map_err(|e| HandlerFault::retry(format!("commit: {e}")))?;
+        .map_err(|e| JobError::retry(format!("commit: {e}")))?;
     Ok(())
 }
 
