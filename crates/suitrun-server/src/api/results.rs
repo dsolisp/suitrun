@@ -1,27 +1,18 @@
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    routing::post,
-    Json, Router,
-};
+use super::prelude::*;
+use crate::auth::{CasesEdit, CasesView, ResultsEdit};
+use axum::extract::Multipart;
+use axum::response::Response;
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
-use crate::{
-    auth::AuthUser,
-    error::{AppError, AppResult},
-    state::{AppState, RunEvent},
-    webhooks::spawn_deliver_event,
-};
+use super::storage::{attachment_response, read_stored, remove_stored, safe_filename, store_bytes};
+use crate::state::RunEvent;
+use crate::webhooks::spawn_deliver_event;
 
-pub(crate) fn router() -> Router<AppState> {
-    Router::new()
-        .route("/tests/{id}/results", post(create_result))
-        .route("/runs/{id}/results/bulk", post(bulk_ingest_results))
-}
+/// Largest accepted result-artifact file. Multipart overhead sits on top.
+pub(crate) const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_ARTIFACT_BODY: usize = MAX_ARTIFACT_BYTES + 256 * 1024;
 
 /// Failure payload as reported by the runner, separate from the human `comment`.
 #[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
@@ -97,7 +88,7 @@ pub struct CreateResult {
     pub raw_failure: Option<RawFailure>,
 }
 
-struct EvidenceWrite {
+pub(crate) struct EvidenceWrite {
     error_signature: Option<String>,
     env: Option<String>,
     commit_sha: Option<String>,
@@ -155,13 +146,12 @@ fn evidence_write(
     })
 }
 
-async fn create_result(
+pub(crate) async fn create_result(
     State(state): State<AppState>,
-    user: AuthUser,
+    user: ResultsEdit,
     Path(test_id): Path<Uuid>,
     Json(body): Json<CreateResult>,
 ) -> AppResult<(StatusCode, Json<ResultRecord>)> {
-    user.require("results.edit")?;
     let evidence = evidence_write(
         body.error_signature.clone(),
         body.env.clone(),
@@ -235,7 +225,7 @@ async fn create_result(
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct ResultRow {
+pub(crate) struct ResultRow {
     id: Uuid,
     test_id: Uuid,
     status: String,
@@ -295,10 +285,9 @@ pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultR
 
 pub(crate) async fn get_result(
     State(state): State<AppState>,
-    user: AuthUser,
+    _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ResultRecord>> {
-    user.require("cases.view")?;
     Ok(Json(load_result(&state, id).await?))
 }
 
@@ -341,7 +330,6 @@ pub struct BulkResults {
 fn default_match_strategy() -> String {
     "external_key_then_title".into()
 }
-
 
 async fn resolve_test_id(
     state: &AppState,
@@ -398,14 +386,13 @@ async fn resolve_test_id(
     Ok(None)
 }
 
-async fn bulk_ingest_results(
+pub(crate) async fn bulk_ingest_results(
     State(state): State<AppState>,
-    user: AuthUser,
+    user: ResultsEdit,
     Path(run_id): Path<Uuid>,
     headers: axum::http::HeaderMap,
     Json(body): Json<BulkResults>,
 ) -> AppResult<Json<Value>> {
-    user.require("results.edit")?;
 
     let body_hash = {
         let mut hasher = Sha256::new();
@@ -542,6 +529,372 @@ async fn bulk_ingest_results(
     Ok(Json(response))
 }
 
+pub(crate) fn parse_artifact_kind(raw: &str) -> AppResult<&'static str> {
+    let kind = raw.trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "screenshot" => Ok("screenshot"),
+        "trace" => Ok("trace"),
+        "video" => Ok("video"),
+        "log" => Ok("log"),
+        "other" => Ok("other"),
+        "" => Err(AppError::BadRequest(
+            "kind is required (screenshot, trace, video, log, or other)".into(),
+        )),
+        _ => Err(AppError::BadRequest(
+            "kind must be one of: screenshot, trace, video, log, other".into(),
+        )),
+    }
+}
+
+pub(crate) async fn result_project_id(state: &AppState, result_id: Uuid) -> AppResult<Uuid> {
+    let project_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT r.project_id
+        FROM results res
+        JOIN tests t ON t.id = res.test_id
+        JOIN runs r ON r.id = t.run_id
+        WHERE res.id = $1
+        "#,
+    )
+    .bind(result_id)
+    .fetch_optional(&state.db)
+    .await?;
+    project_id.ok_or(AppError::NotFound)
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct ArtifactRow {
+    id: Uuid,
+    result_id: Uuid,
+    project_id: Uuid,
+    kind: String,
+    filename: String,
+    content_type: String,
+    byte_size: i64,
+    sha256: String,
+    uploaded_by: Option<Uuid>,
+    created_at: chrono::DateTime<Utc>,
+}
+
+impl ArtifactRow {
+    fn into_record(self) -> ResultArtifactRecord {
+        ResultArtifactRecord {
+            id: self.id,
+            result_id: self.result_id,
+            project_id: self.project_id,
+            kind: self.kind,
+            filename: self.filename,
+            content_type: self.content_type,
+            byte_size: self.byte_size,
+            sha256: self.sha256,
+            uploaded_by: self.uploaded_by,
+            created_at: self.created_at,
+        }
+    }
+}
+
+pub(crate) async fn upload_result_artifact(
+    State(state): State<AppState>,
+    user: ResultsEdit,
+    Path(result_id): Path<Uuid>,
+    mut multipart: Multipart,
+) -> AppResult<(StatusCode, Json<ResultArtifactRecord>)> {
+    let project_id = result_project_id(&state, result_id).await?;
+
+    let mut kind_raw: Option<String> = None;
+    let mut filename = String::from("upload.bin");
+    let mut content_type = String::from("application/octet-stream");
+    let mut data: Vec<u8> = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "kind" => {
+                kind_raw = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|e| AppError::BadRequest(e.to_string()))?,
+                );
+            }
+            "file" => {
+                if let Some(fname) = field.file_name() {
+                    filename = safe_filename(fname);
+                }
+                if let Some(ct) = field.content_type() {
+                    content_type = ct.to_string();
+                }
+                data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?
+                    .to_vec();
+            }
+            _ => {}
+        }
+    }
+
+    let kind = parse_artifact_kind(kind_raw.as_deref().unwrap_or(""))?;
+    if data.is_empty() {
+        return Err(AppError::BadRequest("file required".into()));
+    }
+    if data.len() > MAX_ARTIFACT_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "artifact exceeds {} MiB limit",
+            MAX_ARTIFACT_BYTES / (1024 * 1024)
+        )));
+    }
+
+    let storage_key = format!(
+        "{project_id}/results/{result_id}/{}_{filename}",
+        Uuid::new_v4()
+    );
+    let sha256 = store_bytes(&state, &storage_key, &data).await?;
+
+    let row: ArtifactRow = sqlx::query_as(
+        r#"
+        INSERT INTO result_artifacts (
+            result_id, project_id, kind, filename, content_type, byte_size, sha256, storage_key, uploaded_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING id, result_id, project_id, kind, filename, content_type, byte_size, sha256, uploaded_by, created_at
+        "#,
+    )
+    .bind(result_id)
+    .bind(project_id)
+    .bind(kind)
+    .bind(&filename)
+    .bind(&content_type)
+    .bind(data.len() as i64)
+    .bind(&sha256)
+    .bind(&storage_key)
+    .bind(user.id)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(row.into_record())))
+}
+
+pub(crate) async fn list_result_artifacts(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path(result_id): Path<Uuid>,
+) -> AppResult<Json<Vec<ResultArtifactRecord>>> {
+    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM results WHERE id = $1")
+        .bind(result_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let rows: Vec<ArtifactRow> = sqlx::query_as(
+        r#"
+        SELECT id, result_id, project_id, kind, filename, content_type, byte_size, sha256, uploaded_by, created_at
+        FROM result_artifacts
+        WHERE result_id = $1
+        ORDER BY created_at, id
+        "#,
+    )
+    .bind(result_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter().map(ArtifactRow::into_record).collect(),
+    ))
+}
+
+pub(crate) async fn download_result_artifact(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        r#"
+        SELECT filename, content_type, storage_key
+        FROM result_artifacts
+        WHERE id = $1 AND result_id = $2
+        "#,
+    )
+    .bind(artifact_id)
+    .bind(result_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((filename, content_type, storage_key)) = row else {
+        return Err(AppError::NotFound);
+    };
+    let data = read_stored(&state, &storage_key).await?;
+    Ok(attachment_response(&filename, content_type, data))
+}
+
+pub(crate) async fn delete_result_artifact(
+    State(state): State<AppState>,
+    _user: ResultsEdit,
+    Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
+) -> AppResult<StatusCode> {
+    let storage_key: Option<String> = sqlx::query_scalar(
+        "SELECT storage_key FROM result_artifacts WHERE id = $1 AND result_id = $2",
+    )
+    .bind(artifact_id)
+    .bind(result_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(storage_key) = storage_key else {
+        return Err(AppError::NotFound);
+    };
+    sqlx::query("DELETE FROM result_artifacts WHERE id = $1 AND result_id = $2")
+        .bind(artifact_id)
+        .bind(result_id)
+        .execute(&state.db)
+        .await?;
+    remove_stored(&state, &storage_key).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn upload_attachment(
+    State(state): State<AppState>,
+    user: CasesEdit,
+    mut multipart: Multipart,
+) -> AppResult<(StatusCode, Json<Value>)> {
+
+    let mut owner_type = String::from("case");
+    let mut owner_id: Option<Uuid> = None;
+    let mut project_id: Option<Uuid> = None;
+    let mut filename = String::from("upload.bin");
+    let mut content_type = String::from("application/octet-stream");
+    let mut data: Vec<u8> = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "owner_type" => {
+                owner_type = field
+                    .text()
+                    .await
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+            }
+            "owner_id" => {
+                let t = field
+                    .text()
+                    .await
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+                owner_id = Some(
+                    Uuid::parse_str(&t).map_err(|_| AppError::BadRequest("bad owner_id".into()))?,
+                );
+            }
+            "project_id" => {
+                let t = field
+                    .text()
+                    .await
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+                project_id = Some(
+                    Uuid::parse_str(&t)
+                        .map_err(|_| AppError::BadRequest("bad project_id".into()))?,
+                );
+            }
+            "file" => {
+                if let Some(fname) = field.file_name() {
+                    filename = fname.to_string();
+                }
+                if let Some(ct) = field.content_type() {
+                    content_type = ct.to_string();
+                }
+                data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?
+                    .to_vec();
+            }
+            _ => {}
+        }
+    }
+
+    let owner_id = owner_id.ok_or_else(|| AppError::BadRequest("owner_id required".into()))?;
+    let project_id =
+        project_id.ok_or_else(|| AppError::BadRequest("project_id required".into()))?;
+    if data.is_empty() {
+        return Err(AppError::BadRequest("file required".into()));
+    }
+
+    let storage_key = format!("{}/{}_{}", project_id, Uuid::new_v4(), filename);
+    let sha256 = store_bytes(&state, &storage_key, &data).await?;
+
+    let id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO attachments (owner_type, owner_id, project_id, filename, content_type, byte_size, sha256, storage_key, uploaded_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING id
+        "#,
+    )
+    .bind(&owner_type)
+    .bind(owner_id)
+    .bind(project_id)
+    .bind(&filename)
+    .bind(&content_type)
+    .bind(data.len() as i64)
+    .bind(&sha256)
+    .bind(&storage_key)
+    .bind(user.id)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "filename": filename,
+            "content_type": content_type,
+            "byte_size": data.len(),
+            "sha256": sha256
+        })),
+    ))
+}
+
+pub(crate) async fn download_attachment(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        r#"SELECT filename, content_type, storage_key FROM attachments WHERE id = $1"#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((filename, content_type, storage_key)) = row else {
+        return Err(AppError::NotFound);
+    };
+    let data = read_stored(&state, &storage_key).await?;
+    Ok(attachment_response(&filename, content_type, data))
+}
+
+pub(crate) async fn delete_attachment(
+    State(state): State<AppState>,
+    _user: CasesEdit,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let storage_key: Option<String> =
+        sqlx::query_scalar("SELECT storage_key FROM attachments WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(storage_key) = storage_key else {
+        return Err(AppError::NotFound);
+    };
+    sqlx::query("DELETE FROM attachments WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    remove_stored(&state, &storage_key).await;
+    Ok(StatusCode::NO_CONTENT)
+}
 
 #[cfg(test)]
 mod cli_payload_tests {
@@ -576,4 +929,3 @@ mod cli_payload_tests {
         assert_eq!(raw.stdout.as_deref(), Some("log"));
     }
 }
-

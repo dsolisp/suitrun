@@ -1,40 +1,19 @@
-use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
-    response::sse::{Event, KeepAlive, Sse},
-    routing::get,
-    Json, Router,
-};
+use super::prelude::*;
+use crate::auth::{CasesView, RunsManage};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use chrono::Utc;
 use futures::StreamExt;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
-use uuid::Uuid;
 
-use super::common::{clamp_limit, ListQuery};
-use crate::{
-    auth::AuthUser,
-    error::{AppError, AppResult},
-    jobs,
-    state::{AppState, RunEvent},
-    webhooks::spawn_deliver_event,
-};
-
-pub(crate) fn router() -> Router<AppState> {
-    Router::new()
-        .route(
-            "/projects/{project_id}/runs",
-            get(list_runs).post(create_run),
-        )
-        .route("/runs/{id}", get(get_run).put(update_run))
-        .route("/runs/{id}/events", get(run_events_sse))
-        .route("/runs/{id}/tests", get(list_tests))
-}
+use super::{clamp_limit, ListQuery};
+use crate::jobs;
+use crate::state::RunEvent;
+use crate::webhooks::spawn_deliver_event;
 
 #[derive(Debug, Deserialize)]
-struct CreateRun {
+pub(crate) struct CreateRun {
     name: String,
     #[serde(default)]
     description: String,
@@ -50,7 +29,7 @@ struct CreateRun {
     include_all: bool,
 }
 
-pub(crate) async fn list_runs_json(
+pub(crate) async fn runs_list(
     state: &AppState,
     project_id: Uuid,
     q: ListQuery,
@@ -98,23 +77,21 @@ pub(crate) async fn list_runs_json(
     }))
 }
 
-async fn list_runs(
+pub(crate) async fn list_runs(
     State(state): State<AppState>,
-    user: AuthUser,
+    _user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Value>> {
-    user.require("cases.view")?;
-    Ok(Json(list_runs_json(&state, project_id, q).await?))
+    Ok(Json(runs_list(&state, project_id, q).await?))
 }
 
-async fn create_run(
+pub(crate) async fn create_run(
     State(state): State<AppState>,
-    user: AuthUser,
+    user: RunsManage,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateRun>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    user.require("runs.manage")?;
     let mut tx = state.db.begin().await?;
 
     let run_id: Uuid = sqlx::query_scalar(
@@ -221,7 +198,7 @@ async fn create_run(
     ))
 }
 
-pub(crate) async fn get_run_json(state: &AppState, id: Uuid) -> AppResult<Value> {
+async fn run_get(state: &AppState, id: Uuid) -> AppResult<Value> {
     let row: Option<(
         Uuid,
         Uuid,
@@ -255,30 +232,28 @@ pub(crate) async fn get_run_json(state: &AppState, id: Uuid) -> AppResult<Value>
     }))
 }
 
-async fn get_run(
+pub(crate) async fn get_run(
     State(state): State<AppState>,
-    user: AuthUser,
+    _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    user.require("cases.view")?;
-    Ok(Json(get_run_json(&state, id).await?))
+    Ok(Json(run_get(&state, id).await?))
 }
 
 #[derive(Debug, Deserialize)]
-struct UpdateRun {
+pub(crate) struct UpdateRun {
     name: Option<String>,
     description: Option<String>,
     status: Option<String>,
     build_label: Option<String>,
 }
 
-async fn update_run(
+pub(crate) async fn update_run(
     State(state): State<AppState>,
-    user: AuthUser,
+    _user: RunsManage,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateRun>,
 ) -> AppResult<Json<Value>> {
-    user.require("runs.manage")?;
     let status = body.status.as_deref();
     let mut tx = state.db.begin().await?;
     let project_id: Option<Uuid> =
@@ -334,15 +309,14 @@ async fn update_run(
         });
         spawn_deliver_event(state.clone(), project_id, "run.updated", payload);
     }
-    Ok(Json(get_run_json(&state, id).await?))
+    Ok(Json(run_get(&state, id).await?))
 }
 
-async fn run_events_sse(
+pub(crate) async fn run_events_sse(
     State(state): State<AppState>,
-    user: AuthUser,
+    _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
-    user.require("cases.view")?;
     let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM runs WHERE id = $1")
         .bind(id)
         .fetch_optional(&state.db)
@@ -368,12 +342,11 @@ async fn run_events_sse(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-async fn list_tests(
+pub(crate) async fn list_tests(
     State(state): State<AppState>,
-    user: AuthUser,
+    _user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    user.require("cases.view")?;
     let rows: Vec<(Uuid, Uuid, String, String, Option<Uuid>, i32)> = sqlx::query_as(
         r#"
         SELECT t.id, t.case_id, c.external_key, t.latest_status, t.assignee_id, t.position
@@ -400,4 +373,95 @@ async fn list_tests(
         .collect::<Vec<_>>())))
 }
 
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ClusterRecord {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub project_id: Uuid,
+    pub signature: String,
+    pub size: i32,
+    pub representative_result_id: Option<Uuid>,
+    pub representative_text: String,
+    /// Data-only flake summary. Never gates CI.
+    pub flake_stats: serde_json::Value,
+    pub created_at: chrono::DateTime<Utc>,
+}
 
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ClusterMemberRecord {
+    pub result_id: Uuid,
+    pub test_id: Uuid,
+    pub case_title: String,
+    pub status: String,
+    pub attempt: Option<i32>,
+    pub error_signature: Option<String>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClusterDetail {
+    pub cluster: ClusterRecord,
+    pub members: Vec<ClusterMemberRecord>,
+}
+
+pub(crate) async fn list_run_clusters(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path(run_id): Path<Uuid>,
+) -> AppResult<Json<Vec<ClusterRecord>>> {
+    if sqlx::query_scalar::<_, Uuid>("SELECT id FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_optional(&state.db)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::NotFound);
+    }
+    let rows = sqlx::query_as::<_, ClusterRecord>(
+        r#"
+        SELECT id, run_id, project_id, signature, size, representative_result_id,
+               representative_text, flake_stats, created_at
+        FROM result_clusters WHERE run_id = $1
+        ORDER BY size DESC, signature
+        "#,
+    )
+    .bind(run_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub(crate) async fn get_cluster(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<ClusterDetail>> {
+    let Some(cluster) = sqlx::query_as::<_, ClusterRecord>(
+        r#"
+        SELECT id, run_id, project_id, signature, size, representative_result_id,
+               representative_text, flake_stats, created_at
+        FROM result_clusters WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    else {
+        return Err(AppError::NotFound);
+    };
+    let members = sqlx::query_as::<_, ClusterMemberRecord>(
+        r#"
+        SELECT r.id AS result_id, r.test_id, c.title AS case_title,
+               r.status, r.attempt, r.error_signature
+        FROM result_cluster_members m
+        JOIN results r ON r.id = m.result_id
+        JOIN tests t ON t.id = r.test_id
+        JOIN cases c ON c.id = t.case_id
+        WHERE m.cluster_id = $1
+        ORDER BY r.created_at, r.id
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(ClusterDetail { cluster, members }))
+}
