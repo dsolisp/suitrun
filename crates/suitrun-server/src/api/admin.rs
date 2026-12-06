@@ -3,7 +3,7 @@ use crate::auth::{CasesEdit, CasesView, UsersManage};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::cases::{insert_case, CaseStepInput, CreateCase};
+use super::cases::{insert_case, CaseCreated, CaseStepInput, CreateCase};
 use crate::imports::{parse_testlink_xml, parse_testrail_csv};
 
 #[derive(Debug, Deserialize)]
@@ -14,9 +14,16 @@ pub(crate) struct ImportBody {
 }
 
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(untagged)]
+pub enum ImportCaseItem {
+    Ok(super::cases::CaseCreated),
+    Err { error: String, title: String },
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct ImportResult {
     pub created: usize,
-    pub cases: Vec<Value>,
+    pub cases: Vec<ImportCaseItem>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -72,6 +79,7 @@ pub struct McpToolInputSchema {
 pub struct McpTool {
     pub name: String,
     pub description: String,
+    #[serde(rename = "inputSchema")]
     pub input_schema: McpToolInputSchema,
 }
 
@@ -128,10 +136,13 @@ pub(crate) async fn import_cases_into_project(
         match insert_case(state, user.id, project_id, &create).await {
             Ok(v) => {
                 created += 1;
-                imported.push(v);
+                imported.push(ImportCaseItem::Ok(v));
             }
             Err(e) => {
-                imported.push(json!({ "error": e.to_string(), "title": c.title }));
+                imported.push(ImportCaseItem::Err {
+                    error: e.to_string(),
+                    title: c.title,
+                });
             }
         }
     }
@@ -281,7 +292,7 @@ pub(crate) async fn mcp_call(
     match body.name.as_str() {
         "list_projects" => {
             let list = super::projects::projects_list(&state).await?;
-            Ok(Json(serde_json::to_value(list)?))
+            Ok(Json(serde_json::to_value(list).map_err(anyhow::Error::from)?))
         }
         "list_cases" => {
             let project_id = body
@@ -300,7 +311,7 @@ pub(crate) async fn mcp_call(
                 },
             )
             .await?;
-            Ok(Json(serde_json::to_value(list)?))
+            Ok(Json(serde_json::to_value(list).map_err(anyhow::Error::from)?))
         }
         "list_runs" => {
             let project_id = body
@@ -318,7 +329,7 @@ pub(crate) async fn mcp_call(
                 },
             )
             .await?;
-            Ok(Json(serde_json::to_value(list)?))
+            Ok(Json(serde_json::to_value(list).map_err(anyhow::Error::from)?))
         }
         other => Err(AppError::BadRequest(format!("unknown tool: {other}"))),
     }
