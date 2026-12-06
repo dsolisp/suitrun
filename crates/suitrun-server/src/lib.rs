@@ -14,6 +14,7 @@ pub mod jobs;
 pub mod labeling;
 pub mod mcp;
 pub mod openapi;
+pub mod recommend;
 pub mod scopes;
 pub mod state;
 pub mod triage;
@@ -29,5 +30,7 @@ mod evidence_tests;
 mod labeling_tests;
 #[cfg(test)]
 mod mcp_tests;
+#[cfg(test)]
+mod recommend_tests;
 #[cfg(test)]
 mod triage_tests;

@@ -589,3 +589,35 @@ pub(crate) async fn delete_shared_step(
 ) -> AppResult<StatusCode> {
     delete_id(&state.db, "DELETE FROM shared_steps WHERE id = $1", id).await
 }
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct RecommendRequest {
+    pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub run_id: Option<Uuid>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{project_id}/recommend",
+    tag = "ai",
+    security(("bearer" = [])),
+    params(("project_id" = Uuid, Path)),
+    request_body = RecommendRequest,
+    responses(
+        (status = 200, description = "Ranked cases for a diff (shadow mode)", body = crate::recommend::RecommendResult),
+        (status = 400, description = "Bad request", body = crate::error::ErrorBody),
+        (status = 404, description = "Project or run not found", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn recommend_cases(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path(project_id): Path<Uuid>,
+    Json(body): Json<RecommendRequest>,
+) -> AppResult<Json<crate::recommend::RecommendResult>> {
+    Ok(Json(
+        crate::recommend::recommend(&state.db, project_id, &body.changed_files, body.run_id)
+            .await?,
+    ))
+}

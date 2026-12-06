@@ -109,6 +109,7 @@ Auth reuses Suitrun bearer tokens (session JWT or scoped API token from `suitrun
 | `list_clusters` | `cases.view` | Effective labels for a run |
 | `flaky_tests` | `cases.view` | Flaky-candidate clusters in a project |
 | `get_requirement_coverage` | `cases.view` | Linked-case counts via `requirement_cases` |
+| `recommend_cases_for_diff` | `cases.view` | Shadow-mode case ranking for a changed-file list ([`pr-test-selection.md`](pr-test-selection.md)) |
 
 ### Cursor (`mcp.json`)
 

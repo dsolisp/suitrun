@@ -76,6 +76,14 @@ struct ProjectIdArgs {
     project_id: Uuid,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct RecommendArgs {
+    project_id: Uuid,
+    changed_files: Vec<String>,
+    #[serde(default)]
+    run_id: Option<Uuid>,
+}
+
 #[tool_router]
 impl SuitrunMcp {
     fn new(state: AppState) -> Self {
@@ -139,6 +147,24 @@ impl SuitrunMcp {
         Parameters(args): Parameters<ProjectIdArgs>,
     ) -> Result<CallToolResult, McpError> {
         json_ok(plans::requirement_coverage(&self.state, args.project_id).await?)
+    }
+
+    #[tool(
+        description = "Shadow-mode: rank Suitrun cases for a changed-file list (reasons + optional recall)"
+    )]
+    async fn recommend_cases_for_diff(
+        &self,
+        Parameters(args): Parameters<RecommendArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        json_ok(
+            crate::recommend::recommend(
+                &self.state.db,
+                args.project_id,
+                &args.changed_files,
+                args.run_id,
+            )
+            .await?,
+        )
     }
 }
 

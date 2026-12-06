@@ -77,6 +77,7 @@ db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
             "list_clusters",
             "list_projects",
             "list_runs",
+            "recommend_cases_for_diff",
         ]
     );
 
