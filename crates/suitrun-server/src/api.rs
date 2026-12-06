@@ -1981,6 +1981,7 @@ fn parse_artifact_kind(raw: &str) -> AppResult<&'static str> {
     }
 }
 
+/// Client-supplied names are metadata only. Strip path components and unsafe chars.
 fn safe_filename(raw: &str) -> String {
     let base = std::path::Path::new(raw)
         .file_name()
@@ -2003,6 +2004,62 @@ fn safe_filename(raw: &str) -> String {
     } else {
         out
     }
+}
+
+/// Quoted-string Content-Disposition value; blocks quote/CRLF header injection.
+fn content_disposition_attachment(filename: &str) -> String {
+    let safe: String = filename
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '\r' | '\n' => '_',
+            c if c.is_ascii() && !c.is_control() => c,
+            _ => '_',
+        })
+        .take(180)
+        .collect();
+    let safe = if safe.is_empty() {
+        "download"
+    } else {
+        safe.as_str()
+    };
+    format!("attachment; filename=\"{safe}\"")
+}
+
+struct StoredBytes {
+    storage_key: String,
+    sha256: String,
+    byte_size: i64,
+}
+
+/// Persist bytes under a server-generated relative key. Never put client names in `storage_key`.
+async fn store_bytes(
+    root: &std::path::Path,
+    storage_key: String,
+    data: &[u8],
+) -> AppResult<StoredBytes> {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    let sha256 = hex::encode(hasher.finalize());
+    let path = root.join(&storage_key);
+    if !path.starts_with(root) {
+        return Err(AppError::BadRequest("invalid storage key".into()));
+    }
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| AppError::Anyhow(e.into()))?;
+    }
+    let mut file = tokio::fs::File::create(&path)
+        .await
+        .map_err(|e| AppError::Anyhow(e.into()))?;
+    file.write_all(data)
+        .await
+        .map_err(|e| AppError::Anyhow(e.into()))?;
+    Ok(StoredBytes {
+        storage_key,
+        sha256,
+        byte_size: data.len() as i64,
+    })
 }
 
 async fn result_project_id(state: &AppState, result_id: Uuid) -> AppResult<Uuid> {
@@ -2109,25 +2166,12 @@ async fn upload_result_artifact(
         )));
     }
 
-    let mut hasher = Sha256::new();
-    hasher.update(&data);
-    let sha256 = hex::encode(hasher.finalize());
-    let storage_key = format!(
-        "{project_id}/results/{result_id}/{}_{filename}",
-        Uuid::new_v4()
-    );
-    let path = state.config.attachment_dir.join(&storage_key);
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| AppError::Anyhow(e.into()))?;
-    }
-    let mut file = tokio::fs::File::create(&path)
-        .await
-        .map_err(|e| AppError::Anyhow(e.into()))?;
-    file.write_all(&data)
-        .await
-        .map_err(|e| AppError::Anyhow(e.into()))?;
+    let stored = store_bytes(
+        &state.config.attachment_dir,
+        format!("{project_id}/results/{result_id}/{}", Uuid::new_v4()),
+        &data,
+    )
+    .await?;
 
     let row: ArtifactRow = sqlx::query_as(
         r#"
@@ -2143,9 +2187,9 @@ async fn upload_result_artifact(
     .bind(kind)
     .bind(&filename)
     .bind(&content_type)
-    .bind(data.len() as i64)
-    .bind(&sha256)
-    .bind(&storage_key)
+    .bind(stored.byte_size)
+    .bind(&stored.sha256)
+    .bind(&stored.storage_key)
     .bind(user.id)
     .fetch_one(&state.db)
     .await?;
@@ -2211,7 +2255,7 @@ async fn download_result_artifact(
         .header(header::CONTENT_TYPE, content_type)
         .header(
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{filename}\""),
+            content_disposition_attachment(&filename),
         )
         .body(Body::from(data))
         .unwrap())
@@ -2796,7 +2840,7 @@ async fn upload_attachment(
             }
             "file" => {
                 if let Some(fname) = field.file_name() {
-                    filename = fname.to_string();
+                    filename = safe_filename(fname);
                 }
                 if let Some(ct) = field.content_type() {
                     content_type = ct.to_string();
@@ -2818,22 +2862,12 @@ async fn upload_attachment(
         return Err(AppError::BadRequest("file required".into()));
     }
 
-    let mut hasher = Sha256::new();
-    hasher.update(&data);
-    let sha256 = hex::encode(hasher.finalize());
-    let storage_key = format!("{}/{}_{}", project_id, Uuid::new_v4(), filename);
-    let path = state.config.attachment_dir.join(&storage_key);
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| AppError::Anyhow(e.into()))?;
-    }
-    let mut file = tokio::fs::File::create(&path)
-        .await
-        .map_err(|e| AppError::Anyhow(e.into()))?;
-    file.write_all(&data)
-        .await
-        .map_err(|e| AppError::Anyhow(e.into()))?;
+    let stored = store_bytes(
+        &state.config.attachment_dir,
+        format!("{project_id}/{}", Uuid::new_v4()),
+        &data,
+    )
+    .await?;
 
     let id: Uuid = sqlx::query_scalar(
         r#"
@@ -2847,9 +2881,9 @@ async fn upload_attachment(
     .bind(project_id)
     .bind(&filename)
     .bind(&content_type)
-    .bind(data.len() as i64)
-    .bind(&sha256)
-    .bind(&storage_key)
+    .bind(stored.byte_size)
+    .bind(&stored.sha256)
+    .bind(&stored.storage_key)
     .bind(user.id)
     .fetch_one(&state.db)
     .await?;
@@ -2860,8 +2894,8 @@ async fn upload_attachment(
             "id": id,
             "filename": filename,
             "content_type": content_type,
-            "byte_size": data.len(),
-            "sha256": sha256
+            "byte_size": stored.byte_size,
+            "sha256": stored.sha256
         })),
     ))
 }
@@ -2890,7 +2924,7 @@ async fn download_attachment(
         .header(header::CONTENT_TYPE, content_type)
         .header(
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{filename}\""),
+            content_disposition_attachment(&filename),
         )
         .body(Body::from(data))
         .unwrap())
@@ -3493,6 +3527,46 @@ async fn get_cluster(
     .fetch_all(&state.db)
     .await?;
     Ok(Json(ClusterDetail { cluster, members }))
+}
+
+#[cfg(test)]
+mod storage_path_tests {
+    use super::{content_disposition_attachment, safe_filename};
+
+    #[test]
+    fn safe_filename_strips_traversal_and_absolute_paths() {
+        assert_eq!(safe_filename("../../escape.txt"), "escape.txt");
+        assert_eq!(safe_filename("/etc/passwd"), "passwd");
+        assert_eq!(safe_filename("a/b/c.bin"), "c.bin");
+        // Backslash is not a path separator on Unix; it is stripped as unsafe.
+        let win = safe_filename(r"..\..\windows\system32\x");
+        assert!(!win.contains('\\'));
+        assert!(!win.contains('/'));
+    }
+
+    #[test]
+    fn safe_filename_flattens_encoded_separators() {
+        // Multipart filenames are not URL-decoded; %2F is not a path separator.
+        // Non-alnum chars (including '%') are stripped, so the name stays a single component.
+        assert_eq!(safe_filename("..%2Fescape.txt"), "2Fescape.txt");
+        assert_eq!(safe_filename("%2e%2e%2fescape.txt"), "2e2e2fescape.txt");
+        for raw in ["..%2Fescape.txt", "%2e%2e%2fescape.txt", "a%5Cb.bin"] {
+            let name = safe_filename(raw);
+            assert!(!name.contains('/'), "{raw} -> {name}");
+            assert!(!name.contains('\\'), "{raw} -> {name}");
+        }
+    }
+
+    #[test]
+    fn content_disposition_escapes_quotes_and_crlf() {
+        let header = content_disposition_attachment("say\"hi\r\nX-Injected: 1.txt");
+        assert!(!header.contains('\r'));
+        assert!(!header.contains('\n'));
+        assert_eq!(
+            header,
+            "attachment; filename=\"say_hi__X-Injected: 1.txt\""
+        );
+    }
 }
 
 #[cfg(test)]
