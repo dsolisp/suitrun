@@ -1,5 +1,6 @@
 use axum::http::StatusCode;
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::config::AiConfig;
 use crate::test_support::{auth, boot, mock_openai, send};
@@ -24,7 +25,7 @@ db_test!(draft_case_model_requirement_and_no_persist, |pool, dir| {
     };
     let (_state, app, token) = boot(pool.clone(), &dir, ai).await;
 
-    let key = format!("d{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let key = format!("d{}", &Uuid::new_v4().simple().to_string()[..8]);
     let (_, project) = send(
         &app,
         auth(
@@ -90,6 +91,56 @@ db_test!(draft_case_model_requirement_and_no_persist, |pool, dir| {
         .await
         .unwrap();
     assert_eq!(cases_before, cases_after);
+
+    let missing = Uuid::new_v4();
+    let (st, body) = send(
+        &app,
+        auth(
+            "POST",
+            "/ai/draft-case",
+            &token,
+            Some(&format!(
+                r#"{{"title":"Pay","context":"","requirement_id":"{missing}"}}"#
+            )),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+
+    let empty = json!({
+        "title": "x",
+        "summary": "y",
+        "preconditions": "z",
+        "steps": []
+    });
+    let (base_url, _) = mock_openai(empty).await;
+    let (_state, app, token) = boot(
+        pool.clone(),
+        &dir,
+        AiConfig {
+            enabled: true,
+            base_url,
+            model: "empty-steps".into(),
+            ..AiConfig::default()
+        },
+    )
+    .await;
+    let (st, body) = send(
+        &app,
+        auth(
+            "POST",
+            "/ai/draft-case",
+            &token,
+            Some(r#"{"title":"Empty","context":""}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "unavailable");
+    assert!(body["detail"]
+        .as_str()
+        .unwrap()
+        .contains("missing concrete steps"));
 });
 
 db_test!(draft_case_unconfigured_is_unavailable, |pool, dir| {
@@ -107,4 +158,21 @@ db_test!(draft_case_unconfigured_is_unavailable, |pool, dir| {
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["code"], "unavailable");
     assert!(body["detail"].as_str().unwrap().contains("not configured"));
+
+    // AI off must 503 before any requirement lookup (not 404).
+    let missing = Uuid::new_v4();
+    let (st, body) = send(
+        &app,
+        auth(
+            "POST",
+            "/ai/draft-case",
+            &token,
+            Some(&format!(
+                r#"{{"title":"Login","context":"","requirement_id":"{missing}"}}"#
+            )),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "unavailable");
 });

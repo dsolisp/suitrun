@@ -259,6 +259,11 @@ pub(crate) async fn ai_draft_case(
     _user: CasesEdit,
     Json(body): Json<AiDraftRequest>,
 ) -> AppResult<Json<crate::labeling::DraftCase>> {
+    if !state.config.ai.enabled {
+        return Err(AppError::Unavailable(
+            "AI adapter is not configured; set SUITRUN_AI_ENABLED=true".into(),
+        ));
+    }
     let requirement = match body.requirement_id {
         Some(id) => {
             let r = super::plans::load_requirement(&state, id).await?;

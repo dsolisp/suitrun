@@ -203,11 +203,6 @@ pub async fn draft_case(
     requirement: Option<&str>,
     similar: &[AiDraftSimilarCase],
 ) -> Result<DraftCase, AppError> {
-    if !ai.enabled {
-        return Err(AppError::Unavailable(
-            "AI adapter is not configured; set SUITRUN_AI_ENABLED=true".into(),
-        ));
-    }
     let mut user = String::new();
     writeln!(user, "title: {title}").unwrap();
     if !context.trim().is_empty() {
