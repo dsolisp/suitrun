@@ -47,8 +47,14 @@ export interface paths {
   "/api/v1/clusters/{id}": {
     get: operations["get_cluster"];
   };
+  "/api/v1/clusters/{id}/defects": {
+    post: operations["create_cluster_defect"];
+  };
   "/api/v1/clusters/{id}/override": {
     post: operations["override_cluster_label"];
+  };
+  "/api/v1/clusters/{id}/quarantine": {
+    post: operations["suggest_cluster_quarantine"];
   };
   "/api/v1/configuration-groups/{group_id}/configurations": {
     get: operations["list_configurations"];
@@ -350,15 +356,40 @@ export interface components {
       /** Format: int32 */
       version: number;
     };
+    ClusterArtifactRef: {
+      filename: string;
+      /** Format: uuid */
+      id: string;
+      kind: string;
+      /** Format: uuid */
+      result_id: string;
+    };
+    ClusterDefect: {
+      /** Format: uuid */
+      cluster_id: string;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: uuid */
+      created_by?: string | null;
+      /** Format: uuid */
+      id: string;
+      title: string;
+      url: string;
+    };
     ClusterDetail: {
+      artifacts: components["schemas"]["ClusterArtifactRef"][];
       cluster: components["schemas"]["ClusterRecord"];
+      defect?: null | components["schemas"]["ClusterDefect"];
       members: components["schemas"]["ClusterMemberRecord"][];
+      quarantine?: null | components["schemas"]["QuarantineSuggestion"];
     };
     ClusterMemberRecord: {
       /** Format: int32 */
       attempt?: number | null;
       case_title: string;
       error_signature?: string | null;
+      external_key: string;
+      raw_failure?: null | components["schemas"]["RawFailure"];
       /** Format: uuid */
       result_id: string;
       status: string;
@@ -368,20 +399,19 @@ export interface components {
     ClusterRecord: {
       /** Format: date-time */
       created_at: string;
-      /** @description Human override if present, else non-shadow model label. */
-      effective_label?: string | null;
+      effective_label?: null | components["schemas"]["Label"];
       /** @description Data-only flake summary. Never gates CI. */
-      flake_stats: unknown;
+      flake_stats: components["schemas"]["FlakeStats"];
       /** Format: uuid */
       id: string;
       /** Format: double */
       label_confidence?: number | null;
-      label_evidence?: unknown;
+      label_evidence?: string[] | null;
       label_model?: string | null;
       label_rationale?: string | null;
-      label_source?: string | null;
+      label_source?: null | components["schemas"]["LabelSource"];
       /** @description `labeled`, `pending`, or `shadow` (model-only prediction hidden from default). */
-      label_status: string;
+      label_status: components["schemas"]["LabelStatus"];
       /** Format: uuid */
       project_id: string;
       /** Format: uuid */
@@ -392,7 +422,7 @@ export interface components {
       signature: string;
       /** Format: int32 */
       size: number;
-      suggested_action?: string | null;
+      suggested_action?: null | components["schemas"]["SuggestedAction"];
     };
     ConfigGroup: {
       /** Format: uuid */
@@ -446,6 +476,10 @@ export interface components {
       preconditions?: string;
       steps?: components["schemas"]["CaseStepInput"][];
       summary?: string;
+    };
+    CreateClusterDefect: {
+      title?: string;
+      url: string;
     };
     CreateFolder: {
       name: string;
@@ -545,6 +579,17 @@ export interface components {
       title: string;
       type: string;
     };
+    FlakeStats: {
+      consistently_failing: boolean;
+      /** Format: int64 */
+      fail_count: number;
+      is_flaky_candidate: boolean;
+      /** Format: int64 */
+      pass_count: number;
+      strong_signal: boolean;
+      /** Format: int64 */
+      window_days?: number | null;
+    };
     Folder: {
       /** Format: uuid */
       id: string;
@@ -587,6 +632,10 @@ export interface components {
     };
     /** @enum {string} */
     Label: "product_bug" | "automation_issue" | "environment" | "flaky";
+    /** @enum {string} */
+    LabelSource: "human" | "model";
+    /** @enum {string} */
+    LabelStatus: "labeled" | "pending" | "shadow";
     LinkCases: {
       case_ids: string[];
     };
@@ -748,20 +797,19 @@ export interface components {
       items: ({
           /** Format: date-time */
           created_at: string;
-          /** @description Human override if present, else non-shadow model label. */
-          effective_label?: string | null;
+          effective_label?: null | components["schemas"]["Label"];
           /** @description Data-only flake summary. Never gates CI. */
-          flake_stats: unknown;
+          flake_stats: components["schemas"]["FlakeStats"];
           /** Format: uuid */
           id: string;
           /** Format: double */
           label_confidence?: number | null;
-          label_evidence?: unknown;
+          label_evidence?: string[] | null;
           label_model?: string | null;
           label_rationale?: string | null;
-          label_source?: string | null;
+          label_source?: null | components["schemas"]["LabelSource"];
           /** @description `labeled`, `pending`, or `shadow` (model-only prediction hidden from default). */
-          label_status: string;
+          label_status: components["schemas"]["LabelStatus"];
           /** Format: uuid */
           project_id: string;
           /** Format: uuid */
@@ -772,7 +820,7 @@ export interface components {
           signature: string;
           /** Format: int32 */
           size: number;
-          suggested_action?: string | null;
+          suggested_action?: null | components["schemas"]["SuggestedAction"];
         })[];
       /** Format: int64 */
       limit: number;
@@ -1064,6 +1112,15 @@ export interface components {
       run_count: number;
       tests_by_status: unknown;
     };
+    QuarantineSuggestion: {
+      /** Format: uuid */
+      cluster_id: string;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: uuid */
+      id: string;
+      reason: string;
+    };
     /** @description Failure payload as reported by the runner, separate from the human `comment`. */
     RawFailure: {
       message?: string | null;
@@ -1203,6 +1260,11 @@ export interface components {
       /** Format: uuid */
       project_id: string;
     };
+    SuggestQuarantine: {
+      reason?: string;
+    };
+    /** @enum {string} */
+    SuggestedAction: "file_defect" | "fix_test" | "check_environment" | "investigate_flake" | "none";
     TestInRun: {
       /** Format: uuid */
       assignee_id?: string | null;
@@ -1596,6 +1658,39 @@ export interface operations {
       };
     };
   };
+  create_cluster_defect: {
+    parameters: {
+      path: {
+        /** @description Cluster id */
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateClusterDefect"];
+      };
+    };
+    responses: {
+      /** @description Defect recorded */
+      201: {
+        content: {
+          "application/json": components["schemas"]["ClusterDefect"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Defect already exists */
+      409: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
   override_cluster_label: {
     parameters: {
       path: {
@@ -1619,6 +1714,33 @@ export interface operations {
       400: {
         content: {
           "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  suggest_cluster_quarantine: {
+    parameters: {
+      path: {
+        /** @description Cluster id */
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SuggestQuarantine"];
+      };
+    };
+    responses: {
+      /** @description Quarantine suggestion recorded */
+      201: {
+        content: {
+          "application/json": components["schemas"]["QuarantineSuggestion"];
         };
       };
       /** @description Not found */

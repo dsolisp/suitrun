@@ -146,6 +146,13 @@ export function ExecutionPage() {
               {t('execution.clearFilter')}
             </Link>
           )}
+          <Link
+            to="/runs/$runId/triage"
+            params={{ runId: run.id }}
+            className="text-xs text-accent hover:underline"
+          >
+            {t('execution.openTriage')}
+          </Link>
           <p className="hidden text-[11px] text-fg-muted lg:block">
             {t('execution.shortcuts')}
           </p>

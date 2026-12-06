@@ -19,6 +19,8 @@ export const keys = {
   run: (id: string) => ['run', id] as const,
   runTests: (id: string) => ['run', id, 'tests'] as const,
   runSummary: (id: string) => ['run', id, 'summary'] as const,
+  runClusters: (id: string) => ['run', id, 'clusters'] as const,
+  cluster: (id: string) => ['cluster', id] as const,
   projectSummary: (projectId: string) =>
     ['project', projectId, 'summary'] as const,
   plans: (projectId: string) => ['plans', projectId] as const,
@@ -125,6 +127,65 @@ export function useRunSummary(runId: string) {
     queryFn: () => api.runReportSummary(runId),
     enabled: Boolean(runId),
   })
+}
+
+export function useRunClusters(
+  runId: string,
+  opts?: { pollWhenEmpty?: boolean },
+) {
+  return useQuery({
+    queryKey: keys.runClusters(runId),
+    queryFn: () => api.listRunClusters(runId, PAGE),
+    enabled: Boolean(runId),
+    refetchInterval: (q) => {
+      if (!opts?.pollWhenEmpty) return false
+      const items = q.state.data?.items
+      return !items || items.length === 0 ? 3000 : false
+    },
+  })
+}
+
+export function useCluster(clusterId: string) {
+  return useQuery({
+    queryKey: keys.cluster(clusterId),
+    queryFn: () => api.getCluster(clusterId),
+    enabled: Boolean(clusterId),
+  })
+}
+
+function useClusterMutation<TBody>(
+  runId: string,
+  mutationFn: (input: { clusterId: string; body: TBody }) => Promise<unknown>,
+) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn,
+    onSuccess: (_data, input) => {
+      void qc.invalidateQueries({ queryKey: keys.cluster(input.clusterId) })
+      void qc.invalidateQueries({ queryKey: keys.runClusters(runId) })
+    },
+  })
+}
+
+export function useOverrideClusterLabel(runId: string) {
+  return useClusterMutation<Schemas['OverrideClusterLabel']>(
+    runId,
+    ({ clusterId, body }) => api.overrideClusterLabel(clusterId, body),
+  )
+}
+
+export function useCreateClusterDefect(runId: string) {
+  return useClusterMutation<Schemas['CreateClusterDefect']>(
+    runId,
+    ({ clusterId, body }) => api.createClusterDefect(clusterId, body),
+  )
+}
+
+export function useSuggestQuarantine(runId: string) {
+  return useClusterMutation<Schemas['SuggestQuarantine']>(
+    runId,
+    ({ clusterId, body }) => api.suggestClusterQuarantine(clusterId, body),
+  )
 }
 
 export function useProjectSummary(projectId: string) {

@@ -7,9 +7,11 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::jobs;
-use crate::labeling;
+use crate::labeling::{self, Label, LabelSource, LabelStatus, SuggestedAction};
 use crate::state::RunEvent;
+use crate::triage::FlakeStats;
 use crate::webhooks::enqueue_event_best_effort;
+use suitrun_api_types::RawFailure;
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct CreateRun {
@@ -344,18 +346,20 @@ pub struct ClusterRecord {
     pub representative_result_id: Option<Uuid>,
     pub representative_text: String,
     /// Data-only flake summary. Never gates CI.
-    pub flake_stats: serde_json::Value,
+    #[sqlx(json)]
+    pub flake_stats: FlakeStats,
     pub created_at: chrono::DateTime<Utc>,
     /// Human override if present, else non-shadow model label.
-    pub effective_label: Option<String>,
-    pub label_source: Option<String>,
+    pub effective_label: Option<Label>,
+    pub label_source: Option<LabelSource>,
     pub label_confidence: Option<f64>,
-    pub suggested_action: Option<String>,
-    pub label_evidence: Option<serde_json::Value>,
+    pub suggested_action: Option<SuggestedAction>,
+    #[sqlx(json(nullable))]
+    pub label_evidence: Option<Vec<String>>,
     pub label_rationale: Option<String>,
     pub label_model: Option<String>,
     /// `labeled`, `pending`, or `shadow` (model-only prediction hidden from default).
-    pub label_status: String,
+    pub label_status: LabelStatus,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -363,20 +367,52 @@ pub struct ClusterMemberRecord {
     pub result_id: Uuid,
     pub test_id: Uuid,
     pub case_title: String,
+    pub external_key: String,
     pub status: String,
     pub attempt: Option<i32>,
     pub error_signature: Option<String>,
+    #[sqlx(json(nullable))]
+    pub raw_failure: Option<RawFailure>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ClusterArtifactRef {
+    pub id: Uuid,
+    pub result_id: Uuid,
+    pub kind: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ClusterDefect {
+    pub id: Uuid,
+    pub cluster_id: Uuid,
+    pub url: String,
+    pub title: String,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct QuarantineSuggestion {
+    pub id: Uuid,
+    pub cluster_id: Uuid,
+    pub reason: String,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClusterDetail {
     pub cluster: ClusterRecord,
     pub members: Vec<ClusterMemberRecord>,
+    pub artifacts: Vec<ClusterArtifactRef>,
+    pub defect: Option<ClusterDefect>,
+    pub quarantine: Option<QuarantineSuggestion>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct OverrideClusterLabel {
-    pub label: crate::labeling::Label,
+    pub label: Label,
     #[serde(default)]
     pub rationale: String,
 }
@@ -385,7 +421,20 @@ pub struct OverrideClusterLabel {
 pub struct OverrideClusterLabelResponse {
     pub label_id: Uuid,
     pub cluster_id: Uuid,
-    pub label: crate::labeling::Label,
+    pub label: Label,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct CreateClusterDefect {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct SuggestQuarantine {
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// Winning label row: human > non-shadow model > shadow.
@@ -479,8 +528,8 @@ pub(crate) async fn get_cluster(
     };
     let members = sqlx::query_as::<_, ClusterMemberRecord>(
         r#"
-        SELECT r.id AS result_id, r.test_id, c.title AS case_title,
-               r.status, r.attempt, r.error_signature
+        SELECT r.id AS result_id, r.test_id, c.title AS case_title, c.external_key,
+               r.status, r.attempt, r.error_signature, r.raw_failure
         FROM result_cluster_members m
         JOIN results r ON r.id = m.result_id
         JOIN tests t ON t.id = r.test_id
@@ -492,7 +541,43 @@ pub(crate) async fn get_cluster(
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(ClusterDetail { cluster, members }))
+    let artifacts = sqlx::query_as::<_, ClusterArtifactRef>(
+        r#"
+        SELECT a.id, a.result_id, a.kind, a.filename
+        FROM result_artifacts a
+        JOIN result_cluster_members m ON m.result_id = a.result_id
+        WHERE m.cluster_id = $1
+        ORDER BY a.created_at, a.id
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    let defect = sqlx::query_as::<_, ClusterDefect>(
+        "SELECT id, cluster_id, url, title, created_by, created_at FROM result_defects WHERE cluster_id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let quarantine = sqlx::query_as::<_, QuarantineSuggestion>(
+        r#"
+        SELECT id, cluster_id, reason, created_at
+        FROM cluster_quarantine_suggestions
+        WHERE cluster_id = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(Json(ClusterDetail {
+        cluster,
+        members,
+        artifacts,
+        defect,
+        quarantine,
+    }))
 }
 
 #[utoipa::path(
@@ -521,4 +606,129 @@ pub(crate) async fn override_cluster_label(
         cluster_id: id,
         label: body.label,
     }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/clusters/{id}/defects",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Cluster id")),
+    request_body = CreateClusterDefect,
+    responses(
+        (status = 201, description = "Defect recorded", body = ClusterDefect),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody),
+        (status = 409, description = "Defect already exists", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn create_cluster_defect(
+    State(state): State<AppState>,
+    user: CasesEdit,
+    Path(id): Path<Uuid>,
+    Json(body): Json<CreateClusterDefect>,
+) -> AppResult<(StatusCode, Json<ClusterDefect>)> {
+    let url = body.url.trim();
+    if url.is_empty() {
+        return Err(AppError::BadRequest("url is required".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    let project_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(project_id) = project_id else {
+        return Err(AppError::NotFound);
+    };
+    let inserted = sqlx::query_as::<_, ClusterDefect>(
+        r#"
+        INSERT INTO result_defects (cluster_id, url, title, created_by)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (cluster_id) DO NOTHING
+        RETURNING id, cluster_id, url, title, created_by, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(url)
+    .bind(body.title.trim())
+    .bind(user.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(defect) = inserted else {
+        return Err(AppError::Conflict(
+            "a defect already exists for this cluster".into(),
+        ));
+    };
+    crate::audit::insert_event(
+        &mut *tx,
+        Some(user.id),
+        labeling::DEFECT_CREATE_ACTION,
+        "cluster",
+        id,
+        Some(project_id),
+        json!({
+            "defect_id": defect.id,
+            "url": defect.url,
+            "title": defect.title,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(defect)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/clusters/{id}/quarantine",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Cluster id")),
+    request_body = SuggestQuarantine,
+    responses(
+        (status = 201, description = "Quarantine suggestion recorded", body = QuarantineSuggestion),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn suggest_cluster_quarantine(
+    State(state): State<AppState>,
+    user: CasesEdit,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SuggestQuarantine>,
+) -> AppResult<(StatusCode, Json<QuarantineSuggestion>)> {
+    let mut tx = state.db.begin().await?;
+    let project_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(project_id) = project_id else {
+        return Err(AppError::NotFound);
+    };
+    let suggestion = sqlx::query_as::<_, QuarantineSuggestion>(
+        r#"
+        INSERT INTO cluster_quarantine_suggestions (cluster_id, reason, created_by)
+        VALUES ($1, $2, $3)
+        RETURNING id, cluster_id, reason, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(body.reason.trim())
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    crate::audit::insert_event(
+        &mut *tx,
+        Some(user.id),
+        labeling::QUARANTINE_SUGGEST_ACTION,
+        "cluster",
+        id,
+        Some(project_id),
+        json!({
+            "suggestion_id": suggestion.id,
+            "reason": suggestion.reason,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(suggestion)))
 }

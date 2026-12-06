@@ -14,6 +14,8 @@ use crate::triage;
 pub const PROMPT_VERSION: &str = "v1";
 pub const LABEL_MODEL_ACTION: &str = "triage.label.model";
 pub const LABEL_OVERRIDE_ACTION: &str = "triage.label.override";
+pub const DEFECT_CREATE_ACTION: &str = "triage.defect.create";
+pub const QUARANTINE_SUGGEST_ACTION: &str = "triage.quarantine.suggest";
 
 const SYSTEM: &str = "Label the failure cluster. JSON only: label \
 (product_bug|automation_issue|environment|flaky), confidence 0-1, evidence quotes from the text, \
@@ -39,6 +41,23 @@ pub enum SuggestedAction {
     CheckEnvironment,
     InvestigateFlake,
     None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum LabelSource {
+    Human,
+    Model,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum LabelStatus {
+    Labeled,
+    Pending,
+    Shadow,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
