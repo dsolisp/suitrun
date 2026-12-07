@@ -40,27 +40,19 @@ jobs:
 
 ### Inputs and outputs
 
-```yaml
-- uses: dsolisp/suitrun@v0.1.0
-  # Run even when the test step failed — that is when results matter most.
-  if: always()
-  with:
-    url: ${{ secrets.SUITRUN_URL }}
-    token: ${{ secrets.SUITRUN_TOKEN }}
-    project-id: ${{ secrets.SUITRUN_PROJECT_ID }}
-    format: junit          # or playwright
-    file: reports/junit.xml
-    # run-id: ...          # alternative to project-id
-    # strict: true         # default; fail on unmatched / ingest errors
-    # close-run: true      # default; enqueues triage
-    # cli-path: ...        # local executable; skips the download
-```
+**Required:** `url`, `token`, `format` (`junit` or `playwright`), `file`, and either `run-id` or `project-id`.
+
+**Optional:**
+
+| Input | Default | Notes |
+|-------|---------|--------|
+| `strict` | `true` | Fails the step on unmatched results or ingest errors |
+| `close-run` | `true` | Closes the run after import (enqueues triage) |
+| `cli-path` | _(empty)_ | Path to a local executable; skips the release download |
+
+**Outputs:** `run-id`, `matched`, `unmatched`.
 
 Each step uses a unique idempotency key: `gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION`.
-
-Inputs: `url`, `token`, `format`, `file`, and either `run-id` or `project-id`. Optional: `strict`, `close-run`, `cli-path`.
-
-Outputs: `run-id`, `matched`, `unmatched`.
 
 Full example workflow: [`.github/workflows/suitrun-results-example.yml`](../.github/workflows/suitrun-results-example.yml).
 
