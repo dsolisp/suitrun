@@ -1,44 +1,66 @@
 # CI integration
 
-Suitrun accepts automated results over HTTP with scoped API tokens. Typical flow:
+Suitrun accepts automated results over HTTP with scoped API tokens. Prefer the official GitHub Action; use `suitrun-cli` directly when you need more control.
 
-1. Create a scoped token
-2. Create (or reuse) a run that contains the cases you will execute
-3. Run your test suite and produce JUnit XML
-4. Import results with `suitrun-cli` (`--strict` fails on unmatched cases)
+## GitHub Action (recommended)
+
+Pin a published `v*` tag. The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. No `v*` release exists until you publish one (see `.github/workflows/release-cli.yml`). Example after `v0.1.0` is published:
+
+```yaml
+- uses: dsolisp/suitrun@v0.1.0
+  with:
+    url: ${{ secrets.SUITRUN_URL }}
+    token: ${{ secrets.SUITRUN_TOKEN }}
+    project-id: ${{ secrets.SUITRUN_PROJECT_ID }}
+    format: junit          # or playwright
+    file: reports/junit.xml
+    # run-id: ...          # alternative to project-id
+    # strict: true         # default
+    # close-run: true      # default; enqueues triage
+    # cli-path: ...        # local executable; skips the download
+```
+
+The action creates a run (when you pass `project-id`), imports the report, and optionally closes the run. Commit, branch, env, and attempt come from GitHub env when those flags are omitted. Each step uses a unique idempotency key: `gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION`.
+
+Inputs: `url`, `token`, `format`, `file`, and either `run-id` or `project-id`. Optional: `strict`, `close-run`, `cli-path`.
+
+Outputs: `run-id`, `matched`, `unmatched`.
+
+Full example workflow: [`.github/workflows/suitrun-results-example.yml`](../.github/workflows/suitrun-results-example.yml).
 
 ## 1. Create a CI token
 
-Log in once (or use an existing session token) and mint a long-lived API token:
+Get `suitrun-cli` from a published `v*` release asset, or build it with `cargo build -p suitrun-cli`. Log in once (or use an existing session token) and mint a long-lived API token:
 
 ```bash
 # Session token from POST /api/v1/auth/login
 export SESSION="$TOKEN"
 
-cargo run -p suitrun-cli -- auth create-token \
+suitrun-cli auth create-token \
   --url http://localhost:8080 \
   --token "$SESSION" \
   --name github-actions \
   --scopes results.write,runs.write,cases.read
 ```
 
-Store the returned `token` as `SUITRUN_TOKEN`. A token with only `results.write` can ingest results and cannot delete projects.
+Store the returned `token` as `SUITRUN_TOKEN`. A token with only `results.write` can ingest results and cannot delete projects. Creating/closing runs needs `runs.write`.
 
-## 2. Create a run
+## 2. Create a run (CLI)
 
 ```bash
-curl -sS -X POST "$SUITRUN_URL/api/v1/projects/$PROJECT_ID/runs" \
-  -H "Authorization: Bearer $SUITRUN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"ci-'"$(date +%Y%m%d)"'","include_all":true}'
+suitrun-cli runs create \
+  --url "$SUITRUN_URL" \
+  --token "$SUITRUN_TOKEN" \
+  --project-id "$PROJECT_ID" \
+  --name "ci-$(date +%Y%m%d)"
 ```
 
-Save the run `id` as `SUITRUN_RUN_ID`. Cases must exist with `external_key` values that match JUnit `classname.name`, or titles that match the testcase `name` (fallback).
+The create call includes every case in the project (`include_all: true`). Or pass an existing `--run-id` to the action / import commands. Cases must exist with `external_key` values that match JUnit `classname.name`, or titles that match the testcase `name` (fallback).
 
 ## 3. Import JUnit
 
 ```bash
-cargo run -p suitrun-cli -- results import-junit \
+suitrun-cli results import-junit \
   --url "$SUITRUN_URL" \
   --token "$SUITRUN_TOKEN" \
   --run-id "$SUITRUN_RUN_ID" \
@@ -49,13 +71,13 @@ cargo run -p suitrun-cli -- results import-junit \
 Dry-run returns `matched` / `unmatched` without writing. Then:
 
 ```bash
-cargo run -p suitrun-cli -- results import-junit \
+suitrun-cli results import-junit \
   --url "$SUITRUN_URL" \
   --token "$SUITRUN_TOKEN" \
   --run-id "$SUITRUN_RUN_ID" \
   --file target/surefire-reports/TEST.xml \
   --strict \
-  --idempotency-key "gha-$GITHUB_RUN_ID"
+  --idempotency-key "gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION"
 ```
 
 `--strict` exits non-zero if any result is unmatched or errored, or if an artifact upload fails. `Idempotency-Key` prevents double-ingest of the result rows on job retries (24h window). Artifact bytes are uploaded after that call. A retry that receives the stored bulk response skips a file when the same kind and sha256 are already on the result.
@@ -65,7 +87,7 @@ cargo run -p suitrun-cli -- results import-junit \
 Pass them explicitly, or let the CLI read GitHub Actions / GitLab / generic git variables (see [import-formats.md](import-formats.md)):
 
 ```bash
-cargo run -p suitrun-cli -- results import-junit \
+suitrun-cli results import-junit \
   --url "$SUITRUN_URL" \
   --token "$SUITRUN_TOKEN" \
   --run-id "$SUITRUN_RUN_ID" \
@@ -75,7 +97,7 @@ cargo run -p suitrun-cli -- results import-junit \
   --env ci \
   --attempt "$GITHUB_RUN_ATTEMPT" \
   --strict \
-  --idempotency-key "gha-$GITHUB_RUN_ID"
+  --idempotency-key "gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION"
 ```
 
 On GitHub Actions the same four values are picked up with the flags omitted. They are stored on each result row. JUnit `system-out` and `system-err` go to `raw_failure`, not to `comment`.
@@ -85,19 +107,19 @@ On GitHub Actions the same four values are picked up with the flags omitted. The
 ```bash
 npx playwright test --reporter=json > playwright-report.json
 
-cargo run -p suitrun-cli -- results import-playwright \
+suitrun-cli results import-playwright \
   --url "$SUITRUN_URL" \
   --token "$SUITRUN_TOKEN" \
   --run-id "$SUITRUN_RUN_ID" \
   --file playwright-report.json \
   --strict \
-  --idempotency-key "gha-$GITHUB_RUN_ID-pw"
+  --idempotency-key "gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION"
 ```
 
 Screenshots, traces, and videos referenced by the report are uploaded to `POST /api/v1/results/{id}/artifacts` (64 MiB). The bulk response includes `created_results[].result_id` for that. To attach a file to a result you already have:
 
 ```bash
-cargo run -p suitrun-cli -- results upload-artifact \
+suitrun-cli results upload-artifact \
   --url "$SUITRUN_URL" \
   --token "$SUITRUN_TOKEN" \
   --result-id "$RESULT_ID" \
@@ -121,19 +143,13 @@ Kinds: `screenshot`, `trace`, `video`, `log`, `other`, plus `baseline` / `actual
 
 Any runner that emits JUnit XML works (pytest, Jest, Playwright junit reporter, surefire). Playwright's JSON reporter is a separate command, `results import-playwright`, and is what carries traces and screenshots. For custom HTTP clients use `@suitrun/api-client` or the OpenAPI spec at `/api-docs/openapi.json` (Swagger UI: `/docs`). The bulk response field `created_results` lists `{index, result_id, key}` for rows that were inserted.
 
-## Example workflow
-
-See [`.github/workflows/suitrun-results-example.yml`](../.github/workflows/suitrun-results-example.yml).
-
 ## Close the run
 
-After ingest, close the run so Suitrun enqueues one `triage` job:
-
 ```bash
-curl -sS -X PUT "$SUITRUN_URL/api/v1/runs/$SUITRUN_RUN_ID" \
-  -H "Authorization: Bearer $SUITRUN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"status":"closed"}'
+suitrun-cli runs close \
+  --url "$SUITRUN_URL" \
+  --token "$SUITRUN_TOKEN" \
+  --run-id "$SUITRUN_RUN_ID"
 ```
 
-The job is processed by a separate worker process (`suitrun worker`), including the `worker` service in Docker Compose. Run it locally with `cargo run -p suitrun -- worker`. Details: [triage.md](triage.md). LLM labels: [local-ai.md](local-ai.md).
+The action does this when `close-run: true` (default). Closing enqueues triage; run `suitrun worker` so clusters and labels are processed. Details: [triage.md](triage.md). LLM labels: [local-ai.md](local-ai.md).

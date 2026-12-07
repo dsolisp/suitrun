@@ -24,9 +24,11 @@ fn parse_artifact_kind(s: &str) -> Result<ArtifactKind, String> {
 #[derive(Parser, Debug)]
 #[command(name = "suitrun-cli", about = "Suitrun CI helper CLI")]
 struct Cli {
-    #[arg(long, env = "SUITRUN_URL", global = true)]
+    // Clap 4 forbids required globals ("Global arguments cannot be required").
+    // Empty default keeps String + global; reject empty after parse.
+    #[arg(long, env = "SUITRUN_URL", global = true, default_value = "")]
     url: String,
-    #[arg(long, env = "SUITRUN_TOKEN", global = true)]
+    #[arg(long, env = "SUITRUN_TOKEN", global = true, default_value = "")]
     token: String,
     #[command(subcommand)]
     command: Commands,
@@ -43,6 +45,11 @@ enum Commands {
     Results {
         #[command(subcommand)]
         command: ResultsCmd,
+    },
+    /// Create / close runs (for CI actions)
+    Runs {
+        #[command(subcommand)]
+        command: RunsCmd,
     },
     /// Case import helpers
     Cases {
@@ -141,6 +148,22 @@ impl ContextArgs {
 }
 
 #[derive(Subcommand, Debug)]
+enum RunsCmd {
+    /// Create a run that includes every case in the project
+    Create {
+        #[arg(long)]
+        project_id: Uuid,
+        #[arg(long)]
+        name: String,
+    },
+    /// Mark a run closed (enqueues triage when the worker is running)
+    Close {
+        #[arg(long)]
+        run_id: Uuid,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum CasesCmd {
     /// Upload a TestRail CSV to the Suitrun import API
     ImportTestrailCsv {
@@ -166,6 +189,9 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    if cli.url.is_empty() || cli.token.is_empty() {
+        bail!("--url / SUITRUN_URL and --token / SUITRUN_TOKEN are required");
+    }
     let client = ApiClient::new(&cli.url, &cli.token);
     match cli.command {
         Commands::Auth {
@@ -196,6 +222,12 @@ async fn main() -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string(&body)?);
         }
+        Commands::Runs {
+            command: RunsCmd::Create { project_id, name },
+        } => runs_create(&client, project_id, &name).await?,
+        Commands::Runs {
+            command: RunsCmd::Close { run_id },
+        } => runs_close(&client, run_id).await?,
         Commands::Cases {
             command: CasesCmd::ImportTestrailCsv { project_id, file },
         } => import_testrail_csv(&client, project_id, &file).await?,
@@ -205,6 +237,41 @@ async fn main() -> Result<()> {
             run_id,
         } => recommend(&client, project_id, files, run_id).await?,
     }
+    Ok(())
+}
+
+async fn runs_create(client: &ApiClient, project_id: Uuid, name: &str) -> Result<()> {
+    let (status, body) = client
+        .post_json_text(
+            &format!("/api/v1/projects/{project_id}/runs"),
+            &serde_json::json!({
+                "name": name,
+                "include_all": true,
+            }),
+            &[],
+        )
+        .await
+        .context("POST /projects/.../runs")?;
+    if !status.is_success() {
+        bail!("create run failed ({status}): {body}");
+    }
+    println!("{body}");
+    Ok(())
+}
+
+async fn runs_close(client: &ApiClient, run_id: Uuid) -> Result<()> {
+    let (status, body) = client
+        .put_json_text(
+            &format!("/api/v1/runs/{run_id}"),
+            &serde_json::json!({ "status": "closed" }),
+            &[],
+        )
+        .await
+        .context("PUT /runs/...")?;
+    if !status.is_success() {
+        bail!("close run failed ({status}): {body}");
+    }
+    println!("{body}");
     Ok(())
 }
 

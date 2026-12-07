@@ -1,0 +1,151 @@
+name: Suitrun results
+description: Import JUnit or Playwright results into Suitrun via suitrun-cli
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  url:
+    description: Suitrun base URL (e.g. https://suitrun.example)
+    required: true
+  token:
+    description: Scoped API token (results.write, runs.write)
+    required: true
+  format:
+    description: Report format (`junit` or `playwright`)
+    required: true
+  file:
+    description: Path to the report file
+    required: true
+  run-id:
+    description: Existing run id. Provide this or project-id.
+    required: false
+    default: ""
+  project-id:
+    description: Project id used to create a run that includes all cases. Provide this or run-id.
+    required: false
+    default: ""
+  strict:
+    description: Fail when any result is unmatched or errored
+    required: false
+    default: "true"
+  close-run:
+    description: Close the run after import (enqueues triage)
+    required: false
+    default: "true"
+  cli-path:
+    description: Path to an executable suitrun-cli (skips downloading the release binary)
+    required: false
+    default: ""
+
+outputs:
+  run-id:
+    description: Run id used for the import
+    value: ${{ steps.import.outputs.run-id }}
+  matched:
+    description: Number of matched results from the bulk response
+    value: ${{ steps.import.outputs.matched }}
+  unmatched:
+    description: Number of unmatched results from the bulk response
+    value: ${{ steps.import.outputs.unmatched }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve suitrun-cli
+      id: cli
+      shell: bash
+      env:
+        INPUT_CLI_PATH: ${{ inputs.cli-path }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        set -euo pipefail
+        if [[ -n "${INPUT_CLI_PATH}" ]]; then
+          if [[ ! -x "${INPUT_CLI_PATH}" ]]; then
+            echo "::error::cli-path must be an executable file: ${INPUT_CLI_PATH}"
+            exit 1
+          fi
+          echo "path=${INPUT_CLI_PATH}" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        TAG="${ACTION_REF}"
+        if [[ -z "${TAG}" ]]; then
+          echo "::error::Cannot resolve action version (github.action_ref is empty). Pass cli-path, or use a released tag such as dsolisp/suitrun@v0.1.0."
+          exit 1
+        fi
+        DEST="${RUNNER_TEMP}/suitrun-cli"
+        ASSET="suitrun-cli-x86_64-unknown-linux-gnu"
+        URL="https://github.com/dsolisp/suitrun/releases/download/${TAG}/${ASSET}"
+        if ! curl -fsSL -o "${DEST}" "${URL}"; then
+          echo "::error::Failed to download ${URL}. Publish a release for tag ${TAG} (see .github/workflows/release-cli.yml), or pass cli-path."
+          exit 1
+        fi
+        chmod +x "${DEST}"
+        echo "path=${DEST}" >> "$GITHUB_OUTPUT"
+
+    - name: Import results
+      id: import
+      shell: bash
+      env:
+        SUITRUN_URL: ${{ inputs.url }}
+        SUITRUN_TOKEN: ${{ inputs.token }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FILE: ${{ inputs.file }}
+        INPUT_RUN_ID: ${{ inputs.run-id }}
+        INPUT_PROJECT_ID: ${{ inputs.project-id }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_CLOSE_RUN: ${{ inputs.close-run }}
+        CLI: ${{ steps.cli.outputs.path }}
+      run: |
+        set -euo pipefail
+        case "${INPUT_FORMAT}" in
+          junit|playwright) ;;
+          *) echo "::error::format must be junit or playwright"; exit 1 ;;
+        esac
+        test -f "${INPUT_FILE}"
+
+        if [[ -n "${INPUT_RUN_ID}" && -n "${INPUT_PROJECT_ID}" ]]; then
+          echo "::error::Provide only one of run-id or project-id"
+          exit 1
+        fi
+        if [[ -z "${INPUT_RUN_ID}" && -z "${INPUT_PROJECT_ID}" ]]; then
+          echo "::error::Provide run-id or project-id"
+          exit 1
+        fi
+
+        RUN_ID="${INPUT_RUN_ID}"
+        if [[ -z "${RUN_ID}" ]]; then
+          NAME="ci-${GITHUB_RUN_ID:-local}"
+          CREATE_JSON=$("${CLI}" runs create \
+            --project-id "${INPUT_PROJECT_ID}" \
+            --name "${NAME}")
+          RUN_ID=$(echo "${CREATE_JSON}" | jq -r .id)
+          test -n "${RUN_ID}" && [[ "${RUN_ID}" != "null" ]]
+        fi
+
+        IMPORT_SUB="import-junit"
+        if [[ "${INPUT_FORMAT}" == "playwright" ]]; then
+          IMPORT_SUB="import-playwright"
+        fi
+        STRICT_ARGS=()
+        if [[ "${INPUT_STRICT}" == "true" ]]; then
+          STRICT_ARGS+=(--strict)
+        fi
+        IDEMPOTENCY="gha-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${GITHUB_ACTION:-step}"
+        BODY=$("${CLI}" results "${IMPORT_SUB}" \
+          --run-id "${RUN_ID}" \
+          --file "${INPUT_FILE}" \
+          --idempotency-key "${IDEMPOTENCY}" \
+          "${STRICT_ARGS[@]}")
+        MATCHED=$(echo "${BODY}" | jq -r '.matched // 0')
+        UNMATCHED=$(echo "${BODY}" | jq -r '(.unmatched // []) | length')
+
+        if [[ "${INPUT_CLOSE_RUN}" == "true" ]]; then
+          "${CLI}" runs close --run-id "${RUN_ID}" >/dev/null
+        fi
+
+        {
+          echo "run-id=${RUN_ID}"
+          echo "matched=${MATCHED}"
+          echo "unmatched=${UNMATCHED}"
+        } >> "${GITHUB_OUTPUT}"

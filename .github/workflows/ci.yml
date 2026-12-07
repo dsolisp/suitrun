@@ -23,6 +23,13 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://suitrun:suitrun@localhost:5432/suitrun
+      SUITRUN_ENV: test
+      SUITRUN_BIND: 127.0.0.1:8080
+      SUITRUN_JWT_SECRET: ci-action-secret
+      SUITRUN_ATTACHMENT_DIR: /tmp/suitrun-attachments
+      SUITRUN_ADMIN_EMAIL: admin@suitrun.local
+      SUITRUN_ADMIN_PASSWORD: adminadmin
+      SUITRUN_URL: http://127.0.0.1:8080
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -41,6 +48,71 @@ jobs:
         run: |
           cargo run -p suitrun -- openapi --out /tmp/openapi.json
           diff -u openapi/openapi.json /tmp/openapi.json
+      - run: cargo build -p suitrun-cli
+      - name: Start API for action e2e
+        run: |
+          mkdir -p "$SUITRUN_ATTACHMENT_DIR"
+          cargo run -p suitrun -- serve &
+          for i in $(seq 1 60); do
+            curl -fsS "$SUITRUN_URL/api/v1/health" && exit 0
+            sleep 1
+          done
+          echo "API did not become healthy" >&2
+          exit 1
+      - name: Seed project, cases, and token
+        id: seed
+        run: |
+          set -euo pipefail
+          CLI=./target/debug/suitrun-cli
+          test -x "$CLI"
+          SESSION=$(curl -fsS -X POST "$SUITRUN_URL/api/v1/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d "{\"email\":\"$SUITRUN_ADMIN_EMAIL\",\"password\":\"$SUITRUN_ADMIN_PASSWORD\"}" \
+            | jq -r .token)
+          test -n "$SESSION" && [[ "$SESSION" != "null" ]]
+          PROJECT=$(curl -fsS -X POST "$SUITRUN_URL/api/v1/projects" \
+            -H "Authorization: Bearer $SESSION" \
+            -H 'Content-Type: application/json' \
+            -d '{"name":"Action CI","key":"ACI"}')
+          PROJECT_ID=$(echo "$PROJECT" | jq -r .id)
+          test -n "$PROJECT_ID" && [[ "$PROJECT_ID" != "null" ]]
+          FOLDER_ID=$(curl -fsS -H "Authorization: Bearer $SESSION" \
+            "$SUITRUN_URL/api/v1/projects/$PROJECT_ID/folders" | jq -r '.items[0].id')
+          test -n "$FOLDER_ID" && [[ "$FOLDER_ID" != "null" ]]
+          for title in "signs in" "rejects bad password" "skipped on ie"; do
+            curl -fsS -X POST "$SUITRUN_URL/api/v1/projects/$PROJECT_ID/cases" \
+              -H "Authorization: Bearer $SESSION" \
+              -H 'Content-Type: application/json' \
+              -d "{\"folder_id\":\"$FOLDER_ID\",\"title\":\"$title\",\"steps\":[{\"action\":\"go\",\"expected\":\"ok\"}]}" \
+              >/dev/null
+          done
+          TOKEN=$("$CLI" --url "$SUITRUN_URL" --token "$SESSION" auth create-token \
+            --name action-ci --scopes results.write,runs.write,cases.read | jq -r .token)
+          test -n "$TOKEN" && [[ "$TOKEN" != "null" ]]
+          echo "::add-mask::$TOKEN"
+          echo "project_id=$PROJECT_ID" >> "$GITHUB_OUTPUT"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+      - name: Run Suitrun action
+        id: report
+        uses: ./
+        with:
+          url: ${{ env.SUITRUN_URL }}
+          token: ${{ steps.seed.outputs.token }}
+          project-id: ${{ steps.seed.outputs.project_id }}
+          format: junit
+          file: crates/suitrun-cli/fixtures/junit-failure.xml
+          strict: "true"
+          close-run: "true"
+          cli-path: ${{ github.workspace }}/target/debug/suitrun-cli
+      - name: Assert action outputs
+        run: |
+          set -euo pipefail
+          test -n "${{ steps.report.outputs.run-id }}"
+          test "${{ steps.report.outputs.matched }}" = "3"
+          test "${{ steps.report.outputs.unmatched }}" = "0"
+          STATUS=$(curl -fsS -H "Authorization: Bearer ${{ steps.seed.outputs.token }}" \
+            "$SUITRUN_URL/api/v1/runs/${{ steps.report.outputs.run-id }}" | jq -r .status)
+          test "$STATUS" = "closed"
 
   web:
     runs-on: ubuntu-latest
