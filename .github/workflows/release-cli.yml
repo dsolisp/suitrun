@@ -1,0 +1,28 @@
+# Publish a linux amd64 suitrun-cli binary for the GitHub Action download path.
+# Tag example: cli-v0.1.0
+name: release-cli
+
+on:
+  push:
+    tags: ["cli-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build suitrun-cli
+        run: cargo build -p suitrun-cli --release
+      - name: Pack asset
+        run: |
+          cp target/release/suitrun-cli suitrun-cli-x86_64-unknown-linux-gnu
+          chmod +x suitrun-cli-x86_64-unknown-linux-gnu
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: suitrun-cli-x86_64-unknown-linux-gnu
+          generate_release_notes: true

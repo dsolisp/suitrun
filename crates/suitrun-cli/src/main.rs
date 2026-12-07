@@ -24,10 +24,12 @@ fn parse_artifact_kind(s: &str) -> Result<ArtifactKind, String> {
 #[derive(Parser, Debug)]
 #[command(name = "suitrun-cli", about = "Suitrun CI helper CLI")]
 struct Cli {
+    /// Base URL (or `SUITRUN_URL`). Global so it can follow the subcommand.
     #[arg(long, env = "SUITRUN_URL", global = true)]
-    url: String,
+    url: Option<String>,
+    /// Bearer token (or `SUITRUN_TOKEN`).
     #[arg(long, env = "SUITRUN_TOKEN", global = true)]
-    token: String,
+    token: Option<String>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -43,6 +45,11 @@ enum Commands {
     Results {
         #[command(subcommand)]
         command: ResultsCmd,
+    },
+    /// Create / close runs (for CI actions)
+    Runs {
+        #[command(subcommand)]
+        command: RunsCmd,
     },
     /// Case import helpers
     Cases {
@@ -141,6 +148,27 @@ impl ContextArgs {
 }
 
 #[derive(Subcommand, Debug)]
+enum RunsCmd {
+    /// Create a run that includes all project cases (or a named subset later)
+    Create {
+        #[arg(long)]
+        project_id: Uuid,
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        build_label: String,
+        /// Include every case in the project (default true).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        include_all: bool,
+    },
+    /// Mark a run closed (enqueues triage when the worker is running)
+    Close {
+        #[arg(long)]
+        run_id: Uuid,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum CasesCmd {
     /// Upload a TestRail CSV to the Suitrun import API
     ImportTestrailCsv {
@@ -166,7 +194,9 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let client = ApiClient::new(&cli.url, &cli.token);
+    let url = require_flag(cli.url, "--url / SUITRUN_URL")?;
+    let token = require_flag(cli.token, "--token / SUITRUN_TOKEN")?;
+    let client = ApiClient::new(&url, &token);
     match cli.command {
         Commands::Auth {
             command: AuthCmd::CreateToken { name, scopes },
@@ -196,6 +226,18 @@ async fn main() -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string(&body)?);
         }
+        Commands::Runs {
+            command:
+                RunsCmd::Create {
+                    project_id,
+                    name,
+                    build_label,
+                    include_all,
+                },
+        } => runs_create(&client, project_id, &name, &build_label, include_all).await?,
+        Commands::Runs {
+            command: RunsCmd::Close { run_id },
+        } => runs_close(&client, run_id).await?,
         Commands::Cases {
             command: CasesCmd::ImportTestrailCsv { project_id, file },
         } => import_testrail_csv(&client, project_id, &file).await?,
@@ -205,6 +247,54 @@ async fn main() -> Result<()> {
             run_id,
         } => recommend(&client, project_id, files, run_id).await?,
     }
+    Ok(())
+}
+
+fn require_flag(value: Option<String>, name: &str) -> Result<String> {
+    value
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("missing {name}"))
+}
+
+async fn runs_create(
+    client: &ApiClient,
+    project_id: Uuid,
+    name: &str,
+    build_label: &str,
+    include_all: bool,
+) -> Result<()> {
+    let (status, body) = client
+        .post_json_text(
+            &format!("/api/v1/projects/{project_id}/runs"),
+            &serde_json::json!({
+                "name": name,
+                "build_label": build_label,
+                "include_all": include_all,
+            }),
+            &[],
+        )
+        .await
+        .context("POST /projects/.../runs")?;
+    if !status.is_success() {
+        bail!("create run failed ({status}): {body}");
+    }
+    println!("{body}");
+    Ok(())
+}
+
+async fn runs_close(client: &ApiClient, run_id: Uuid) -> Result<()> {
+    let (status, body) = client
+        .put_json_text(
+            &format!("/api/v1/runs/{run_id}"),
+            &serde_json::json!({ "status": "closed" }),
+            &[],
+        )
+        .await
+        .context("PUT /runs/...")?;
+    if !status.is_success() {
+        bail!("close run failed ({status}): {body}");
+    }
+    println!("{body}");
     Ok(())
 }
 

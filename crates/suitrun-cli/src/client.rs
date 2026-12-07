@@ -47,7 +47,26 @@ impl ApiClient {
         body: &impl Serialize,
         headers: &[(&str, &str)],
     ) -> Result<(StatusCode, String)> {
-        let mut req = self.request(Method::POST, path).json(body);
+        self.send_json(Method::POST, path, body, headers).await
+    }
+
+    pub async fn put_json_text(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        headers: &[(&str, &str)],
+    ) -> Result<(StatusCode, String)> {
+        self.send_json(Method::PUT, path, body, headers).await
+    }
+
+    async fn send_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: &impl Serialize,
+        headers: &[(&str, &str)],
+    ) -> Result<(StatusCode, String)> {
+        let mut req = self.request(method, path).json(body);
         for (name, value) in headers {
             req = req.header(*name, *value);
         }
