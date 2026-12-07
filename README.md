@@ -101,6 +101,7 @@ Inputs, outputs, and the CLI path: [`docs/ci-integration.md`](docs/ci-integratio
 | Guide | Topic |
 |-------|--------|
 | [Getting started](docs/getting-started.md) | First project, cases, run |
+| [Deployment](docs/deployment.md) | Production compose + Caddy HTTPS (PQ KEX) |
 | [CI integration](docs/ci-integration.md) | GitHub Action, tokens, JUnit / Playwright |
 | [Import formats](docs/import-formats.md) | JUnit mapping, dry-run / strict |
 | [Triage](docs/triage.md) | Clusters, labels, override, flake |

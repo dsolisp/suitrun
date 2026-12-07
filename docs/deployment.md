@@ -1,0 +1,77 @@
+# Production deployment
+
+Suitrun listens on plain HTTP. Put [Caddy](https://caddyserver.com/) in front for automatic HTTPS. This guide uses the repo’s `docker compose` stack plus one override that adds Caddy and production secrets.
+
+## Quick start
+
+1. Point a DNS A/AAAA record for your hostname at the host (needed for ACME).
+2. Export secrets (do not commit them):
+
+```bash
+export SUITRUN_DOMAIN=suitrun.example
+export SUITRUN_PUBLIC_URL=https://suitrun.example
+export SUITRUN_ADMIN_PASSWORD='choose-a-long-password'
+export SUITRUN_JWT_SECRET='choose-a-long-secret'
+export POSTGRES_PASSWORD='choose-a-db-password'
+```
+
+3. Start:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+```
+
+4. Open `https://$SUITRUN_DOMAIN` and sign in with `SUITRUN_ADMIN_EMAIL` (default `admin@suitrun.local`) and your admin password.
+
+The override keeps `db`, `app`, and `worker` from `docker-compose.yml`, stops publishing Postgres/`app` ports on the host, and adds Caddy on 80/443. The **worker** service must stay running: closing a run enqueues triage jobs that only the worker claims.
+
+Backups: [`backup-restore.md`](backup-restore.md).
+
+## Required settings
+
+Verified against `crates/suitrun-server/src/config.rs`:
+
+| Variable | Production requirement |
+|----------|------------------------|
+| `SUITRUN_ENV` | Not `dev` / `test`. The override sets `production`. Outside `dev`/`test`, `suitrun serve` refuses a default or short admin password and a default JWT secret. |
+| `SUITRUN_ADMIN_PASSWORD` | Non-default, at least 12 characters (not `adminadmin`). |
+| `SUITRUN_JWT_SECRET` | Non-default (not `dev-only-change-me-suitrun-secret` / `change-me-in-production`). |
+| `SUITRUN_PUBLIC_URL` | Public `https://…` base URL (no trailing slash). Required for OIDC callbacks; set it to the same origin users and CI reach. |
+| `POSTGRES_PASSWORD` | Replaces the compose default `suitrun` password; wired into `DATABASE_URL` for `app` and `worker`. |
+| `SUITRUN_DOMAIN` | Hostname Caddy uses for ACME certificates (usually the host part of `SUITRUN_PUBLIC_URL`). |
+
+Optional OIDC: [`saml-oidc.md`](saml-oidc.md). CI reporting: [`ci-integration.md`](ci-integration.md).
+
+## Post-quantum TLS (Caddy)
+
+Caddy **2.10.0 and later** enable the hybrid group `X25519MLKEM768` by default for TLS 1.3 client connections. That comes from Go 1.24 `crypto/tls`; Caddy’s default curve list is `X25519MLKEM768`, `X25519`, and `P-256` ([Caddy v2.10.0 release notes](https://github.com/caddyserver/caddy/releases/tag/v2.10.0), [`defaultCurves` in caddytls](https://github.com/caddyserver/caddy/blob/v2.10.0/modules/caddytls/values.go)).
+
+`docker-compose.prod.yml` pins `caddy:2.10.0` so that default is guaranteed. Leave the Caddyfile `curves` option unset. Setting `curves` without `x25519mlkem768` replaces the defaults and turns the hybrid group off.
+
+### Confirm the negotiated group
+
+With OpenSSL 3.5+ (or another client that offers the hybrid group):
+
+```bash
+openssl s_client -connect "$SUITRUN_DOMAIN:443" -servername "$SUITRUN_DOMAIN" \
+  -groups X25519MLKEM768 -tls1_3 </dev/null 2>/dev/null | grep -i group
+```
+
+Expect a line naming `X25519MLKEM768`. Chromium’s security panel for the site also shows the key exchange when the browser negotiated the hybrid group.
+
+Clients that do not offer `X25519MLKEM768` still fall back to classical `X25519` or `P-256`.
+
+## Security notes
+
+**Quantum-resistant in Suitrun itself (algorithm choice, not a formal PQ claim):**
+
+- Passwords: Argon2 (`auth.rs`).
+- Session and API token storage: SHA-256 hashes of random tokens (`hash_token`).
+- Webhook delivery signatures: HMAC-SHA256 (`webhooks.rs`).
+
+**Depends on how you deploy:**
+
+- Browser and CI TLS terminate at the reverse proxy. With Caddy ≥ 2.10.0 as above, hybrid PQ key exchange is available by default.
+- OIDC ID tokens are signed by the IdP (typically RSA or ECDSA). Suitrun verifies them via JWKS; the strength of those signatures is the IdP’s choice.
+
+**Still classical until [#68](https://github.com/dsolisp/suitrun/issues/68):** outbound HTTPS from the Suitrun server and CLI (`reqwest` / rustls) does not yet negotiate `X25519MLKEM768`.
