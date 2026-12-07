@@ -20,8 +20,6 @@ Pin a published `v*` tag. The action downloads the `suitrun-cli` linux amd64 ass
     # cli-path: ...        # local executable; skips the download
 ```
 
-A moving major tag such as `@v1` works the same way once you publish a `v1` / `v1.x` release with the CLI asset.
-
 The action creates a run (when you pass `project-id`), imports the report, and optionally closes the run. Commit, branch, env, and attempt come from GitHub env when those flags are omitted. Each step uses a unique idempotency key: `gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION`.
 
 Inputs: `url`, `token`, `format`, `file`, and either `run-id` or `project-id`. Optional: `strict`, `close-run`, `cli-path`.
@@ -32,12 +30,13 @@ Full example workflow: [`.github/workflows/suitrun-results-example.yml`](../.git
 
 ## 1. Create a CI token
 
-Log in once (or use an existing session token) and mint a long-lived API token:
+Get `suitrun-cli` from a published `v*` release asset, or build it with `cargo build -p suitrun-cli`. Log in once (or use an existing session token) and mint a long-lived API token:
 
 ```bash
+# Session token from POST /api/v1/auth/login
 export SESSION="$TOKEN"
 
-cargo run -p suitrun-cli -- auth create-token \
+suitrun-cli auth create-token \
   --url http://localhost:8080 \
   --token "$SESSION" \
   --name github-actions \

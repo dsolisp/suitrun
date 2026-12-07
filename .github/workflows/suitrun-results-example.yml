@@ -17,6 +17,7 @@ jobs:
           <testsuite name="example" tests="1">
             <testcase classname="demo" name="smoke" time="0.01">
               <failure message="expected banner" type="AssertionError"><![CDATA[at demo.spec.js:10]]></failure>
+              <system-out>rendered home</system-out>
             </testcase>
           </testsuite>
           XML

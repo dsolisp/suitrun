@@ -95,23 +95,7 @@ Open [http://localhost:8080](http://localhost:8080).
 | [SAML / OIDC](docs/saml-oidc.md) | IdP wiring |
 | [Backup / restore](docs/backup-restore.md) | Postgres + attachments |
 
-### Report CI results (GitHub Action)
-
-Pin a published `v*` tag (for example `@v0.1.0` once that release exists):
-
-```yaml
-- uses: dsolisp/suitrun@v0.1.0
-  with:
-    url: ${{ secrets.SUITRUN_URL }}
-    token: ${{ secrets.SUITRUN_TOKEN }}
-    project-id: ${{ secrets.SUITRUN_PROJECT_ID }}
-    format: junit
-    file: reports/junit.xml
-```
-
-Details and CLI fallback: [`docs/ci-integration.md`](docs/ci-integration.md). Example: [`.github/workflows/suitrun-results-example.yml`](.github/workflows/suitrun-results-example.yml).
-
-OpenAPI: [`openapi/openapi.json`](openapi/openapi.json). TypeScript client: [`packages/api-client`](packages/api-client).
+OpenAPI: [`openapi/openapi.json`](openapi/openapi.json). TypeScript client: [`packages/api-client`](packages/api-client). Example workflow: [`.github/workflows/suitrun-results-example.yml`](.github/workflows/suitrun-results-example.yml).
 
 Local development (Rust 1.85+, Node 22+, Postgres 16+):
 
