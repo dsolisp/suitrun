@@ -55,7 +55,7 @@ struct TokenForm {
     code: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct IdClaims {
     iss: String,
     sub: String,
@@ -100,10 +100,14 @@ fn sign_id_token(state: &IdpState, claims: &IdClaims, tamper: bool) -> String {
     if !tamper {
         return token;
     }
-    // Replace the signature segment entirely so JWKS verification always fails.
+    // Keep header + signature; swap in a well-formed payload with a forged claim.
+    // Decode fails only at JWKS signature verification, not at base64/JWT parse.
     let (head, rest) = token.split_once('.').expect("jwt header");
-    let (payload, _) = rest.split_once('.').expect("jwt payload");
-    format!("{head}.{payload}.not-a-valid-signature")
+    let (_, sig) = rest.split_once('.').expect("jwt payload");
+    let mut forged = claims.clone();
+    forged.sub = "forged-subject".into();
+    let forged_payload = b64url(serde_json::to_vec(&forged).expect("claims json").as_slice());
+    format!("{head}.{forged_payload}.{sig}")
 }
 
 async fn discovery(State(s): State<IdpState>) -> Json<Value> {
