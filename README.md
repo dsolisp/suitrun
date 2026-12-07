@@ -52,7 +52,7 @@ Open [http://localhost:8080](http://localhost:8080).
 
 ### Report results from CI
 
-The action needs a running Suitrun server reachable from the runner (it only ships the CLI client): [`docs/ci-integration.md`](docs/ci-integration.md).
+The action only ships the CLI client, so it needs a running Suitrun server that the runner can reach. See [`docs/ci-integration.md`](docs/ci-integration.md#prerequisite).
 
 ```yaml
 - name: Report to Suitrun
