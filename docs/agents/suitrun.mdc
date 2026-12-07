@@ -1,0 +1,25 @@
+---
+description: Suitrun MCP flows for triage, flake hunt, and PR test selection
+alwaysApply: false
+---
+
+# Suitrun
+
+Use the Suitrun MCP server (`/api/v1/mcp`). Prefer tools over inventing HTTP calls.
+
+## Why did this run fail?
+
+1. `triage_run` for the run record plus clusters (effective labels, evidence, flake stats).
+2. Optional: `similar_failures` on a cluster id when AI embeddings are on.
+3. Draft only: `suggest_cluster_label` / `suggest_cluster_defect` / `suggest_cluster_quarantine`. Never treat drafts as approved.
+
+## What is flaky in this project?
+
+1. `flaky_tests` with `project_id`.
+2. Summarize candidates; do not quarantine without a human. Draft with `suggest_cluster_quarantine` if asked.
+
+## Which tests should I run for this diff?
+
+1. Collect changed file paths.
+2. `recommend_cases_for_diff` with `project_id` + `changed_files` (optional `run_id` for recall).
+3. Present ranked cases and reasons; do not invent coverage beyond the tool output.

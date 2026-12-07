@@ -364,27 +364,22 @@ async fn resolve_test_id(
     Ok(None)
 }
 
-#[utoipa::path(post, path = "/api/v1/runs/{id}/results/bulk", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id")), request_body = BulkResults,
-    responses( (status = 200, description = "Bulk ingest summary", body = BulkIngestResponse), (status = 409, description = "Idempotency conflict", body = crate::error::ErrorBody) ))]
-pub(crate) async fn bulk_ingest_results(
-    State(state): State<AppState>,
-    user: ResultsEdit,
-    Path(run_id): Path<Uuid>,
-    headers: axum::http::HeaderMap,
-    Json(body): Json<BulkResults>,
-) -> AppResult<Json<BulkIngestResponse>> {
+/// Shared bulk ingest used by REST and MCP `report_results`.
+pub async fn ingest_bulk(
+    state: &AppState,
+    user: &crate::auth::AuthUser,
+    run_id: Uuid,
+    body: BulkResults,
+    idem_key: Option<&str>,
+) -> AppResult<BulkIngestResponse> {
     let body_hash = {
         let mut hasher = Sha256::new();
         hasher.update(serde_json::to_vec(&body).unwrap_or_default());
         hex::encode(hasher.finalize())
     };
     let route = format!("POST /runs/{run_id}/results/bulk");
-    let idem_key = headers
-        .get("Idempotency-Key")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
 
-    if let Some(ref key) = idem_key {
+    if let Some(key) = idem_key {
         let existing: Option<IdempotencyRow> = sqlx::query_as(
             r#"
             SELECT body_hash, response, created_at FROM idempotency_keys
@@ -416,13 +411,13 @@ pub(crate) async fn bulk_ingest_results(
                     "Idempotency-Key reused with different body".into(),
                 ));
             } else {
-                let parsed: BulkIngestResponse = serde_json::from_value(response)
-                    .map_err(|e| AppError::Anyhow(anyhow::anyhow!("idempotency response: {e}")))?;
-                return Ok(Json(parsed));
+                return serde_json::from_value(response)
+                    .map_err(|e| AppError::Anyhow(anyhow::anyhow!("idempotency response: {e}")));
             }
         }
     }
 
+    let reporter = ResultsEdit(user.clone());
     let mut created = 0usize;
     let mut matched = 0usize;
     let mut unmatched = Vec::new();
@@ -430,7 +425,7 @@ pub(crate) async fn bulk_ingest_results(
     let mut created_results = Vec::new();
 
     for (idx, item) in body.results.iter().enumerate() {
-        match resolve_test_id(&state, run_id, item).await {
+        match resolve_test_id(state, run_id, item).await {
             Ok(Some((test_id, key))) => {
                 matched += 1;
                 if body.dry_run {
@@ -438,7 +433,7 @@ pub(crate) async fn bulk_ingest_results(
                 }
                 match create_result(
                     State(state.clone()),
-                    user.clone(),
+                    reporter.clone(),
                     Path(test_id),
                     Json(CreateResult {
                         status: item.status.clone(),
@@ -490,7 +485,7 @@ pub(crate) async fn bulk_ingest_results(
         created_results,
     };
 
-    if let Some(ref key) = idem_key {
+    if let Some(key) = idem_key {
         if !body.dry_run {
             let response_value = serde_json::to_value(&response)
                 .map_err(|e| AppError::Anyhow(anyhow::anyhow!("idempotency encode: {e}")))?;
@@ -514,7 +509,22 @@ pub(crate) async fn bulk_ingest_results(
         }
     }
 
-    Ok(Json(response))
+    Ok(response)
+}
+
+#[utoipa::path(post, path = "/api/v1/runs/{id}/results/bulk", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id")), request_body = BulkResults,
+    responses( (status = 200, description = "Bulk ingest summary", body = BulkIngestResponse), (status = 409, description = "Idempotency conflict", body = crate::error::ErrorBody) ))]
+pub(crate) async fn bulk_ingest_results(
+    State(state): State<AppState>,
+    user: ResultsEdit,
+    Path(run_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<BulkResults>,
+) -> AppResult<Json<BulkIngestResponse>> {
+    let idem_key = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok());
+    Ok(Json(
+        ingest_bulk(&state, &user, run_id, body, idem_key).await?,
+    ))
 }
 
 pub(crate) fn parse_artifact_kind(raw: &str) -> AppResult<&'static str> {

@@ -163,6 +163,9 @@ const resources = {
           'This only records a recommendation. Failing tests stay failed and visible.',
         quarantineRecorded: 'Quarantine suggestion',
         defect: 'Defect',
+        defectSuggestion: 'Defect draft',
+        defectSuggestionNote:
+          'Agent draft only — use Create defect to record an approved link.',
         label: 'Label',
         reasonOptional: 'Reason (optional)',
         flakeCandidate: 'flaky candidate',

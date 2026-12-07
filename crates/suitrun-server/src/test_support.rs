@@ -89,17 +89,39 @@ pub async fn mcp_post(
     app: &Router,
     token: &str,
     method: &str,
+    params: Value,
+    id: i64,
+) -> (StatusCode, Value) {
+    let tool_name = params
+        .get("name")
+        .and_then(|n| n.as_str())
+        .map(str::to_owned);
+    mcp_post_raw(
+        app,
+        token,
+        method,
+        params,
+        id,
+        Some(method),
+        tool_name.as_deref(),
+    )
+    .await
+}
+
+/// Like [`mcp_post`], but allows omitting or spoofing `Mcp-Method` / `Mcp-Name`.
+pub async fn mcp_post_raw(
+    app: &Router,
+    token: &str,
+    method: &str,
     mut params: Value,
     id: i64,
+    header_method: Option<&str>,
+    header_name: Option<&str>,
 ) -> (StatusCode, Value) {
     params["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {}
     });
-    let tool_name = params
-        .get("name")
-        .and_then(|n| n.as_str())
-        .map(str::to_owned);
     let body = json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -115,9 +137,11 @@ pub async fn mcp_post(
         "application/json, text/event-stream".parse().unwrap(),
     );
     headers.insert("mcp-protocol-version", "2026-07-28".parse().unwrap());
-    headers.insert("mcp-method", method.parse().unwrap());
-    if let Some(name) = tool_name {
-        headers.insert("mcp-name", name.parse().unwrap());
+    if let Some(m) = header_method {
+        headers.insert("mcp-method", m.parse().unwrap());
+    }
+    if let Some(n) = header_name {
+        headers.insert("mcp-name", n.parse().unwrap());
     }
     send(app, req).await
 }

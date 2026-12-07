@@ -115,6 +115,27 @@ export function ClusterDetailPanel({ runId, clusterId }: Props) {
         </Card>
       ) : null}
 
+      {!detail.defect && detail.defect_suggestion ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('triage.defectSuggestion')}</CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm">
+            <a
+              href={detail.defect_suggestion.url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-accent hover:underline"
+            >
+              {detail.defect_suggestion.title || detail.defect_suggestion.url}
+            </a>
+            <p className="mt-1 text-xs text-fg-muted">
+              {t('triage.defectSuggestionNote')}
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
       {detail.quarantine ? (
         <Card>
           <CardHeader>

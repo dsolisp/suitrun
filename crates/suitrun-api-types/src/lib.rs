@@ -9,6 +9,7 @@ pub const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 /// Failure payload as reported by the runner, separate from the human `comment`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RawFailure {
     /// Exception or assertion type, for example `AssertionError`.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -35,6 +36,7 @@ impl RawFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BulkResultItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_id: Option<Uuid>,
@@ -65,6 +67,7 @@ pub struct BulkResultItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BulkResults {
     #[serde(default)]
     pub dry_run: bool,
