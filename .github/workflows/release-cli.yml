@@ -24,5 +24,6 @@ jobs:
           chmod +x suitrun-cli-x86_64-unknown-linux-gnu
       - uses: softprops/action-gh-release@v2
         with:
+          body: Asset is the suitrun-cli HTTP client for the GitHub Action, not the Suitrun server.
           files: suitrun-cli-x86_64-unknown-linux-gnu
           generate_release_notes: true

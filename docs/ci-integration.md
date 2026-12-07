@@ -4,6 +4,10 @@ Suitrun accepts automated results over HTTP with scoped API tokens. Prefer the o
 
 ## GitHub Action (recommended)
 
+### Prerequisite
+
+The action only ships `suitrun-cli`, the HTTP client. It does not run Suitrun. You need a running Suitrun server ([Getting started](getting-started.md): `docker compose up --build`) at a URL that GitHub runners can reach. GitHub-hosted runners cannot use `localhost`. Deploy the server somewhere reachable (a VPS or internal host); to try it out, expose a local server with a tunnel (for example `cloudflared tunnel --url http://localhost:8080`); or use a self-hosted runner on the same machine. Closing the run needs the `worker` running for triage — Docker Compose already includes it.
+
 Pin a published `v*` tag (for example `@v0.1.0`). The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. Releases are published by `.github/workflows/release-cli.yml` on `v*` tags.
 
 ### Basic use case
