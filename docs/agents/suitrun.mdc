@@ -9,10 +9,9 @@ Use the Suitrun MCP server (`/api/v1/mcp`). Prefer tools over inventing HTTP cal
 
 ## Why did this run fail?
 
-1. `get_run` with the run id.
-2. `triage_run` for the run record plus clusters (effective labels, evidence, flake stats).
-3. Optional: `similar_failures` on a cluster id when AI embeddings are on.
-4. Draft only: `suggest_cluster_label` / `suggest_cluster_defect` / `suggest_cluster_quarantine`. Never treat drafts as approved.
+1. `triage_run` for the run record plus clusters (effective labels, evidence, flake stats).
+2. Optional: `similar_failures` on a cluster id when AI embeddings are on.
+3. Draft only: `suggest_cluster_label` / `suggest_cluster_defect` / `suggest_cluster_quarantine`. Never treat drafts as approved.
 
 ## What is flaky in this project?
 

@@ -425,10 +425,23 @@ pub struct ClusterDetail {
 }
 
 /// Shared URL check for approved defects and draft suggestions.
+/// Absolute `http`/`https` only — rejects `javascript:`, `data:`, relatives, etc.
 pub(crate) fn defect_url(url: &str) -> AppResult<&str> {
     let url = url.trim();
     if url.is_empty() {
         return Err(AppError::BadRequest("url is required".into()));
+    }
+    let parsed = url::Url::parse(url)
+        .map_err(|e| AppError::BadRequest(format!("invalid defect url: {e}")))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(AppError::BadRequest(
+            "defect url must use http or https".into(),
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(AppError::BadRequest(
+            "defect url must be an absolute http(s) URL".into(),
+        ));
     }
     Ok(url)
 }

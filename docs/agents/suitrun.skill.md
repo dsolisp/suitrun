@@ -10,7 +10,7 @@ Connect with a bearer token that includes the scopes you need (`cases.read` mini
 ## Why did this run fail?
 
 ```
-get_run → triage_run → (optional) similar_failures → draft suggests only
+triage_run → (optional) similar_failures → draft suggests only
 ```
 
 Use `triage_run` for the run plus its clusters (effective label, evidence, flake stats). Propose labels/defects/quarantine only as drafts (`suggest_cluster_*`); a person approves in the UI/API.

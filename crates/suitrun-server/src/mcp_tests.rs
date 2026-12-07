@@ -291,6 +291,68 @@ db_test!(mcp_write_tools_and_scope_403, |pool, dir| {
     assert_eq!(st, StatusCode::OK, "{ok_read}");
 });
 
+db_test!(defect_url_rejects_non_http_on_rest_and_mcp, |pool, dir| {
+    let (_state, app, session) = boot(pool.clone(), &dir, AiConfig::default()).await;
+    let run_id = seed_failed_run(&app, &session).await;
+    triage::triage_run(&pool, run_id).await.unwrap();
+    let cluster_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1 LIMIT 1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let write_token = mint_scoped_token(
+        &app,
+        &session,
+        &["cases.read", "cases.write", "results.write", "runs.write"],
+    )
+    .await;
+
+    let (st, rest) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/clusters/{cluster_id}/defects"),
+            &session,
+            Some(r#"{"url":"javascript:alert(1)","title":"xss"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{rest}");
+
+    let (st, mcp) = mcp_post(
+        &app,
+        &write_token,
+        "tools/call",
+        json!({
+            "name": "suggest_cluster_defect",
+            "arguments": {
+                "cluster_id": cluster_id,
+                "url": "javascript:alert(1)",
+                "title": "xss"
+            }
+        }),
+        1,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{mcp}");
+    assert_eq!(mcp["error"]["code"], -32602, "{mcp}");
+    assert!(
+        mcp["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("http or https"),
+        "{mcp}"
+    );
+    let drafts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cluster_defect_suggestions WHERE cluster_id = $1")
+            .bind(cluster_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(drafts, 0);
+});
+
 db_test!(
     mcp_rejects_missing_or_mismatched_tool_headers,
     |pool, dir| {
