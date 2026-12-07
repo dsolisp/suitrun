@@ -298,6 +298,7 @@ async fn oidc_happy_path(pool: sqlx::PgPool) {
     assert!(auth_url.contains("/authorize?"));
 
     let auth_q = parse_query(&auth_url);
+    suitrun::tls::ensure_crypto_provider();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()

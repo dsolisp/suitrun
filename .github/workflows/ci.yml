@@ -36,6 +36,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install aws-lc-rs build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-machete
@@ -43,6 +45,19 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo machete
       - run: cargo test -p suitrun -p suitrun-cli -- --nocapture
+      - name: Confirm ring is not on the rustls path
+        run: |
+          set -euo pipefail
+          if ! cargo tree -i ring > /tmp/ring-tree.txt 2>&1; then
+            echo "no crate depends on ring (ok)"
+            exit 0
+          fi
+          cat /tmp/ring-tree.txt
+          if grep -q 'rustls v' /tmp/ring-tree.txt; then
+            echo "ring still reaches rustls" >&2
+            exit 1
+          fi
+          echo "ring remains only for non-rustls deps (e.g. test crates)"
       - run: cargo run -p suitrun -- migrate
       - name: OpenAPI drift check
         run: |

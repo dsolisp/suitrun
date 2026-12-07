@@ -18,6 +18,7 @@ pub mod openapi;
 pub mod recommend;
 pub mod scopes;
 pub mod state;
+pub mod tls;
 pub mod triage;
 pub mod visual;
 pub mod webhooks;

@@ -66,6 +66,7 @@ fn oidc_settings(state: &AppState) -> AppResult<OidcSettings<'_>> {
 }
 
 fn http_client() -> AppResult<reqwest::Client> {
+    crate::tls::ensure_crypto_provider();
     reqwest::ClientBuilder::new()
         .redirect(reqwest::redirect::Policy::none())
         .build()

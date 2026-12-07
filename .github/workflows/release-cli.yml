@@ -16,8 +16,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Install aws-lc-rs build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang
       - name: Build suitrun-cli
         run: cargo build -p suitrun-cli --release
+      - name: Smoke-run release binary
+        run: ./target/release/suitrun-cli --help
       - name: Pack asset
         run: |
           cp target/release/suitrun-cli suitrun-cli-x86_64-unknown-linux-gnu
