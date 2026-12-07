@@ -111,12 +111,6 @@ impl Config {
         self.oidc_issuer.is_some() && self.oidc_client_id.is_some() && self.public_url.is_some()
     }
 
-    pub fn oidc_redirect_url(&self) -> Option<String> {
-        self.public_url
-            .as_ref()
-            .map(|base| format!("{base}/api/v1/auth/oidc/callback"))
-    }
-
     /// Call from `serve` only. Defaults are allowed when `SUITRUN_ENV` is `dev` or `test`.
     pub fn validate_for_serve(&self) -> anyhow::Result<()> {
         check_serve_secrets(
