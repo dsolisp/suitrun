@@ -216,9 +216,10 @@ pub(crate) async fn list_users(
 #[utoipa::path(get, path = "/api/v1/integrations/oidc", tag = "integrations", responses((status = 200, description = "OIDC status JSON")))]
 pub(crate) async fn oidc_status(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
-        "enabled": state.config.oidc_issuer.is_some() && state.config.oidc_client_id.is_some(),
+        "enabled": state.config.oidc_enabled(),
         "issuer": state.config.oidc_issuer,
         "client_id": state.config.oidc_client_id,
+        "login_path": "/api/v1/auth/oidc/login",
     }))
 }
 

@@ -13,6 +13,7 @@ pub mod imports;
 pub mod jobs;
 pub mod labeling;
 pub mod mcp;
+pub mod oidc;
 pub mod openapi;
 pub mod recommend;
 pub mod scopes;
