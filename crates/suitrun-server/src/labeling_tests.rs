@@ -229,7 +229,10 @@ db_test!(triage_defect_quarantine_and_detail, |pool, dir| {
         .is_some());
     assert!(detail["members"].as_array().unwrap()[0]["raw_failure"].is_object());
     assert_eq!(detail["defect"]["url"], "https://bugs.example/1");
-    assert_eq!(detail["defect_suggestion"]["url"], "https://bugs.example/draft");
+    assert_eq!(
+        detail["defect_suggestion"]["url"],
+        "https://bugs.example/draft"
+    );
     assert_eq!(detail["quarantine"]["reason"], "flake candidate");
 
     let failed: i64 = sqlx::query_scalar(
