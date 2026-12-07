@@ -116,6 +116,8 @@ pub(crate) enum AdapterError {
     Decode(#[from] serde_json::Error),
     #[error("ai response missing content")]
     MissingContent,
+    #[error("embedding dim {got}: expected {expected}")]
+    BadEmbeddingDim { got: usize, expected: usize },
     #[error(transparent)]
     Invalid(#[from] ValidateError),
     #[error(transparent)]
@@ -128,25 +130,17 @@ impl From<AdapterError> for AppError {
     }
 }
 
-/// OpenAI-compatible chat/completions. `user` is the message `content` value
-/// (string for text, or a multimodal content-part array for vision).
-pub(crate) async fn chat_json<T: DeserializeOwned>(
+/// Shared OpenAI-compatible POST: timeout, optional bearer, status + body check.
+pub(crate) async fn post_json(
     http: &reqwest::Client,
     ai: &AiConfig,
-    system: &str,
-    user: Value,
-) -> Result<(T, Value), AdapterError> {
+    path: &str,
+    body: Value,
+) -> Result<Value, AdapterError> {
     let mut req = http
-        .post(format!("{}/chat/completions", ai.base_url))
+        .post(format!("{}{path}", ai.base_url))
         .timeout(ai.timeout)
-        .json(&json!({
-            "model": ai.model, "temperature": 0,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "response_format": {"type": "json_object"},
-        }));
+        .json(&body);
     if let Some(key) = ai.api_key.as_deref() {
         req = req.bearer_auth(key);
     }
@@ -159,7 +153,31 @@ pub(crate) async fn chat_json<T: DeserializeOwned>(
             body: String::from_utf8_lossy(&bytes).into_owned(),
         });
     }
-    let raw: Value = serde_json::from_slice(&bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// OpenAI-compatible chat/completions. `user` is the message `content` value
+/// (string for text, or a multimodal content-part array for vision).
+pub(crate) async fn chat_json<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    ai: &AiConfig,
+    system: &str,
+    user: Value,
+) -> Result<(T, Value), AdapterError> {
+    let raw = post_json(
+        http,
+        ai,
+        "/chat/completions",
+        json!({
+            "model": ai.model, "temperature": 0,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "response_format": {"type": "json_object"},
+        }),
+    )
+    .await?;
     let content = raw
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)

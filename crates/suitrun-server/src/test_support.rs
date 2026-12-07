@@ -142,7 +142,26 @@ struct MockOpenAi {
     body: Value,
 }
 
-/// OpenAI-compatible chat/completions mock. Returns base URL ending in `/v1`.
+/// Deterministic 768-d bag-of-tokens embedding for tests (no network model).
+pub fn mock_embedding_vector(text: &str) -> Vec<f32> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let dim = crate::embeddings::EMBEDDING_DIM;
+    let mut v = vec![0.0f32; dim];
+    for tok in text.split_whitespace() {
+        let mut h = DefaultHasher::new();
+        tok.hash(&mut h);
+        let i = (h.finish() as usize) % dim;
+        v[i] += 1.0;
+    }
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+    for x in &mut v {
+        *x /= norm;
+    }
+    v
+}
+
+/// OpenAI-compatible chat + embeddings mock. Returns base URL ending in `/v1`.
 pub async fn mock_openai(body: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let state = MockOpenAi {
@@ -157,6 +176,22 @@ pub async fn mock_openai(body: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
                     state.requests.lock().unwrap().push(req);
                     Json(json!({"choices":[{"message":{"content": state.body.to_string()}}]}))
                         .into_response()
+                },
+            ),
+        )
+        .route(
+            "/v1/embeddings",
+            post(
+                |AxumState(state): AxumState<MockOpenAi>, Json(req): Json<Value>| async move {
+                    state.requests.lock().unwrap().push(req.clone());
+                    let input = req.get("input").and_then(Value::as_str).unwrap_or_default();
+                    Json(json!({
+                        "data": [{
+                            "embedding": mock_embedding_vector(input),
+                            "index": 0
+                        }]
+                    }))
+                    .into_response()
                 },
             ),
         )

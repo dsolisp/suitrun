@@ -8,6 +8,7 @@ pub mod api;
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod embeddings;
 pub mod error;
 pub mod imports;
 pub mod jobs;
@@ -28,6 +29,8 @@ mod visual_tests;
 
 #[cfg(test)]
 mod draft_tests;
+#[cfg(test)]
+mod embeddings_tests;
 #[cfg(test)]
 mod eval;
 #[cfg(test)]

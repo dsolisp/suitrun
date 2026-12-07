@@ -21,6 +21,7 @@ export const keys = {
   runSummary: (id: string) => ['run', id, 'summary'] as const,
   runClusters: (id: string) => ['run', id, 'clusters'] as const,
   cluster: (id: string) => ['cluster', id] as const,
+  similarClusters: (id: string) => ['cluster', id, 'similar'] as const,
   projectSummary: (projectId: string) =>
     ['project', projectId, 'summary'] as const,
   plans: (projectId: string) => ['plans', projectId] as const,
@@ -149,6 +150,14 @@ export function useCluster(clusterId: string) {
   return useQuery({
     queryKey: keys.cluster(clusterId),
     queryFn: () => api.getCluster(clusterId),
+    enabled: Boolean(clusterId),
+  })
+}
+
+export function useSimilarClusters(clusterId: string) {
+  return useQuery({
+    queryKey: keys.similarClusters(clusterId),
+    queryFn: () => api.listSimilarClusters(clusterId, 5),
     enabled: Boolean(clusterId),
   })
 }

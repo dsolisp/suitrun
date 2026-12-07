@@ -64,6 +64,9 @@ export interface paths {
   "/api/v1/clusters/{id}/quarantine": {
     post: operations["suggest_cluster_quarantine"];
   };
+  "/api/v1/clusters/{id}/similar": {
+    get: operations["list_similar_clusters"];
+  };
   "/api/v1/configuration-groups/{group_id}/configurations": {
     get: operations["list_configurations"];
     post: operations["create_configuration"];
@@ -1323,6 +1326,26 @@ export interface components {
       /** Format: uuid */
       project_id: string;
     };
+    SimilarCluster: {
+      /**
+       * Format: double
+       * @description Cosine distance (0 = identical direction).
+       */
+      distance: number;
+      /** Format: uuid */
+      id: string;
+      representative_text: string;
+      /** Format: uuid */
+      run_id: string;
+      signature: string;
+      /** Format: int32 */
+      size: number;
+    };
+    SimilarClustersResponse: {
+      /** @description `true` when AI is off: no embeddings are written and search is disabled. */
+      disabled: boolean;
+      items: components["schemas"]["SimilarCluster"][];
+    };
     SuggestQuarantine: {
       reason?: string;
     };
@@ -1868,6 +1891,32 @@ export interface operations {
       201: {
         content: {
           "application/json": components["schemas"]["QuarantineSuggestion"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  list_similar_clusters: {
+    parameters: {
+      query?: {
+        /** @description Max neighbors to return (clamped to 1..=50 in the query). */
+        limit?: number;
+      };
+      path: {
+        /** @description Cluster id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Nearest clusters in the project (suggestions only) */
+      200: {
+        content: {
+          "application/json": components["schemas"]["SimilarClustersResponse"];
         };
       };
       /** @description Not found */

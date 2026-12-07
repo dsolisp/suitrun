@@ -136,6 +136,13 @@ export const api = {
       }),
     ),
 
+  listSimilarClusters: (id: string, limit = 5) =>
+    unwrap(
+      client.GET('/api/v1/clusters/{id}/similar', {
+        params: { path: { id }, query: { limit } },
+      }),
+    ),
+
   overrideClusterLabel: (
     id: string,
     body: Schemas['OverrideClusterLabel'],

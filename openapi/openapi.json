@@ -1008,6 +1008,63 @@
         ]
       }
     },
+    "/api/v1/clusters/{id}/similar": {
+      "get": {
+        "tags": [
+          "triage"
+        ],
+        "operationId": "list_similar_clusters",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cluster id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Max neighbors to return (clamped to 1..=50 in the query).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Nearest clusters in the project (suggestions only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarClustersResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/configuration-groups/{group_id}/configurations": {
       "get": {
         "tags": [
@@ -7627,6 +7684,61 @@
           "project_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "SimilarCluster": {
+        "type": "object",
+        "required": [
+          "id",
+          "run_id",
+          "signature",
+          "size",
+          "representative_text",
+          "distance"
+        ],
+        "properties": {
+          "distance": {
+            "type": "number",
+            "format": "double",
+            "description": "Cosine distance (0 = identical direction)."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "representative_text": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "SimilarClustersResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "disabled"
+        ],
+        "properties": {
+          "disabled": {
+            "type": "boolean",
+            "description": "`true` when AI is off: no embeddings are written and search is disabled."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SimilarCluster"
+            }
           }
         }
       },

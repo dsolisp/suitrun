@@ -148,6 +148,10 @@ const resources = {
         suggestedAction: 'Suggested action',
         members: 'Cluster members',
         representative: 'Representative failure',
+        similar: 'Similar failures',
+        similarHint:
+          'Suggestions only — clusters are not merged and statuses stay unchanged.',
+        similarDistance: 'distance {{value}}',
         override: 'Override label',
         createDefect: 'Create defect',
         suggestQuarantine: 'Suggest quarantine',

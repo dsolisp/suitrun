@@ -631,6 +631,66 @@ pub(crate) async fn get_cluster(
     }))
 }
 
+pub use crate::embeddings::SimilarCluster;
+
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct SimilarQuery {
+    /// Max neighbors to return (clamped to 1..=50 in the query).
+    #[serde(default = "default_similar_limit")]
+    pub limit: i64,
+}
+
+fn default_similar_limit() -> i64 {
+    10
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SimilarClustersResponse {
+    pub items: Vec<SimilarCluster>,
+    /// `true` when AI is off: no embeddings are written and search is disabled.
+    pub disabled: bool,
+}
+
+/// Shared by HTTP and MCP. Missing cluster → 404. AI off → empty items + `disabled: true`.
+pub async fn similar_list(
+    state: &AppState,
+    cluster_id: Uuid,
+    limit: i64,
+) -> AppResult<SimilarClustersResponse> {
+    let Some(items) = crate::embeddings::similar_clusters(&state.db, cluster_id, limit).await?
+    else {
+        return Err(AppError::NotFound);
+    };
+    Ok(SimilarClustersResponse {
+        items,
+        disabled: !state.config.ai.enabled,
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/clusters/{id}/similar",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(
+        ("id" = Uuid, Path, description = "Cluster id"),
+        SimilarQuery
+    ),
+    responses(
+        (status = 200, description = "Nearest clusters in the project (suggestions only)", body = SimilarClustersResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn list_similar_clusters(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path(id): Path<Uuid>,
+    Query(q): Query<SimilarQuery>,
+) -> AppResult<Json<SimilarClustersResponse>> {
+    Ok(Json(similar_list(&state, id, q.limit).await?))
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/clusters/{id}/override",

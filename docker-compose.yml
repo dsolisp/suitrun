@@ -1,6 +1,9 @@
 services:
   db:
-    image: postgres:16-alpine
+    # Pinned pgvector on Postgres 16 (Debian/glibc). Replacing the previous
+    # postgres:16-alpine (musl) image: reuse of suitrun_pg needs a REINDEX
+    # (see docs/deployment.md) or a fresh volume — collations differ.
+    image: pgvector/pgvector:0.8.7-pg16
     environment:
       POSTGRES_USER: suitrun
       POSTGRES_PASSWORD: suitrun

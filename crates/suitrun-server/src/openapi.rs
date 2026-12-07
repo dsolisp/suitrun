@@ -49,6 +49,7 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::runs::list_tests,
         crate::api::runs::list_run_clusters,
         crate::api::runs::get_cluster,
+        crate::api::runs::list_similar_clusters,
         crate::api::runs::override_cluster_label,
         crate::api::runs::create_cluster_defect,
         crate::api::runs::suggest_cluster_quarantine,

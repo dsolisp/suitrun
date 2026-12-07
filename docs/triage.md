@@ -1,6 +1,6 @@
 # Failure triage
 
-Closing a run enqueues one `triage` job. The worker fingerprints failures, upserts clusters, stores flake stats, and (when AI is on) requests LLM labels. Result status is never changed by triage or by the model.
+Closing a run enqueues one `triage` job. The worker fingerprints failures, upserts clusters, stores flake stats, and (when AI is on) embeds normalized failure text plus requests LLM labels. Result status is never changed by triage, embeddings, or the model.
 
 ## Close a run
 
@@ -17,8 +17,15 @@ A second close while the job is still `pending` or `running` does not insert ano
 
 - `GET /api/v1/runs/{id}/clusters` — list with effective labels and flake stats
 - `GET /api/v1/clusters/{id}` — members, artifacts, defect / quarantine suggestions
+- `GET /api/v1/clusters/{id}/similar` — nearest clusters in the project by embedding (suggestions only)
 
 Clusters group failures that share an `error_signature` after stack normalization. Flake stats on each cluster are data only (`is_flaky_candidate`, `consistently_failing`); nothing is skipped or quarantined automatically.
+
+### Similar failures (embeddings)
+
+When `SUITRUN_AI_ENABLED` is on, the triage worker calls the OpenAI-compatible embeddings endpoint and stores a 768-d vector on each cluster (`nomic-embed-text` by default; see [local-ai.md](local-ai.md)). `GET /api/v1/clusters/{id}/similar` and the MCP tool `similar_failures` return nearest neighbors by cosine distance. Suggestions never merge clusters or change statuses.
+
+With AI off no embeddings are written and the endpoint sets `disabled: true`. The items list is empty whenever the source cluster has no embedding (the normal AI-off case). The UI hides the similar section when `disabled` or when `items` is empty.
 
 ## Labels and override
 
