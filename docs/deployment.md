@@ -4,6 +4,8 @@ Suitrun listens on plain HTTP. Put [Caddy](https://caddyserver.com/) in front fo
 
 ## Quick start
 
+Requires [Docker Compose](https://docs.docker.com/compose/) **v2.24.4 or later** (`ports: !override []` in the prod file).
+
 1. Point a DNS A/AAAA record for your hostname at the host (needed for ACME).
 2. Export secrets (do not commit them):
 
@@ -25,6 +27,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
 
 The override keeps `db`, `app`, and `worker` from `docker-compose.yml`, stops publishing Postgres/`app` ports on the host, and adds Caddy on 80/443. The **worker** service must stay running: closing a run enqueues triage jobs that only the worker claims.
 
+`POSTGRES_PASSWORD` only applies when Postgres initializes an empty data volume. If you already ran the dev stack, `suitrun_pg` still has password `suitrun`—start with a fresh volume, or run `ALTER USER suitrun PASSWORD '…';` before switching.
+
 Backups: [`backup-restore.md`](backup-restore.md).
 
 ## Required settings
@@ -37,16 +41,16 @@ Verified against `crates/suitrun-server/src/config.rs`:
 | `SUITRUN_ADMIN_PASSWORD` | Non-default, at least 12 characters (not `adminadmin`). |
 | `SUITRUN_JWT_SECRET` | Non-default (not `dev-only-change-me-suitrun-secret` / `change-me-in-production`). |
 | `SUITRUN_PUBLIC_URL` | Public `https://…` base URL (no trailing slash). Required for OIDC callbacks; set it to the same origin users and CI reach. |
-| `POSTGRES_PASSWORD` | Replaces the compose default `suitrun` password; wired into `DATABASE_URL` for `app` and `worker`. |
+| `POSTGRES_PASSWORD` | Replaces the compose default `suitrun` password on first init; wired into `DATABASE_URL` for `app` and `worker`. |
 | `SUITRUN_DOMAIN` | Hostname Caddy uses for ACME certificates (usually the host part of `SUITRUN_PUBLIC_URL`). |
 
 Optional OIDC: [`saml-oidc.md`](saml-oidc.md). CI reporting: [`ci-integration.md`](ci-integration.md).
 
 ## Post-quantum TLS (Caddy)
 
-Caddy **2.10.0 and later** enable the hybrid group `X25519MLKEM768` by default for TLS 1.3 client connections. That comes from Go 1.24 `crypto/tls`; Caddy’s default curve list is `X25519MLKEM768`, `X25519`, and `P-256` ([Caddy v2.10.0 release notes](https://github.com/caddyserver/caddy/releases/tag/v2.10.0), [`defaultCurves` in caddytls](https://github.com/caddyserver/caddy/blob/v2.10.0/modules/caddytls/values.go)).
+Caddy **2.10 or later** (the `caddy:2` image) enables the hybrid group `X25519MLKEM768` by default for TLS 1.3 client connections. That comes from Go 1.24 `crypto/tls`; Caddy’s default curve list is `X25519MLKEM768`, `X25519`, and `P-256` ([Caddy v2.10.0 release notes](https://github.com/caddyserver/caddy/releases/tag/v2.10.0), [`defaultCurves` in caddytls](https://github.com/caddyserver/caddy/blob/v2.10.0/modules/caddytls/values.go)).
 
-`docker-compose.prod.yml` pins `caddy:2.10.0` so that default is guaranteed. Leave the Caddyfile `curves` option unset. Setting `curves` without `x25519mlkem768` replaces the defaults and turns the hybrid group off.
+`docker-compose.prod.yml` uses `caddy:2`. Leave the Caddyfile `curves` option unset. Setting `curves` without `x25519mlkem768` replaces the defaults and turns the hybrid group off.
 
 ### Confirm the negotiated group
 
@@ -71,7 +75,7 @@ Clients that do not offer `X25519MLKEM768` still fall back to classical `X25519`
 
 **Depends on how you deploy:**
 
-- Browser and CI TLS terminate at the reverse proxy. With Caddy ≥ 2.10.0 as above, hybrid PQ key exchange is available by default.
+- Browser and CI TLS terminate at the reverse proxy. With Caddy 2.10 or later as above, hybrid post-quantum key exchange is available by default.
 - OIDC ID tokens are signed by the IdP (typically RSA or ECDSA). Suitrun verifies them via JWKS; the strength of those signatures is the IdP’s choice.
 
 **Still classical until [#68](https://github.com/dsolisp/suitrun/issues/68):** outbound HTTPS from the Suitrun server and CLI (`reqwest` / rustls) does not yet negotiate `X25519MLKEM768`.

@@ -29,8 +29,8 @@ services:
       DATABASE_URL: postgres://suitrun:${POSTGRES_PASSWORD}@db:5432/suitrun
 
   caddy:
-    # 2.10.0+ enables hybrid X25519MLKEM768 by default (Go 1.24 crypto/tls).
-    image: caddy:2.10.0
+    # Current caddy:2 is ≥ 2.10, which enables hybrid X25519MLKEM768 by default.
+    image: caddy:2
     restart: unless-stopped
     ports:
       - "80:80"
