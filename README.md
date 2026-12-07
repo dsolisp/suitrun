@@ -50,6 +50,22 @@ Open [http://localhost:8080](http://localhost:8080).
 5. **Visual check** when a result has `baseline` + `actual` images: pixel diff first, optional VLM on crops; result status stays unchanged.
 6. **Agents and PRs** can query Suitrun over MCP or get a report-only case ranking for a changed-file list.
 
+### Report results from CI
+
+```yaml
+- name: Report to Suitrun
+  if: always()   # still report when tests failed
+  uses: dsolisp/suitrun@v0.1.0
+  with:
+    url: ${{ secrets.SUITRUN_URL }}
+    token: ${{ secrets.SUITRUN_TOKEN }}
+    project-id: ${{ secrets.SUITRUN_PROJECT_ID }}
+    format: junit
+    file: reports/junit.xml
+```
+
+Inputs, outputs, and the CLI path: [`docs/ci-integration.md`](docs/ci-integration.md).
+
 ## Features
 
 - **Repository** — Keep the case catalog versioned with steps, folders, and attachments so manual and automated work share one source of truth. [Getting started](docs/getting-started.md)

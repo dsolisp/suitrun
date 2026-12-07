@@ -22,6 +22,8 @@ jobs:
           </testsuite>
           XML
       - name: Report to Suitrun
+        # Run even when a prior test step failed — that is when results matter most.
+        if: always()
         uses: dsolisp/suitrun@v0.1.0
         with:
           url: ${{ secrets.SUITRUN_URL }}

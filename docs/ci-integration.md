@@ -4,10 +4,46 @@ Suitrun accepts automated results over HTTP with scoped API tokens. Prefer the o
 
 ## GitHub Action (recommended)
 
-Pin a published `v*` tag. The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. No `v*` release exists until you publish one (see `.github/workflows/release-cli.yml`). Example after `v0.1.0` is published:
+Pin a published `v*` tag (for example `@v0.1.0`). The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. Releases are published by `.github/workflows/release-cli.yml` on `v*` tags.
+
+### Basic use case
+
+1. Create cases whose `external_key` matches JUnit `classname.name`, or whose title matches the testcase `name` (fallback).
+2. Mint an API token with scopes `results.write,runs.write` (see [Create a CI token](#1-create-a-ci-token)). Store `SUITRUN_URL`, `SUITRUN_TOKEN`, and `SUITRUN_PROJECT_ID` as repository secrets.
+3. In CI: check out, run tests that write a JUnit file, then report with the action. Use `if: always()` so failed tests still upload results.
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests
+        run: |
+          # Playwright (writes relative to the config / cwd):
+          PLAYWRIGHT_JUNIT_OUTPUT_NAME=reports/junit.xml \
+            npx playwright test --reporter=junit
+          # Or pytest: pytest --junitxml=reports/junit.xml
+      - name: Report to Suitrun
+        # Run even when the test step failed — that is when results matter most.
+        if: always()
+        uses: dsolisp/suitrun@v0.1.0
+        with:
+          url: ${{ secrets.SUITRUN_URL }}
+          token: ${{ secrets.SUITRUN_TOKEN }}
+          project-id: ${{ secrets.SUITRUN_PROJECT_ID }}
+          format: junit
+          file: reports/junit.xml
+```
+
+4. What happens next: the action creates a run named `ci-<GITHUB_RUN_ID>` (all project cases), imports the report with commit / branch / attempt from GitHub env, and closes the run (`close-run` defaults to true). Closing enqueues triage; with `suitrun worker` running, failures are clustered for review. `strict` defaults to true and fails the step when any result matches no case (or the ingest returns errors).
+
+### Inputs and outputs
 
 ```yaml
 - uses: dsolisp/suitrun@v0.1.0
+  # Run even when the test step failed — that is when results matter most.
+  if: always()
   with:
     url: ${{ secrets.SUITRUN_URL }}
     token: ${{ secrets.SUITRUN_TOKEN }}
@@ -15,12 +51,12 @@ Pin a published `v*` tag. The action downloads the `suitrun-cli` linux amd64 ass
     format: junit          # or playwright
     file: reports/junit.xml
     # run-id: ...          # alternative to project-id
-    # strict: true         # default
+    # strict: true         # default; fail on unmatched / ingest errors
     # close-run: true      # default; enqueues triage
     # cli-path: ...        # local executable; skips the download
 ```
 
-The action creates a run (when you pass `project-id`), imports the report, and optionally closes the run. Commit, branch, env, and attempt come from GitHub env when those flags are omitted. Each step uses a unique idempotency key: `gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION`.
+Each step uses a unique idempotency key: `gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION`.
 
 Inputs: `url`, `token`, `format`, `file`, and either `run-id` or `project-id`. Optional: `strict`, `close-run`, `cli-path`.
 
