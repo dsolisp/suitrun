@@ -438,11 +438,6 @@ pub(crate) fn defect_url(url: &str) -> AppResult<&str> {
             "defect url must use http or https".into(),
         ));
     }
-    if parsed.host_str().is_none() {
-        return Err(AppError::BadRequest(
-            "defect url must be an absolute http(s) URL".into(),
-        ));
-    }
     Ok(url)
 }
 
