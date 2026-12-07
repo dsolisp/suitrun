@@ -14,7 +14,14 @@ SUITRUN_OIDC_CLIENT_ID=suitrun
 # SUITRUN_OIDC_CLIENT_SECRET=...
 ```
 
-`SUITRUN_PUBLIC_URL` is the browser-reachable base URL of this Suitrun instance (no trailing slash). The callback is derived as `{SUITRUN_PUBLIC_URL}/api/v1/auth/oidc/callback`. Register that exact redirect URI on the IdP.
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `SUITRUN_PUBLIC_URL` | yes (for OIDC) | Browser-reachable base URL of this Suitrun instance (no trailing slash). Callback is `{SUITRUN_PUBLIC_URL}/api/v1/auth/oidc/callback`. |
+| `SUITRUN_OIDC_ISSUER` | yes | IdP issuer URL used for discovery (`/.well-known/openid-configuration`). |
+| `SUITRUN_OIDC_CLIENT_ID` | yes | OIDC client id registered at the IdP. |
+| `SUITRUN_OIDC_CLIENT_SECRET` | no | Set for confidential clients; omit for public clients (PKCE-only). |
+
+Register the derived callback URL as the redirect URI on the IdP.
 
 Status: `GET /api/v1/integrations/oidc` returns `{ enabled, issuer, client_id, login_path }`. `enabled` is true only when issuer, client id, and public URL are all set.
 
@@ -28,8 +35,8 @@ Status: `GET /api/v1/integrations/oidc` returns `{ enabled, issuer, client_id, l
 ### Identity
 
 - Preferred key: IdP `iss` + `sub` (stored as `users.oidc_issuer` / `users.oidc_subject`).
-- Linking an existing account by email requires a **verified** email claim (`email_verified=true`). Unverified email never links to an existing user.
-- First login also requires a verified email claim to create the account. New OIDC users get the `tester` global role. There is no IdP group → Suitrun role mapping.
+- A verified email from the IdP (`email_verified=true`) links to an existing local account with the same email, including the bootstrap admin. Only point Suitrun at an IdP you trust to verify emails.
+- First login requires a verified email claim to create an account. New OIDC users get the **tester** global role. There is no IdP group → Suitrun role mapping.
 
 Recommended IdPs: Keycloak, Authentik, Auth0, Okta.
 
@@ -43,4 +50,4 @@ Suitrun does **not** implement a native SAML or LDAP stack. Use an IdP bridge:
 
 ## Roles
 
-Assign Suitrun roles (`admin`, `lead`, `tester`, `viewer`) via project memberships after first login. IdP groups are not mapped automatically.
+New OIDC users start as `tester`. Assign other Suitrun roles (`admin`, `lead`, `viewer`) via project memberships after first login. IdP groups are not mapped automatically.

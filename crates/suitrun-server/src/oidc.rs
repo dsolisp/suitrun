@@ -12,7 +12,7 @@ use openidconnect::{
     RedirectUrl, Scope, TokenResponse,
 };
 use serde::Deserialize;
-use uuid::Uuid;
+use uuid::{uuid, Uuid};
 
 use crate::{
     auth::{create_session, load_permissions, AuthUser, LoginResponse},
@@ -21,7 +21,8 @@ use crate::{
 };
 
 const LOGIN_STATE_TTL_SECS: i64 = 600;
-const DEFAULT_OIDC_ROLE_ID: &str = "00000000-0000-4000-8000-000000000003"; // tester
+/// Seeded `tester` role (`migrations/20260101000001_init.sql`).
+const DEFAULT_OIDC_ROLE_ID: Uuid = uuid!("00000000-0000-4000-8000-000000000003");
 
 #[derive(Debug, Deserialize)]
 pub struct OidcCallbackQuery {
@@ -40,6 +41,30 @@ type OidcClient = CoreClient<
     EndpointMaybeSet,
 >;
 
+struct OidcSettings<'a> {
+    issuer: &'a str,
+    client_id: &'a str,
+    public_url: &'a str,
+}
+
+fn oidc_settings(state: &AppState) -> AppResult<OidcSettings<'_>> {
+    match (
+        state.config.oidc_issuer.as_deref(),
+        state.config.oidc_client_id.as_deref(),
+        state.config.public_url.as_deref(),
+    ) {
+        (Some(issuer), Some(client_id), Some(public_url)) => Ok(OidcSettings {
+            issuer,
+            client_id,
+            public_url,
+        }),
+        _ => Err(AppError::Unavailable(
+            "OIDC is not configured (set SUITRUN_OIDC_ISSUER, SUITRUN_OIDC_CLIENT_ID, SUITRUN_PUBLIC_URL)"
+                .into(),
+        )),
+    }
+}
+
 fn http_client() -> AppResult<reqwest::Client> {
     reqwest::ClientBuilder::new()
         .redirect(reqwest::redirect::Policy::none())
@@ -47,41 +72,27 @@ fn http_client() -> AppResult<reqwest::Client> {
         .map_err(|e| AppError::Unavailable(format!("HTTP client: {e}")))
 }
 
-async fn build_client(state: &AppState, http: &reqwest::Client) -> AppResult<OidcClient> {
-    let issuer = state
-        .config
-        .oidc_issuer
-        .as_deref()
-        .ok_or_else(|| AppError::Unavailable("OIDC is not configured".into()))?;
-    let client_id = state
-        .config
-        .oidc_client_id
-        .as_deref()
-        .ok_or_else(|| AppError::Unavailable("OIDC is not configured".into()))?;
-    let redirect = state
-        .config
-        .oidc_redirect_url()
-        .ok_or_else(|| AppError::Unavailable("OIDC requires SUITRUN_PUBLIC_URL".into()))?;
-
+async fn build_client(
+    settings: &OidcSettings<'_>,
+    client_secret: Option<&str>,
+    http: &reqwest::Client,
+) -> AppResult<OidcClient> {
+    let redirect = format!("{}/api/v1/auth/oidc/callback", settings.public_url);
     let metadata = CoreProviderMetadata::discover_async(
-        IssuerUrl::new(issuer.to_string()).map_err(|e| AppError::BadRequest(e.to_string()))?,
+        IssuerUrl::new(settings.issuer.to_string())
+            .map_err(|e| AppError::BadRequest(e.to_string()))?,
         http,
     )
     .await
     .map_err(|e| AppError::Unavailable(format!("OIDC discovery failed: {e}")))?;
 
-    let secret = state
-        .config
-        .oidc_client_secret
-        .as_ref()
-        .map(|s| ClientSecret::new(s.clone()));
-
-    Ok(
-        CoreClient::from_provider_metadata(metadata, ClientId::new(client_id.to_string()), secret)
-            .set_redirect_uri(
-                RedirectUrl::new(redirect).map_err(|e| AppError::BadRequest(e.to_string()))?,
-            ),
+    let secret = client_secret.map(|s| ClientSecret::new(s.to_string()));
+    Ok(CoreClient::from_provider_metadata(
+        metadata,
+        ClientId::new(settings.client_id.to_string()),
+        secret,
     )
+    .set_redirect_uri(RedirectUrl::new(redirect).map_err(|e| AppError::BadRequest(e.to_string()))?))
 }
 
 /// GET /api/v1/auth/oidc/login — redirect browser to the IdP.
@@ -95,15 +106,9 @@ async fn build_client(state: &AppState, http: &reqwest::Client) -> AppResult<Oid
     )
 )]
 pub async fn oidc_login(State(state): State<AppState>) -> AppResult<Response> {
-    if !state.config.oidc_enabled() {
-        return Err(AppError::Unavailable(
-            "OIDC is not configured (set SUITRUN_OIDC_ISSUER, SUITRUN_OIDC_CLIENT_ID, SUITRUN_PUBLIC_URL)"
-                .into(),
-        ));
-    }
-
+    let settings = oidc_settings(&state)?;
     let http = http_client()?;
-    let client = build_client(&state, &http).await?;
+    let client = build_client(&settings, state.config.oidc_client_secret.as_deref(), &http).await?;
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
     let (auth_url, csrf, nonce) = client
         .authorize_url(
@@ -184,8 +189,9 @@ pub async fn oidc_callback(
         return Err(AppError::BadRequest("invalid or expired OIDC state".into()));
     };
 
+    let settings = oidc_settings(&state)?;
     let http = http_client()?;
-    let client = build_client(&state, &http).await?;
+    let client = build_client(&settings, state.config.oidc_client_secret.as_deref(), &http).await?;
     let token_response = client
         .exchange_code(AuthorizationCode::new(code.to_string()))
         .map_err(|e| AppError::BadRequest(format!("token exchange failed: {e}")))?
@@ -201,7 +207,6 @@ pub async fn oidc_callback(
         .claims(&client.id_token_verifier(), &Nonce::new(nonce_raw))
         .map_err(|e| AppError::BadRequest(format!("id_token verification failed: {e}")))?;
 
-    let issuer = state.config.oidc_issuer.as_deref().unwrap();
     let subject = claims.subject().to_string();
     let email = claims.email().map(|e| e.to_string());
     let email_verified = claims.email_verified().unwrap_or(false);
@@ -214,7 +219,7 @@ pub async fn oidc_callback(
 
     let user = find_or_create_oidc_user(
         &state,
-        issuer,
+        settings.issuer,
         &subject,
         email.as_deref(),
         email_verified,
@@ -222,8 +227,7 @@ pub async fn oidc_callback(
     )
     .await?;
     let session = create_session(&state, user).await?;
-    let public = state.config.public_url.as_deref().unwrap();
-    Ok(Redirect::temporary(&session_redirect_url(public, &session)).into_response())
+    Ok(Redirect::temporary(&session_redirect_url(settings.public_url, &session)).into_response())
 }
 
 fn session_redirect_url(public_url: &str, session: &LoginResponse) -> String {
@@ -246,91 +250,47 @@ async fn find_or_create_oidc_user(
     email_verified: bool,
     display_name: &str,
 ) -> AppResult<AuthUser> {
-    if let Some(user) = load_user_by_oidc(state, issuer, subject).await? {
-        return Ok(user);
+    if let Some(id) = find_user_id_by_oidc(state, issuer, subject).await? {
+        return load_user_by_id(state, id).await;
     }
 
-    if let Some(email) = email {
-        if email_verified {
-            if let Some(user) = load_user_by_email(state, email).await? {
-                link_oidc_identity(state, user.id, issuer, subject).await?;
-                return load_user_by_id(state, user.id).await;
-            }
-            return create_oidc_user(state, issuer, subject, email, display_name).await;
-        }
-        let exists: Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM users WHERE lower(email) = lower($1)")
-                .bind(email)
-                .fetch_optional(&state.db)
-                .await?;
-        if exists.is_some() {
-            return Err(AppError::BadRequest(
-                "email claim is not verified; cannot link existing account".into(),
-            ));
-        }
+    let (Some(email), true) = (email, email_verified) else {
         return Err(AppError::BadRequest(
             "verified email claim is required for first OIDC login".into(),
         ));
-    }
+    };
 
-    Err(AppError::BadRequest(
-        "verified email claim is required for first OIDC login".into(),
-    ))
+    if let Some(id) = find_user_id_by_email(state, email).await? {
+        link_oidc_identity(state, id, issuer, subject).await?;
+        return load_user_by_id(state, id).await;
+    }
+    create_oidc_user(state, issuer, subject, email, display_name).await
 }
 
-async fn load_user_by_oidc(
+async fn find_user_id_by_oidc(
     state: &AppState,
     issuer: &str,
     subject: &str,
-) -> AppResult<Option<AuthUser>> {
-    let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
         r#"
-        SELECT u.id, u.email, u.display_name, r.name
-        FROM users u
-        JOIN roles r ON r.id = u.global_role_id
-        WHERE u.oidc_issuer = $1 AND u.oidc_subject = $2 AND u.is_active
+        SELECT id FROM users
+        WHERE oidc_issuer = $1 AND oidc_subject = $2 AND is_active
         "#,
     )
     .bind(issuer)
     .bind(subject)
     .fetch_optional(&state.db)
-    .await?;
-    match row {
-        Some((id, email, display_name, role)) => Ok(Some(AuthUser {
-            id,
-            email,
-            display_name,
-            global_role: role,
-            permissions: load_permissions(state, id).await?,
-            token_scopes: None,
-        })),
-        None => Ok(None),
-    }
+    .await?)
 }
 
-async fn load_user_by_email(state: &AppState, email: &str) -> AppResult<Option<AuthUser>> {
-    let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
-        r#"
-        SELECT u.id, u.email, u.display_name, r.name
-        FROM users u
-        JOIN roles r ON r.id = u.global_role_id
-        WHERE lower(u.email) = lower($1) AND u.is_active
-        "#,
+async fn find_user_id_by_email(state: &AppState, email: &str) -> AppResult<Option<Uuid>> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = lower($1) AND is_active")
+            .bind(email)
+            .fetch_optional(&state.db)
+            .await?,
     )
-    .bind(email)
-    .fetch_optional(&state.db)
-    .await?;
-    match row {
-        Some((id, email, display_name, role)) => Ok(Some(AuthUser {
-            id,
-            email,
-            display_name,
-            global_role: role,
-            permissions: load_permissions(state, id).await?,
-            token_scopes: None,
-        })),
-        None => Ok(None),
-    }
 }
 
 async fn load_user_by_id(state: &AppState, id: Uuid) -> AppResult<AuthUser> {
@@ -383,7 +343,6 @@ async fn create_oidc_user(
     email: &str,
     display_name: &str,
 ) -> AppResult<AuthUser> {
-    let role_id = Uuid::parse_str(DEFAULT_OIDC_ROLE_ID).unwrap();
     let id: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO users (email, display_name, password_hash, global_role_id, auth_provider, oidc_issuer, oidc_subject)
@@ -393,7 +352,7 @@ async fn create_oidc_user(
     )
     .bind(email)
     .bind(display_name)
-    .bind(role_id)
+    .bind(DEFAULT_OIDC_ROLE_ID)
     .bind(issuer)
     .bind(subject)
     .fetch_one(&state.db)
