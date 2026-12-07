@@ -100,13 +100,10 @@ fn sign_id_token(state: &IdpState, claims: &IdClaims, tamper: bool) -> String {
     if !tamper {
         return token;
     }
-    let mut parts: Vec<String> = token.split('.').map(str::to_string).collect();
-    if let Some(sig) = parts.last_mut() {
-        if let Some(c) = sig.pop() {
-            sig.push(if c == 'A' { 'B' } else { 'A' });
-        }
-    }
-    parts.join(".")
+    // Replace the signature segment entirely so JWKS verification always fails.
+    let (head, rest) = token.split_once('.').expect("jwt header");
+    let (payload, _) = rest.split_once('.').expect("jwt payload");
+    format!("{head}.{payload}.not-a-valid-signature")
 }
 
 async fn discovery(State(s): State<IdpState>) -> Json<Value> {
