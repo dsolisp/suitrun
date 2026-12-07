@@ -1546,7 +1546,7 @@ export interface operations {
     };
     responses: {
       /** @description Redirect to SPA with session fragment */
-      302: {
+      307: {
         content: never;
       };
       /** @description Invalid callback */
@@ -1561,7 +1561,7 @@ export interface operations {
   oidc_login: {
     responses: {
       /** @description Redirect to IdP */
-      302: {
+      307: {
         content: never;
       };
       /** @description OIDC not configured */

@@ -101,7 +101,7 @@ async fn build_client(
     path = "/api/v1/auth/oidc/login",
     tag = "auth",
     responses(
-        (status = 302, description = "Redirect to IdP"),
+        (status = 307, description = "Redirect to IdP"),
         (status = 503, description = "OIDC not configured", body = crate::error::ErrorBody)
     )
 )]
@@ -153,7 +153,7 @@ pub async fn oidc_login(State(state): State<AppState>) -> AppResult<Response> {
         ("state" = Option<String>, Query, description = "CSRF state"),
     ),
     responses(
-        (status = 302, description = "Redirect to SPA with session fragment"),
+        (status = 307, description = "Redirect to SPA with session fragment"),
         (status = 400, description = "Invalid callback", body = crate::error::ErrorBody)
     )
 )]
@@ -324,7 +324,7 @@ async fn link_oidc_identity(
     sqlx::query(
         r#"
         UPDATE users
-        SET oidc_issuer = $2, oidc_subject = $3, auth_provider = 'oidc', updated_at = now()
+        SET oidc_issuer = $2, oidc_subject = $3, updated_at = now()
         WHERE id = $1
         "#,
     )

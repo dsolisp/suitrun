@@ -284,7 +284,7 @@
           }
         ],
         "responses": {
-          "302": {
+          "307": {
             "description": "Redirect to SPA with session fragment"
           },
           "400": {
@@ -308,7 +308,7 @@
         "summary": "GET /api/v1/auth/oidc/login — redirect browser to the IdP.",
         "operationId": "oidc_login",
         "responses": {
-          "302": {
+          "307": {
             "description": "Redirect to IdP"
           },
           "503": {
