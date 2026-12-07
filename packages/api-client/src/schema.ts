@@ -1342,7 +1342,7 @@ export interface components {
       size: number;
     };
     SimilarClustersResponse: {
-      /** @description `true` when AI is off: no embeddings exist and search is disabled. */
+      /** @description `true` when AI is off: no embeddings are written and search is disabled. */
       disabled: boolean;
       items: components["schemas"]["SimilarCluster"][];
     };
@@ -1904,8 +1904,8 @@ export interface operations {
   list_similar_clusters: {
     parameters: {
       query?: {
+        /** @description Max neighbors to return (clamped to 1..=50 in the query). */
         limit?: number;
-        offset?: number;
       };
       path: {
         /** @description Cluster id */

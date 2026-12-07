@@ -136,10 +136,10 @@ export const api = {
       }),
     ),
 
-  listSimilarClusters: (id: string, query?: PageQuery) =>
+  listSimilarClusters: (id: string, limit = 5) =>
     unwrap(
       client.GET('/api/v1/clusters/{id}/similar', {
-        params: { path: { id }, query },
+        params: { path: { id }, query: { limit } },
       }),
     ),
 

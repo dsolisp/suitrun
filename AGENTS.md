@@ -27,7 +27,7 @@ Owner rules for humans and AI coding agents. Follow these on every change. No cl
 From `.github/workflows/ci.yml` and `README.md`. Do not invent others.
 
 ```bash
-# Rust (needs DATABASE_URL for Postgres tests; CI uses pgvector/pgvector:pg16)
+# Rust (needs DATABASE_URL for Postgres tests; CI uses pgvector/pgvector:0.8.7-pg16)
 export DATABASE_URL=postgres://suitrun:suitrun@127.0.0.1:5432/suitrun
 cargo build -p suitrun -p suitrun-cli
 cargo test -p suitrun -p suitrun-cli -- --nocapture

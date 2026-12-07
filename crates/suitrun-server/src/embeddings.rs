@@ -4,18 +4,30 @@
 //! With AI off this module is a no-op and `similar` returns `{disabled:true,items:[]}`.
 
 use pgvector::Vector;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::config::AiConfig;
-use crate::labeling::AdapterError;
+use crate::labeling::{self, AdapterError};
 use crate::triage;
 
 /// Fixed column dimension for `result_clusters.embedding`.
 /// Matches Ollama `nomic-embed-text` (default `SUITRUN_AI_EMBEDDING_MODEL`).
 pub const EMBEDDING_DIM: usize = 768;
+
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
+pub struct SimilarCluster {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub signature: String,
+    pub size: i32,
+    pub representative_text: String,
+    /// Cosine distance (0 = identical direction).
+    pub distance: f64,
+}
 
 #[derive(Debug, Deserialize)]
 struct EmbeddingResponse {
@@ -33,26 +45,17 @@ pub(crate) async fn embed_text(
     ai: &AiConfig,
     text: &str,
 ) -> Result<Vector, AdapterError> {
-    let mut req = http
-        .post(format!("{}/embeddings", ai.base_url))
-        .timeout(ai.timeout)
-        .json(&json!({
+    let raw = labeling::post_json(
+        http,
+        ai,
+        "/embeddings",
+        json!({
             "model": ai.embedding_model,
             "input": text,
-        }));
-    if let Some(key) = ai.api_key.as_deref() {
-        req = req.bearer_auth(key);
-    }
-    let resp = req.send().await?;
-    let status = resp.status();
-    let bytes = resp.bytes().await?;
-    if !status.is_success() {
-        return Err(AdapterError::Status {
-            status,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        });
-    }
-    let parsed: EmbeddingResponse = serde_json::from_slice(&bytes)?;
+        }),
+    )
+    .await?;
+    let parsed: EmbeddingResponse = serde_json::from_value(raw)?;
     let values = parsed
         .data
         .into_iter()
@@ -117,11 +120,12 @@ pub async fn embed_run(pool: &PgPool, http: &reqwest::Client, ai: &AiConfig, run
 }
 
 /// Nearest clusters in the same project by cosine distance. Excludes `cluster_id`.
+/// `None` if the source cluster does not exist. Clamps `limit` to 1..=50.
 pub async fn similar_clusters(
     pool: &PgPool,
     cluster_id: Uuid,
     limit: i64,
-) -> Result<Option<Vec<(Uuid, Uuid, String, i32, String, f64)>>, sqlx::Error> {
+) -> Result<Option<Vec<SimilarCluster>>, sqlx::Error> {
     let Some(row) = sqlx::query_as::<_, (Uuid, Option<Vector>)>(
         "SELECT project_id, embedding FROM result_clusters WHERE id = $1",
     )
@@ -135,7 +139,7 @@ pub async fn similar_clusters(
         return Ok(Some(Vec::new()));
     };
     let limit = limit.clamp(1, 50);
-    let rows: Vec<(Uuid, Uuid, String, i32, String, f64)> = sqlx::query_as(
+    let rows = sqlx::query_as::<_, SimilarCluster>(
         r#"
         SELECT c.id, c.run_id, c.signature, c.size, c.representative_text,
                (c.embedding <=> $1)::float8 AS distance

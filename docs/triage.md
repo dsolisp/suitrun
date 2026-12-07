@@ -25,7 +25,7 @@ Clusters group failures that share an `error_signature` after stack normalizatio
 
 When `SUITRUN_AI_ENABLED` is on, the triage worker calls the OpenAI-compatible embeddings endpoint and stores a 768-d vector on each cluster (`nomic-embed-text` by default; see [local-ai.md](local-ai.md)). `GET /api/v1/clusters/{id}/similar` and the MCP tool `similar_failures` return nearest neighbors by cosine distance. Suggestions never merge clusters or change statuses.
 
-With AI off the endpoint returns `{ "items": [], "disabled": true }` — empty items, same as “no suggestions” for the UI. No embeddings are written.
+With AI off no embeddings are written and the endpoint sets `disabled: true`. The items list is empty whenever the source cluster has no embedding (the normal AI-off case). The UI hides the similar section when `disabled` or when `items` is empty.
 
 ## Labels and override
 

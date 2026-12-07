@@ -1,8 +1,9 @@
 services:
   db:
-    # pgvector image (Postgres 16). Same major as prior postgres:16-alpine;
-    # existing suitrun_pg volume stays compatible across the switch.
-    image: pgvector/pgvector:pg16
+    # Pinned pgvector on Postgres 16 (Debian/glibc). Replacing the previous
+    # postgres:16-alpine (musl) image: reuse of suitrun_pg needs a REINDEX
+    # (see docs/deployment.md) or a fresh volume — collations differ.
+    image: pgvector/pgvector:0.8.7-pg16
     environment:
       POSTGRES_USER: suitrun
       POSTGRES_PASSWORD: suitrun

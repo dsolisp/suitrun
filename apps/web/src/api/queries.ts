@@ -157,7 +157,7 @@ export function useCluster(clusterId: string) {
 export function useSimilarClusters(clusterId: string) {
   return useQuery({
     queryKey: keys.similarClusters(clusterId),
-    queryFn: () => api.listSimilarClusters(clusterId, { limit: 5, offset: 0 }),
+    queryFn: () => api.listSimilarClusters(clusterId, 5),
     enabled: Boolean(clusterId),
   })
 }

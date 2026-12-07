@@ -140,7 +140,8 @@ db_test!(similar_embeddings_ai_on_and_off, |pool, dir| {
     );
     assert_eq!(items[0]["run_id"], run_b);
 
-    // AI off → disabled + empty (behavior identical for callers that only read items).
+    // AI off → disabled flag. No new embeddings are written while off; when AI
+    // was never enabled the items list stays empty (see bare cluster below).
     let (_state_off, app_off, token_off) = boot(
         pool.clone(),
         &dir,
@@ -162,7 +163,28 @@ db_test!(similar_embeddings_ai_on_and_off, |pool, dir| {
     .await;
     assert_eq!(st, StatusCode::OK, "{off}");
     assert_eq!(off["disabled"], true);
-    assert_eq!(off["items"], json!([]));
+
+    let run_bare = seed_failed_run(&app_off, &token_off).await;
+    triage::triage_run(&pool, run_bare).await.unwrap();
+    let cluster_bare: Uuid =
+        sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1 LIMIT 1")
+            .bind(run_bare)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (st, bare) = send(
+        &app_off,
+        auth(
+            "GET",
+            &format!("/clusters/{cluster_bare}/similar"),
+            &token_off,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bare}");
+    assert_eq!(bare["disabled"], true);
+    assert_eq!(bare["items"], json!([]));
 
     // MCP tool
     let (st, mcp) = crate::test_support::mcp_post(
