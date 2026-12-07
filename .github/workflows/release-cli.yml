@@ -18,6 +18,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build suitrun-cli
         run: cargo build -p suitrun-cli --release
+      - name: Smoke-run release binary
+        run: ./target/release/suitrun-cli --help
       - name: Pack asset
         run: |
           cp target/release/suitrun-cli suitrun-cli-x86_64-unknown-linux-gnu

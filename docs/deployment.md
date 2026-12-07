@@ -78,4 +78,4 @@ Clients that do not offer `X25519MLKEM768` still fall back to classical `X25519`
 - Browser and CI TLS terminate at the reverse proxy. With Caddy 2.10 or later as above, hybrid post-quantum key exchange is available by default.
 - OIDC ID tokens are signed by the IdP (typically RSA or ECDSA). Suitrun verifies them via JWKS; the strength of those signatures is the IdP’s choice.
 
-**Still classical until [#68](https://github.com/dsolisp/suitrun/issues/68):** outbound HTTPS from the Suitrun server and CLI (`reqwest` / rustls) does not yet negotiate `X25519MLKEM768`.
+**Outbound HTTPS** from the Suitrun server and CLI uses rustls with the **aws-lc-rs** provider and prefers hybrid `X25519MLKEM768` (see issue [#68](https://github.com/dsolisp/suitrun/issues/68)). Peers that do not offer the hybrid still fall back to classical groups.

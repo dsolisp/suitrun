@@ -24,6 +24,7 @@ pub struct RunEvent {
 
 /// Shared HTTP client for webhook delivery (timeouts required; issue #33).
 pub fn http_client() -> reqwest::Client {
+    crate::tls::ensure_crypto_provider();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .connect_timeout(Duration::from_secs(3))

@@ -188,6 +188,10 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    // reqwest uses rustls-*-no-provider; install aws-lc-rs once for this process.
+    // Err means a provider is already installed — fine either way.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     let cli = Cli::parse();
     if cli.url.is_empty() || cli.token.is_empty() {
         bail!("--url / SUITRUN_URL and --token / SUITRUN_TOKEN are required");

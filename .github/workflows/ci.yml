@@ -43,6 +43,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo machete
       - run: cargo test -p suitrun -p suitrun-cli -- --nocapture
+      - name: Confirm ring is not on the rustls path
+        run: '! cargo tree -e normal -i ring 2>/dev/null | grep -q rustls'
       - run: cargo run -p suitrun -- migrate
       - name: OpenAPI drift check
         run: |
