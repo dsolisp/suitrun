@@ -8,9 +8,6 @@ COPY apps/web/ ./
 RUN npm run build
 
 FROM rust:1.85-bookworm AS builder
-# aws-lc-rs (rustls crypto provider) needs cmake + a C toolchain at build time.
-RUN apt-get update && apt-get install -y --no-install-recommends cmake clang \
-  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates

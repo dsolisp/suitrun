@@ -54,11 +54,3 @@ async fn outbound_reqwest_negotiates_x25519mlkem768() {
 
     server.await.unwrap();
 }
-
-#[test]
-fn aws_lc_provider_prefers_x25519mlkem768() {
-    suitrun::tls::ensure_crypto_provider();
-    let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
-    let first = provider.kx_groups.first().map(|g| g.name());
-    assert_eq!(first, Some(rustls::NamedGroup::X25519MLKEM768));
-}

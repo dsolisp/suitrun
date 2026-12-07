@@ -13,19 +13,8 @@ pub struct ApiClient {
     http: reqwest::Client,
 }
 
-fn ensure_crypto_provider() {
-    use std::sync::Once;
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .expect("install aws-lc-rs as the default rustls CryptoProvider");
-    });
-}
-
 impl ApiClient {
     pub fn new(url: &str, token: &str) -> Self {
-        ensure_crypto_provider();
         Self {
             base: url.trim_end_matches('/').to_string(),
             token: token.to_string(),

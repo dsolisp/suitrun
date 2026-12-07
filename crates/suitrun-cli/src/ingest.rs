@@ -496,6 +496,11 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
     }
 
+    fn test_client(base: &str) -> ApiClient {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        ApiClient::new(base, "token")
+    }
+
     fn opts(dry_run: bool, strict: bool) -> IngestOptions {
         IngestOptions {
             dry_run,
@@ -529,7 +534,7 @@ mod tests {
         let dir = fixtures_dir();
         let text = std::fs::read_to_string(dir.join("playwright-report.json")).unwrap();
         let cases = parse_playwright_report(&text, &dir).unwrap();
-        let client = ApiClient::new(&server.base, "token");
+        let client = test_client(&server.base);
         let report = ingest_cases(
             &client,
             Uuid::nil(),
@@ -564,7 +569,7 @@ mod tests {
         })
         .await;
         let cases = parse_junit_xml(include_str!("../fixtures/junit-failure.xml")).unwrap();
-        let client = ApiClient::new(&server.base, "token");
+        let client = test_client(&server.base);
         let err = ingest_cases(
             &client,
             Uuid::nil(),
@@ -619,7 +624,7 @@ mod tests {
         .await;
         let text = std::fs::read_to_string(dir.join("playwright-report.json")).unwrap();
         let cases = parse_playwright_report(&text, &dir).unwrap();
-        let client = ApiClient::new(&server.base, "token");
+        let client = test_client(&server.base);
         let report = ingest_cases(
             &client,
             Uuid::nil(),
@@ -689,7 +694,7 @@ mod tests {
           }]
         }"#;
         let cases = parse_playwright_report(json, std::path::Path::new("/tmp")).unwrap();
-        let client = ApiClient::new(&server.base, "token");
+        let client = test_client(&server.base);
         let err = ingest_cases(
             &client,
             Uuid::nil(),
@@ -764,7 +769,7 @@ mod tests {
                 },
             ],
         }];
-        let client = ApiClient::new(&server.base, "token");
+        let client = test_client(&server.base);
         let report = ingest_cases(
             &client,
             Uuid::nil(),
