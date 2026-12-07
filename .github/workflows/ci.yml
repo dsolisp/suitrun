@@ -23,6 +23,13 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://suitrun:suitrun@localhost:5432/suitrun
+      SUITRUN_ENV: test
+      SUITRUN_BIND: 127.0.0.1:8080
+      SUITRUN_JWT_SECRET: ci-action-secret
+      SUITRUN_ATTACHMENT_DIR: /tmp/suitrun-attachments
+      SUITRUN_ADMIN_EMAIL: admin@suitrun.local
+      SUITRUN_ADMIN_PASSWORD: adminadmin
+      SUITRUN_URL: http://127.0.0.1:8080
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -41,69 +48,22 @@ jobs:
         run: |
           cargo run -p suitrun -- openapi --out /tmp/openapi.json
           diff -u openapi/openapi.json /tmp/openapi.json
-
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm run generate
-      - run: git diff --exit-code -- packages/api-client/src/schema.ts
-
-  # End-to-end: composite action (uses: ./) against a real server + Postgres.
-  action:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: suitrun
-          POSTGRES_PASSWORD: suitrun
-          POSTGRES_DB: suitrun
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U suitrun -d suitrun"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgres://suitrun:suitrun@localhost:5432/suitrun
-      SUITRUN_ENV: test
-      SUITRUN_BIND: 127.0.0.1:8080
-      SUITRUN_JWT_SECRET: ci-action-secret
-      SUITRUN_ATTACHMENT_DIR: /tmp/suitrun-attachments
-      SUITRUN_ADMIN_EMAIL: admin@suitrun.local
-      SUITRUN_ADMIN_PASSWORD: adminadmin
-      SUITRUN_URL: http://127.0.0.1:8080
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build server and CLI
-        run: cargo build -p suitrun -p suitrun-cli --release
-      - run: ./target/release/suitrun migrate
-      - name: Start API
+      - name: Start API for action e2e
         run: |
           mkdir -p "$SUITRUN_ATTACHMENT_DIR"
-          ./target/release/suitrun serve &
-          for i in $(seq 1 30); do
-            curl -sf "$SUITRUN_URL/api/v1/health" && break
+          cargo run -p suitrun -- serve &
+          for i in $(seq 1 60); do
+            curl -sf "$SUITRUN_URL/api/v1/health" && exit 0
             sleep 1
           done
-          curl -sf "$SUITRUN_URL/api/v1/health"
+          echo "API did not become healthy" >&2
+          exit 1
       - name: Seed project, cases, and token
         id: seed
         run: |
           set -euo pipefail
-          CLI=./target/release/suitrun-cli
+          CLI=./target/debug/suitrun-cli
+          test -x "$CLI"
           SESSION=$(curl -sf -X POST "$SUITRUN_URL/api/v1/auth/login" \
             -H 'Content-Type: application/json' \
             -d "{\"email\":\"$SUITRUN_ADMIN_EMAIL\",\"password\":\"$SUITRUN_ADMIN_PASSWORD\"}" \
@@ -138,7 +98,7 @@ jobs:
           file: crates/suitrun-cli/fixtures/junit-failure.xml
           strict: "true"
           close-run: "true"
-          cli-path: ${{ github.workspace }}/target/release/suitrun-cli
+          cli-path: ${{ github.workspace }}/target/debug/suitrun-cli
       - name: Assert action outputs
         run: |
           set -euo pipefail
@@ -148,3 +108,19 @@ jobs:
           STATUS=$(curl -sf -H "Authorization: Bearer ${{ steps.seed.outputs.token }}" \
             "$SUITRUN_URL/api/v1/runs/${{ steps.report.outputs.run-id }}" | jq -r .status)
           test "$STATUS" = "closed"
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run generate
+      - run: git diff --exit-code -- packages/api-client/src/schema.ts

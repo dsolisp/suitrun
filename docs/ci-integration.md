@@ -4,8 +4,10 @@ Suitrun accepts automated results over HTTP with scoped API tokens. Prefer the o
 
 ## GitHub Action (recommended)
 
+Pin a published `v*` tag. The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. No `v*` release exists until you publish one (see `.github/workflows/release-cli.yml`). Example after `v0.1.0` is published:
+
 ```yaml
-- uses: dsolisp/suitrun@v1
+- uses: dsolisp/suitrun@v0.1.0
   with:
     url: ${{ secrets.SUITRUN_URL }}
     token: ${{ secrets.SUITRUN_TOKEN }}
@@ -15,11 +17,14 @@ Suitrun accepts automated results over HTTP with scoped API tokens. Prefer the o
     # run-id: ...          # alternative to project-id
     # strict: true         # default
     # close-run: true      # default; enqueues triage
+    # cli-path: ...        # local executable; skips the download
 ```
 
-The action shells out to `suitrun-cli` only (no reimplemented import logic). Commit, branch, env, and attempt come from the CLI’s existing GitHub env detection. The idempotency key is `gha-$GITHUB_RUN_ID`.
+A moving major tag such as `@v1` works the same way once you publish a `v1` / `v1.x` release with the CLI asset.
 
-**CLI binary:** by default the action downloads the linux amd64 asset from a `cli-v*` GitHub release (see `.github/workflows/release-cli.yml`). Pass `cli-path` to use a binary you already built (required for `uses: ./` in this repo’s CI before/without a release). Optional `version` pins a release tag instead of `latest`.
+The action creates a run (when you pass `project-id`), imports the report, and optionally closes the run. Commit, branch, env, and attempt come from GitHub env when those flags are omitted. Each step uses a unique idempotency key: `gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION`.
+
+Inputs: `url`, `token`, `format`, `file`, and either `run-id` or `project-id`. Optional: `strict`, `close-run`, `cli-path`.
 
 Outputs: `run-id`, `matched`, `unmatched`.
 
@@ -48,11 +53,10 @@ suitrun-cli runs create \
   --url "$SUITRUN_URL" \
   --token "$SUITRUN_TOKEN" \
   --project-id "$PROJECT_ID" \
-  --name "ci-$(date +%Y%m%d)" \
-  --include-all true
+  --name "ci-$(date +%Y%m%d)"
 ```
 
-Or pass an existing `--run-id` to the action / import commands. Cases must exist with `external_key` values that match JUnit `classname.name`, or titles that match the testcase `name` (fallback).
+The create call includes every case in the project (`include_all: true`). Or pass an existing `--run-id` to the action / import commands. Cases must exist with `external_key` values that match JUnit `classname.name`, or titles that match the testcase `name` (fallback).
 
 ## 3. Import JUnit
 
@@ -74,7 +78,7 @@ suitrun-cli results import-junit \
   --run-id "$SUITRUN_RUN_ID" \
   --file target/surefire-reports/TEST.xml \
   --strict \
-  --idempotency-key "gha-$GITHUB_RUN_ID"
+  --idempotency-key "gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION"
 ```
 
 `--strict` exits non-zero if any result is unmatched or errored, or if an artifact upload fails. `Idempotency-Key` prevents double-ingest of the result rows on job retries (24h window). Artifact bytes are uploaded after that call. A retry that receives the stored bulk response skips a file when the same kind and sha256 are already on the result.
@@ -94,7 +98,7 @@ suitrun-cli results import-junit \
   --env ci \
   --attempt "$GITHUB_RUN_ATTEMPT" \
   --strict \
-  --idempotency-key "gha-$GITHUB_RUN_ID"
+  --idempotency-key "gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION"
 ```
 
 On GitHub Actions the same four values are picked up with the flags omitted. They are stored on each result row. JUnit `system-out` and `system-err` go to `raw_failure`, not to `comment`.
@@ -110,7 +114,7 @@ suitrun-cli results import-playwright \
   --run-id "$SUITRUN_RUN_ID" \
   --file playwright-report.json \
   --strict \
-  --idempotency-key "gha-$GITHUB_RUN_ID-pw"
+  --idempotency-key "gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION"
 ```
 
 Screenshots, traces, and videos referenced by the report are uploaded to `POST /api/v1/results/{id}/artifacts` (64 MiB). The bulk response includes `created_results[].result_id` for that. To attach a file to a result you already have:
@@ -149,4 +153,4 @@ suitrun-cli runs close \
   --run-id "$SUITRUN_RUN_ID"
 ```
 
-The action does this when `close-run: true` (default). Details: [triage.md](triage.md). LLM labels: [local-ai.md](local-ai.md).
+The action does this when `close-run: true` (default). Closing enqueues triage; run `suitrun worker` so clusters and labels are processed. Details: [triage.md](triage.md). LLM labels: [local-ai.md](local-ai.md).

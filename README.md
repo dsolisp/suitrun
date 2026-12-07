@@ -55,7 +55,7 @@ Open [http://localhost:8080](http://localhost:8080).
 - **Repository** — Keep the case catalog versioned with steps, folders, and attachments so manual and automated work share one source of truth. [Getting started](docs/getting-started.md)
 - **Runs** — Bundle the cases you will execute, walk them in the UI with live updates, and close when the cycle is done so triage can start. [Getting started](docs/getting-started.md)
 - **Planning** — Group cases into plans and milestones, and link requirements, so coverage and release scope stay visible next to execution.
-- **CI ingest** — Report JUnit or Playwright JSON from GitHub Actions with `uses: dsolisp/suitrun@v1` (or call `suitrun-cli` directly), including artifacts, without a separate TMS sync. [CI integration](docs/ci-integration.md) · [Import formats](docs/import-formats.md)
+- **CI ingest** — Report JUnit or Playwright JSON from GitHub Actions with the Suitrun Action (pin a published `v*` tag) or `suitrun-cli`, including artifacts, without a separate TMS sync. [CI integration](docs/ci-integration.md) · [Import formats](docs/import-formats.md)
 - **Failure triage** — After close, Suitrun groups the same failure signature into clusters and records flake rates so you review once per pattern instead of every red row. Labels, defect links, and quarantine notes are human-driven suggestions; they never change result status. [Triage](docs/triage.md)
 - **Optional local LLM labels** — With AI enabled (Ollama by default), the worker can suggest a label per cluster. Model output is optional, auditable, and overridable; it does not pass/fail tests. [Local AI](docs/local-ai.md) · [Evaluation / shadow mode](docs/triage-evaluation.md)
 - **Visual triage** — Upload baseline and actual screenshots on a result. Suitrun diffs pixels first and can ask a local vision model on the crop; verdicts are assistive only. [Visual triage](docs/visual-triage.md)
@@ -97,8 +97,10 @@ Open [http://localhost:8080](http://localhost:8080).
 
 ### Report CI results (GitHub Action)
 
+Pin a published `v*` tag (for example `@v0.1.0` once that release exists):
+
 ```yaml
-- uses: dsolisp/suitrun@v1
+- uses: dsolisp/suitrun@v0.1.0
   with:
     url: ${{ secrets.SUITRUN_URL }}
     token: ${{ secrets.SUITRUN_TOKEN }}

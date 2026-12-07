@@ -22,7 +22,7 @@ inputs:
     required: false
     default: ""
   project-id:
-    description: Project id used to create a run (include_all). Provide this or run-id.
+    description: Project id used to create a run that includes all cases. Provide this or run-id.
     required: false
     default: ""
   strict:
@@ -34,13 +34,9 @@ inputs:
     required: false
     default: "true"
   cli-path:
-    description: Path to a suitrun-cli binary (skips the release download; use in CI with uses: ./)
+    description: Path to an executable suitrun-cli (skips downloading the release binary)
     required: false
     default: ""
-  version:
-    description: CLI release tag to download (e.g. cli-v0.1.0), or `latest`
-    required: false
-    default: "latest"
 
 outputs:
   run-id:
@@ -61,28 +57,29 @@ runs:
       shell: bash
       env:
         INPUT_CLI_PATH: ${{ inputs.cli-path }}
-        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
       run: |
         set -euo pipefail
         if [[ -n "${INPUT_CLI_PATH}" ]]; then
-          test -x "${INPUT_CLI_PATH}" || test -f "${INPUT_CLI_PATH}"
-          chmod +x "${INPUT_CLI_PATH}" || true
+          if [[ ! -x "${INPUT_CLI_PATH}" ]]; then
+            echo "::error::cli-path must be an executable file: ${INPUT_CLI_PATH}"
+            exit 1
+          fi
           echo "path=${INPUT_CLI_PATH}" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        DEST="${RUNNER_TEMP}/suitrun-cli"
-        ASSET="suitrun-cli-x86_64-unknown-linux-gnu"
-        if [[ "${INPUT_VERSION}" == "latest" ]]; then
-          TAG=$(curl -fsSL https://api.github.com/repos/dsolisp/suitrun/releases/latest | jq -r .tag_name)
-        else
-          TAG="${INPUT_VERSION}"
-        fi
-        if [[ -z "${TAG}" || "${TAG}" == "null" ]]; then
-          echo "::error::No Suitrun CLI release found. Pass cli-path, or publish a cli-v* release (see .github/workflows/release-cli.yml)."
+        TAG="${ACTION_REF}"
+        if [[ -z "${TAG}" ]]; then
+          echo "::error::Cannot resolve action version (github.action_ref is empty). Pass cli-path, or use a released tag such as dsolisp/suitrun@v0.1.0."
           exit 1
         fi
-        curl -fsSL -o "${DEST}" \
-          "https://github.com/dsolisp/suitrun/releases/download/${TAG}/${ASSET}"
+        DEST="${RUNNER_TEMP}/suitrun-cli"
+        ASSET="suitrun-cli-x86_64-unknown-linux-gnu"
+        URL="https://github.com/dsolisp/suitrun/releases/download/${TAG}/${ASSET}"
+        if ! curl -fsSL -o "${DEST}" "${URL}"; then
+          echo "::error::Failed to download ${URL}. Publish a release for tag ${TAG} (see .github/workflows/release-cli.yml), or pass cli-path."
+          exit 1
+        fi
         chmod +x "${DEST}"
         echo "path=${DEST}" >> "$GITHUB_OUTPUT"
 
@@ -121,8 +118,7 @@ runs:
           NAME="ci-${GITHUB_RUN_ID:-local}"
           CREATE_JSON=$("${CLI}" runs create \
             --project-id "${INPUT_PROJECT_ID}" \
-            --name "${NAME}" \
-            --include-all true)
+            --name "${NAME}")
           RUN_ID=$(echo "${CREATE_JSON}" | jq -r .id)
           test -n "${RUN_ID}" && [[ "${RUN_ID}" != "null" ]]
         fi
@@ -135,7 +131,7 @@ runs:
         if [[ "${INPUT_STRICT}" == "true" ]]; then
           STRICT_ARGS+=(--strict)
         fi
-        IDEMPOTENCY="gha-${GITHUB_RUN_ID:-local}"
+        IDEMPOTENCY="gha-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${GITHUB_ACTION:-step}"
         BODY=$("${CLI}" results "${IMPORT_SUB}" \
           --run-id "${RUN_ID}" \
           --file "${INPUT_FILE}" \

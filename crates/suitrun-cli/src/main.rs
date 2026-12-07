@@ -24,12 +24,12 @@ fn parse_artifact_kind(s: &str) -> Result<ArtifactKind, String> {
 #[derive(Parser, Debug)]
 #[command(name = "suitrun-cli", about = "Suitrun CI helper CLI")]
 struct Cli {
-    /// Base URL (or `SUITRUN_URL`). Global so it can follow the subcommand.
-    #[arg(long, env = "SUITRUN_URL", global = true)]
-    url: Option<String>,
-    /// Bearer token (or `SUITRUN_TOKEN`).
-    #[arg(long, env = "SUITRUN_TOKEN", global = true)]
-    token: Option<String>,
+    // Clap 4 forbids required globals ("Global arguments cannot be required").
+    // Empty default keeps String + global; reject empty after parse.
+    #[arg(long, env = "SUITRUN_URL", global = true, default_value = "")]
+    url: String,
+    #[arg(long, env = "SUITRUN_TOKEN", global = true, default_value = "")]
+    token: String,
     #[command(subcommand)]
     command: Commands,
 }
@@ -149,17 +149,12 @@ impl ContextArgs {
 
 #[derive(Subcommand, Debug)]
 enum RunsCmd {
-    /// Create a run that includes all project cases (or a named subset later)
+    /// Create a run that includes every case in the project
     Create {
         #[arg(long)]
         project_id: Uuid,
         #[arg(long)]
         name: String,
-        #[arg(long, default_value = "")]
-        build_label: String,
-        /// Include every case in the project (default true).
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-        include_all: bool,
     },
     /// Mark a run closed (enqueues triage when the worker is running)
     Close {
@@ -194,9 +189,10 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let url = require_flag(cli.url, "--url / SUITRUN_URL")?;
-    let token = require_flag(cli.token, "--token / SUITRUN_TOKEN")?;
-    let client = ApiClient::new(&url, &token);
+    if cli.url.is_empty() || cli.token.is_empty() {
+        bail!("--url / SUITRUN_URL and --token / SUITRUN_TOKEN are required");
+    }
+    let client = ApiClient::new(&cli.url, &cli.token);
     match cli.command {
         Commands::Auth {
             command: AuthCmd::CreateToken { name, scopes },
@@ -227,14 +223,8 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&body)?);
         }
         Commands::Runs {
-            command:
-                RunsCmd::Create {
-                    project_id,
-                    name,
-                    build_label,
-                    include_all,
-                },
-        } => runs_create(&client, project_id, &name, &build_label, include_all).await?,
+            command: RunsCmd::Create { project_id, name },
+        } => runs_create(&client, project_id, &name).await?,
         Commands::Runs {
             command: RunsCmd::Close { run_id },
         } => runs_close(&client, run_id).await?,
@@ -250,26 +240,13 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn require_flag(value: Option<String>, name: &str) -> Result<String> {
-    value
-        .filter(|s| !s.is_empty())
-        .with_context(|| format!("missing {name}"))
-}
-
-async fn runs_create(
-    client: &ApiClient,
-    project_id: Uuid,
-    name: &str,
-    build_label: &str,
-    include_all: bool,
-) -> Result<()> {
+async fn runs_create(client: &ApiClient, project_id: Uuid, name: &str) -> Result<()> {
     let (status, body) = client
         .post_json_text(
             &format!("/api/v1/projects/{project_id}/runs"),
             &serde_json::json!({
                 "name": name,
-                "build_label": build_label,
-                "include_all": include_all,
+                "include_all": true,
             }),
             &[],
         )

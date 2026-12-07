@@ -1,10 +1,10 @@
-# Publish a linux amd64 suitrun-cli binary for the GitHub Action download path.
-# Tag example: cli-v0.1.0
+# Publish a linux amd64 suitrun-cli binary next to the GitHub Action tag.
+# Tag example: v0.1.0 (users then write uses: dsolisp/suitrun@v0.1.0).
 name: release-cli
 
 on:
   push:
-    tags: ["cli-v*"]
+    tags: ["v*"]
 
 permissions:
   contents: write

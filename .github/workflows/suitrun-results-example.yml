@@ -1,4 +1,5 @@
-# Example only — enable via workflow_dispatch after configuring secrets.
+# Example only — enable via workflow_dispatch after configuring secrets
+# and publishing a v* tag (release-cli.yml) so the Action can download suitrun-cli.
 name: suitrun-results-example
 
 on:
@@ -20,12 +21,10 @@ jobs:
           </testsuite>
           XML
       - name: Report to Suitrun
-        uses: dsolisp/suitrun@v1
+        uses: dsolisp/suitrun@v0.1.0
         with:
           url: ${{ secrets.SUITRUN_URL }}
           token: ${{ secrets.SUITRUN_TOKEN }}
           project-id: ${{ secrets.SUITRUN_PROJECT_ID }}
           format: junit
           file: /tmp/example-junit.xml
-          # Prefer a release binary. For a fork of this repo before the first
-          # cli-v* release, build suitrun-cli and pass cli-path instead.
