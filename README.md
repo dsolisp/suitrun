@@ -110,7 +110,7 @@ Inputs, outputs, and the CLI path: [`docs/ci-integration.md`](docs/ci-integratio
 | [PR test selection](docs/pr-test-selection.md) | Shadow recommend |
 | [Visual triage](docs/visual-triage.md) | Baseline / actual + VLM |
 | [Triage evaluation](docs/triage-evaluation.md) | Gold set + shadow mode |
-| [SAML / OIDC](docs/saml-oidc.md) | IdP wiring |
+| [SAML / OIDC](docs/saml-oidc.md) | OIDC login (PKCE) / SAML via IdP |
 | [Backup / restore](docs/backup-restore.md) | Postgres + attachments |
 
 OpenAPI: [`openapi/openapi.json`](openapi/openapi.json). TypeScript client: [`packages/api-client`](packages/api-client). Example workflow: [`.github/workflows/suitrun-results-example.yml`](.github/workflows/suitrun-results-example.yml).

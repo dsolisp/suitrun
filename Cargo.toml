@@ -45,6 +45,7 @@ utoipa = { version = "5", features = ["chrono", "uuid", "axum_extras"] }
 utoipa-swagger-ui = { version = "9", features = ["axum"] }
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
 url = "2"
+openidconnect = { version = "4.1", default-features = false, features = ["reqwest", "rustls-tls"] }
 quick-xml = { version = "0.37", features = ["serialize"] }
 csv = "1"
 rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-streamable-http-server", "schemars"] }

@@ -68,8 +68,13 @@ pub struct Config {
     pub jwt_secret: String,
     pub attachment_dir: PathBuf,
     pub web_dist: Option<PathBuf>,
+    /// Public base URL of this Suitrun instance (no trailing slash), e.g. https://suitrun.example.
+    /// Required for OIDC; callback is `{public_url}/api/v1/auth/oidc/callback`.
+    pub public_url: Option<String>,
     pub oidc_issuer: Option<String>,
     pub oidc_client_id: Option<String>,
+    /// Optional. Omit for public clients (PKCE-only).
+    pub oidc_client_secret: Option<String>,
     pub bootstrap_admin_email: String,
     pub bootstrap_admin_password: String,
     pub ai: AiConfig,
@@ -89,14 +94,21 @@ impl Config {
                     .unwrap_or_else(|_| "./data/attachments".into()),
             ),
             web_dist: std::env::var("SUITRUN_WEB_DIST").ok().map(PathBuf::from),
-            oidc_issuer: std::env::var("SUITRUN_OIDC_ISSUER").ok(),
-            oidc_client_id: std::env::var("SUITRUN_OIDC_CLIENT_ID").ok(),
+            public_url: env_nonempty("SUITRUN_PUBLIC_URL").map(|u| u.trim_end_matches('/').into()),
+            oidc_issuer: env_nonempty("SUITRUN_OIDC_ISSUER")
+                .map(|u| u.trim_end_matches('/').into()),
+            oidc_client_id: env_nonempty("SUITRUN_OIDC_CLIENT_ID"),
+            oidc_client_secret: env_nonempty("SUITRUN_OIDC_CLIENT_SECRET"),
             bootstrap_admin_email: std::env::var("SUITRUN_ADMIN_EMAIL")
                 .unwrap_or_else(|_| "admin@suitrun.local".into()),
             bootstrap_admin_password: std::env::var("SUITRUN_ADMIN_PASSWORD")
                 .unwrap_or_else(|_| DEFAULT_ADMIN_PASSWORD.into()),
             ai: AiConfig::from_env(),
         }
+    }
+
+    pub fn oidc_enabled(&self) -> bool {
+        self.oidc_issuer.is_some() && self.oidc_client_id.is_some() && self.public_url.is_some()
     }
 
     /// Call from `serve` only. Defaults are allowed when `SUITRUN_ENV` is `dev` or `test`.

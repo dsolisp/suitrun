@@ -24,6 +24,14 @@ export interface paths {
   "/api/v1/auth/me": {
     get: operations["auth_me"];
   };
+  "/api/v1/auth/oidc/callback": {
+    /** GET /api/v1/auth/oidc/callback — exchange code, verify ID token, issue session. */
+    get: operations["oidc_callback"];
+  };
+  "/api/v1/auth/oidc/login": {
+    /** GET /api/v1/auth/oidc/login — redirect browser to the IdP. */
+    get: operations["oidc_login"];
+  };
   "/api/v1/auth/tokens": {
     get: operations["list_api_tokens"];
     post: operations["create_api_token"];
@@ -1522,6 +1530,44 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["AuthUser"];
+        };
+      };
+    };
+  };
+  /** GET /api/v1/auth/oidc/callback — exchange code, verify ID token, issue session. */
+  oidc_callback: {
+    parameters: {
+      query?: {
+        /** @description Authorization code */
+        code?: string;
+        /** @description CSRF state */
+        state?: string;
+      };
+    };
+    responses: {
+      /** @description Redirect to SPA with session fragment */
+      307: {
+        content: never;
+      };
+      /** @description Invalid callback */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  /** GET /api/v1/auth/oidc/login — redirect browser to the IdP. */
+  oidc_login: {
+    responses: {
+      /** @description Redirect to IdP */
+      307: {
+        content: never;
+      };
+      /** @description OIDC not configured */
+      503: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
         };
       };
     };

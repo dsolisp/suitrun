@@ -1,23 +1,44 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '@/api/client'
+import { useOidcStatus } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuth } from '@/lib/auth'
 
+function readOidcHash(): { token: string; csrf?: string } | null {
+  if (typeof window === 'undefined') return null
+  const raw = window.location.hash.replace(/^#/, '')
+  if (!raw) return null
+  const params = new URLSearchParams(raw)
+  const token = params.get('token')
+  if (!token) return null
+  return { token, csrf: params.get('csrf_token') ?? undefined }
+}
+
 export function LoginPage() {
   const { t } = useTranslation()
-  const { login } = useAuth()
+  const { login, acceptSession } = useAuth()
   const navigate = useNavigate()
   const router = useRouter()
+  const oidcQuery = useOidcStatus()
+  const oidcEnabled = Boolean(oidcQuery.data?.enabled)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const oidc = readOidcHash()
+    if (!oidc) return
+    acceptSession(oidc.token, oidc.csrf)
+    window.history.replaceState(null, '', window.location.pathname)
+    void router.invalidate().then(() => navigate({ to: '/' }))
+  }, [acceptSession, navigate, router])
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -58,7 +79,7 @@ export function LoginPage() {
           <CardTitle className="text-base">{t('login.title')}</CardTitle>
           <p className="text-xs text-fg-muted">{t('login.subtitle')}</p>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
           <form className="space-y-3" onSubmit={onSubmit} noValidate>
             {error ? (
               <div
@@ -103,6 +124,18 @@ export function LoginPage() {
               {busy ? t('common.loading') : t('common.signIn')}
             </Button>
           </form>
+          {oidcEnabled ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              onClick={() => {
+                window.location.assign('/api/v1/auth/oidc/login')
+              }}
+            >
+              {t('login.sso')}
+            </Button>
+          ) : null}
         </CardContent>
       </Card>
     </div>

@@ -49,6 +49,7 @@ const resources = {
         subtitle: 'Test management for focused QA teams',
         email: 'Email',
         password: 'Password',
+        sso: 'Sign in with SSO',
         invalidCredentials: 'Incorrect email or password.',
         networkError: 'Could not reach the server. Try again.',
       },

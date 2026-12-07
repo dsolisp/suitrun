@@ -22,6 +22,8 @@ type AuthContextValue = {
   token: string | null
   isAuthenticated: boolean
   login: (email: string, password: string) => Promise<void>
+  /** Store a session issued by OIDC callback (hash fragment). */
+  acceptSession: (token: string, csrf?: string) => void
   logout: () => void
 }
 
@@ -57,15 +59,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
   }, [token])
 
+  const acceptSession = useCallback((tokenValue: string, csrf?: string) => {
+    localStorage.setItem('suitrun.token', tokenValue)
+    if (csrf) {
+      localStorage.setItem('suitrun.csrf', csrf)
+    }
+    setToken(tokenValue)
+  }, [])
+
   const login = useCallback(async (email: string, password: string) => {
     const session = await api.login({ email, password })
-    localStorage.setItem('suitrun.token', session.token)
-    if (session.csrf_token) {
-      localStorage.setItem('suitrun.csrf', session.csrf_token)
-    }
-    setToken(session.token)
+    acceptSession(session.token, session.csrf_token)
     setUser(mapUser(session.user))
-  }, [])
+  }, [acceptSession])
 
   const logout = useCallback(() => {
     localStorage.removeItem('suitrun.token')
@@ -80,9 +86,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       token,
       isAuthenticated: Boolean(token && user),
       login,
+      acceptSession,
       logout,
     }),
-    [user, token, login, logout],
+    [user, token, login, acceptSession, logout],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

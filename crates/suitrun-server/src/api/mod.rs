@@ -208,6 +208,8 @@ pub fn router_path_templates() -> &'static [&'static str] {
     &[
         "/health",
         "/auth/login",
+        "/auth/oidc/login",
+        "/auth/oidc/callback",
         "/auth/me",
         "/auth/tokens",
         "/auth/tokens/{id}",
@@ -407,6 +409,8 @@ fn routes() -> Router<AppState> {
             "/projects/{project_id}/recommend",
             post(cases::recommend_cases),
         )
+        .route("/auth/oidc/login", get(crate::oidc::oidc_login))
+        .route("/auth/oidc/callback", get(crate::oidc::oidc_callback))
 }
 
 fn result_evidence_router() -> Router<AppState> {

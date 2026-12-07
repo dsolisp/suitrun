@@ -41,6 +41,7 @@ tracing-subscriber.workspace = true
 utoipa.workspace = true
 utoipa-swagger-ui.workspace = true
 url.workspace = true
+openidconnect.workspace = true
 uuid.workspace = true
 quick-xml.workspace = true
 csv.workspace = true
@@ -49,4 +50,6 @@ schemars.workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1"
+jsonwebtoken = "9"
+rsa = { version = "0.9", features = ["pem"] }
 tower = { workspace = true, features = ["util"] }

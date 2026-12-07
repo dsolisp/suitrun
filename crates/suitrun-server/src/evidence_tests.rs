@@ -22,8 +22,10 @@ fn test_config(dir: &Path) -> Config {
         jwt_secret: "test-secret".into(),
         attachment_dir: dir.to_path_buf(),
         web_dist: None,
+        public_url: None,
         oidc_issuer: None,
         oidc_client_id: None,
+        oidc_client_secret: None,
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
         ai: Default::default(),
@@ -191,6 +193,7 @@ db_test!(result_evidence_round_trip, |pool, dir| {
             20260101000008,
             20260101000009,
             20260101000010,
+            20260101000011,
         ]
     );
 

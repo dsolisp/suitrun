@@ -96,6 +96,8 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::admin::oidc_status,
         crate::api::admin::saml_docs,
         crate::api::admin::ai_draft_case,
+        crate::oidc::oidc_login,
+        crate::oidc::oidc_callback,
     ),
     components(schemas(
         HealthResponse,

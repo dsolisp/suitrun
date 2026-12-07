@@ -104,7 +104,7 @@ pub fn random_token() -> String {
     hex::encode(bytes)
 }
 
-async fn load_permissions(state: &AppState, user_id: Uuid) -> AppResult<Vec<String>> {
+pub(crate) async fn load_permissions(state: &AppState, user_id: Uuid) -> AppResult<Vec<String>> {
     let permissions: Vec<(String,)> = sqlx::query_as(
         "SELECT permission FROM role_permissions WHERE role_id = (SELECT global_role_id FROM users WHERE id = $1)",
     )
@@ -165,7 +165,22 @@ pub async fn login(state: &AppState, req: LoginRequest) -> AppResult<LoginRespon
     }
 
     let permissions = load_permissions(state, id).await?;
+    create_session(
+        state,
+        AuthUser {
+            id,
+            email: req.email,
+            display_name,
+            global_role: role,
+            permissions,
+            token_scopes: None,
+        },
+    )
+    .await
+}
 
+/// Issue a normal browser session (shared by password and OIDC login).
+pub async fn create_session(state: &AppState, user: AuthUser) -> AppResult<LoginResponse> {
     let raw = random_token();
     let csrf = random_token();
     let token_hash = hash_token(&raw);
@@ -177,7 +192,7 @@ pub async fn login(state: &AppState, req: LoginRequest) -> AppResult<LoginRespon
         VALUES ($1, $2, $3, $4)
         "#,
     )
-    .bind(id)
+    .bind(user.id)
     .bind(&token_hash)
     .bind(&csrf)
     .bind(expires)
@@ -185,14 +200,7 @@ pub async fn login(state: &AppState, req: LoginRequest) -> AppResult<LoginRespon
     .await?;
 
     Ok(LoginResponse {
-        user: AuthUser {
-            id,
-            email: req.email,
-            display_name,
-            global_role: role,
-            permissions,
-            token_scopes: None,
-        },
+        user,
         token: raw,
         csrf_token: csrf,
     })
