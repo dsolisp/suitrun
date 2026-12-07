@@ -1,10 +1,13 @@
 //! Stateless MCP 2026-07-28 Streamable HTTP server (rmcp).
+//! Thin adapter over shared API/service functions — no duplicated SQL.
 
+use axum::http::request::Parts;
 use axum::http::Request;
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::Response;
 use axum::Router;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolResult, ContentBlock, Implementation, ProtocolVersion, ServerCapabilities, ServerConfig,
@@ -13,11 +16,13 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler};
 use serde::Deserialize;
+use suitrun_api_types::BulkResults;
 use uuid::Uuid;
 
-use crate::api::{cases, plans, projects, runs, ListQuery};
+use crate::api::{cases, plans, projects, results, runs, ListQuery};
 use crate::auth::AuthUser;
 use crate::error::AppError;
+use crate::labeling::{self, Label};
 use crate::state::AppState;
 
 #[derive(Clone)]
@@ -33,6 +38,14 @@ fn json_ok(value: impl serde::Serialize) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
+fn user_from_parts(parts: &Parts) -> Result<AuthUser, McpError> {
+    parts
+        .extensions
+        .get::<AuthUser>()
+        .cloned()
+        .ok_or_else(|| McpError::internal_error("mcp auth context missing".to_string(), None))
+}
+
 impl From<AppError> for McpError {
     fn from(e: AppError) -> Self {
         match e {
@@ -42,6 +55,17 @@ impl From<AppError> for McpError {
             AppError::BadRequest(d) => McpError::invalid_params(d, None),
             other => McpError::internal_error(other.to_string(), None),
         }
+    }
+}
+
+/// Permission string for a tools/call name. Unknown tools keep the baseline `cases.view`.
+fn tool_permission(name: &str) -> &'static str {
+    match name {
+        "report_results" => "results.edit",
+        "suggest_cluster_label" | "suggest_cluster_defect" | "suggest_cluster_quarantine" => {
+            "cases.edit"
+        }
+        _ => "cases.view",
     }
 }
 
@@ -95,6 +119,38 @@ fn default_similar_limit() -> i64 {
     10
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ReportResultsArgs {
+    run_id: Uuid,
+    #[serde(flatten)]
+    body: BulkResults,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SuggestLabelArgs {
+    cluster_id: Uuid,
+    label: Label,
+    #[serde(default)]
+    rationale: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SuggestDefectArgs {
+    cluster_id: Uuid,
+    url: String,
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SuggestQuarantineArgs {
+    cluster_id: Uuid,
+    #[serde(default)]
+    reason: String,
+}
+
 #[tool_router]
 impl SuitrunMcp {
     fn new(state: AppState) -> Self {
@@ -144,6 +200,16 @@ impl SuitrunMcp {
         json_ok(runs::clusters_list(&self.state, args.run_id, args.page).await?)
     }
 
+    #[tool(
+        description = "Triage summary for a run: clusters with effective label, evidence, flake stats"
+    )]
+    async fn triage_run(
+        &self,
+        Parameters(args): Parameters<RunIdPage>,
+    ) -> Result<CallToolResult, McpError> {
+        json_ok(runs::clusters_list(&self.state, args.run_id, args.page).await?)
+    }
+
     #[tool(description = "List flaky-candidate clusters in a project")]
     async fn flaky_tests(
         &self,
@@ -187,6 +253,87 @@ impl SuitrunMcp {
     ) -> Result<CallToolResult, McpError> {
         json_ok(runs::similar_list(&self.state, args.cluster_id, args.limit).await?)
     }
+
+    #[tool(
+        description = "Report results to a run (same path as REST/CLI bulk ingest). Requires results.write."
+    )]
+    async fn report_results(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ReportResultsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        json_ok(
+            results::ingest_bulk(
+                &self.state,
+                &user,
+                args.run_id,
+                args.body,
+                args.idempotency_key.as_deref(),
+            )
+            .await?,
+        )
+    }
+
+    #[tool(
+        description = "Draft cluster label (shadow; not effective). Person approves via override. Never final."
+    )]
+    async fn suggest_cluster_label(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<SuggestLabelArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        let label_id = labeling::suggest_label(
+            &self.state.db,
+            args.cluster_id,
+            user.id,
+            args.label,
+            &args.rationale,
+        )
+        .await?;
+        json_ok(serde_json::json!({
+            "label_id": label_id,
+            "cluster_id": args.cluster_id,
+            "label": args.label,
+            "shadow": true,
+        }))
+    }
+
+    #[tool(
+        description = "Draft defect URL for a cluster (suggestion table only). Person records result_defects to approve."
+    )]
+    async fn suggest_cluster_defect(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<SuggestDefectArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        json_ok(
+            runs::suggest_defect(
+                &self.state,
+                user.id,
+                args.cluster_id,
+                &args.url,
+                &args.title,
+            )
+            .await?,
+        )
+    }
+
+    #[tool(
+        description = "Quarantine suggestion for a cluster (recommendation only; never changes result status)."
+    )]
+    async fn suggest_cluster_quarantine(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<SuggestQuarantineArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        json_ok(
+            runs::suggest_quarantine(&self.state, user.id, args.cluster_id, &args.reason).await?,
+        )
+    }
 }
 
 #[tool_handler]
@@ -195,7 +342,10 @@ impl ServerHandler for SuitrunMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("suitrun", env!("CARGO_PKG_VERSION")))
             .with_protocol_version(ProtocolVersion::V_2026_07_28)
-            .with_instructions("Read-only Suitrun tools.".to_string())
+            .with_instructions(
+                "Suitrun MCP: read tools plus report_results and draft-only triage suggestions."
+                    .to_string(),
+            )
     }
 
     fn supported_protocol_versions(&self) -> std::borrow::Cow<'static, [ProtocolVersion]> {
@@ -205,10 +355,27 @@ impl ServerHandler for SuitrunMcp {
 
 async fn auth_middleware(
     user: AuthUser,
-    request: Request<axum::body::Body>,
+    mut request: Request<axum::body::Body>,
     next: Next,
 ) -> Result<Response, AppError> {
+    // Baseline for discover / tools/list.
     user.require("cases.view")?;
+    let method = request
+        .headers()
+        .get("mcp-method")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if method == "tools/call" {
+        if let Some(name) = request
+            .headers()
+            .get("mcp-name")
+            .and_then(|v| v.to_str().ok())
+        {
+            user.require(tool_permission(name))?;
+        }
+    }
+    // Tools read AuthUser from Parts.extensions (rmcp injects HTTP Parts).
+    request.extensions_mut().insert(user);
     Ok(next.run(request).await)
 }
 

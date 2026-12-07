@@ -77,7 +77,7 @@ Inputs, outputs, and the CLI path: [`docs/ci-integration.md`](docs/ci-integratio
 - **Failure triage** — After close, Suitrun groups the same failure signature into clusters and records flake rates so you review once per pattern instead of every red row. Labels, defect links, and quarantine notes are human-driven suggestions; they never change result status. [Triage](docs/triage.md)
 - **Optional local LLM labels** — With AI enabled (Ollama by default), the worker can suggest a label per cluster. Model output is optional, auditable, and overridable; it does not pass/fail tests. [Local AI](docs/local-ai.md) · [Evaluation / shadow mode](docs/triage-evaluation.md)
 - **Visual triage** — Upload baseline and actual screenshots on a result. Suitrun diffs pixels first and can ask a local vision model on the crop; verdicts are assistive only. [Visual triage](docs/visual-triage.md)
-- **MCP for agents** — Expose read-only project, case, run, and cluster tools over Streamable HTTP so Cursor or Claude can look up Suitrun without a second process. [MCP](docs/mcp.md)
+- **MCP for agents** — Streamable HTTP tools for lookup, result ingest, and draft triage suggestions (Cursor / Claude). [MCP](docs/mcp.md) · [agent skills](docs/agents/)
 - **AI draft-case** — Ask the same OpenAI-compatible endpoint for a draft title, summary, and steps; the API never writes a case until a human saves it. [Draft case](docs/draft-case.md)
 - **PR test selection** — Rank cases for a list of changed files (report only). It never skips or fails CI jobs. [PR test selection](docs/pr-test-selection.md)
 - **Integrations** — Scoped API tokens, HMAC webhooks, and TestLink / TestRail importers for wiring Suitrun into the rest of the toolchain. [CI integration](docs/ci-integration.md) · [Import formats](docs/import-formats.md)
@@ -106,7 +106,8 @@ Inputs, outputs, and the CLI path: [`docs/ci-integration.md`](docs/ci-integratio
 | [Import formats](docs/import-formats.md) | JUnit mapping, dry-run / strict |
 | [Triage](docs/triage.md) | Clusters, labels, override, flake |
 | [Local AI](docs/local-ai.md) | Ollama, models, `SUITRUN_AI_*` |
-| [MCP](docs/mcp.md) | Cursor / Claude, tool list |
+| [MCP](docs/mcp.md) | Cursor / Claude, tools + scopes |
+| [Agent skills](docs/agents/) | Cursor rule + Claude skill |
 | [Draft case](docs/draft-case.md) | `POST /ai/draft-case` |
 | [PR test selection](docs/pr-test-selection.md) | Shadow recommend |
 | [Visual triage](docs/visual-triage.md) | Baseline / actual + VLM |

@@ -404,6 +404,15 @@ pub struct QuarantineSuggestion {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct ClusterDefectSuggestion {
+    pub id: Uuid,
+    pub cluster_id: Uuid,
+    pub url: String,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClusterDetail {
     pub cluster: ClusterRecord,
@@ -719,6 +728,58 @@ pub(crate) async fn override_cluster_label(
     }))
 }
 
+/// Draft defect proposal (MCP). Does not write `result_defects`.
+pub async fn suggest_defect(
+    state: &AppState,
+    actor_id: Uuid,
+    cluster_id: Uuid,
+    url: &str,
+    title: &str,
+) -> AppResult<ClusterDefectSuggestion> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err(AppError::BadRequest("url is required".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    let project_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
+            .bind(cluster_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(project_id) = project_id else {
+        return Err(AppError::NotFound);
+    };
+    let suggestion = sqlx::query_as::<_, ClusterDefectSuggestion>(
+        r#"
+        INSERT INTO cluster_defect_suggestions (cluster_id, url, title, created_by)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, cluster_id, url, title, created_at
+        "#,
+    )
+    .bind(cluster_id)
+    .bind(url)
+    .bind(title.trim())
+    .bind(actor_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    crate::audit::insert_event(
+        &mut *tx,
+        Some(actor_id),
+        labeling::DEFECT_SUGGEST_ACTION,
+        "cluster",
+        cluster_id,
+        Some(project_id),
+        json!({
+            "suggestion_id": suggestion.id,
+            "url": suggestion.url,
+            "title": suggestion.title,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(suggestion)
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/clusters/{id}/defects",
@@ -788,6 +849,51 @@ pub(crate) async fn create_cluster_defect(
     Ok((StatusCode::CREATED, Json(defect)))
 }
 
+/// Quarantine recommendation only — never skips or changes result status.
+pub async fn suggest_quarantine(
+    state: &AppState,
+    actor_id: Uuid,
+    cluster_id: Uuid,
+    reason: &str,
+) -> AppResult<QuarantineSuggestion> {
+    let mut tx = state.db.begin().await?;
+    let project_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
+            .bind(cluster_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(project_id) = project_id else {
+        return Err(AppError::NotFound);
+    };
+    let suggestion = sqlx::query_as::<_, QuarantineSuggestion>(
+        r#"
+        INSERT INTO cluster_quarantine_suggestions (cluster_id, reason, created_by)
+        VALUES ($1, $2, $3)
+        RETURNING id, cluster_id, reason, created_at
+        "#,
+    )
+    .bind(cluster_id)
+    .bind(reason.trim())
+    .bind(actor_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    crate::audit::insert_event(
+        &mut *tx,
+        Some(actor_id),
+        labeling::QUARANTINE_SUGGEST_ACTION,
+        "cluster",
+        cluster_id,
+        Some(project_id),
+        json!({
+            "suggestion_id": suggestion.id,
+            "reason": suggestion.reason,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(suggestion)
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/clusters/{id}/quarantine",
@@ -806,40 +912,8 @@ pub(crate) async fn suggest_cluster_quarantine(
     Path(id): Path<Uuid>,
     Json(body): Json<SuggestQuarantine>,
 ) -> AppResult<(StatusCode, Json<QuarantineSuggestion>)> {
-    let mut tx = state.db.begin().await?;
-    let project_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(project_id) = project_id else {
-        return Err(AppError::NotFound);
-    };
-    let suggestion = sqlx::query_as::<_, QuarantineSuggestion>(
-        r#"
-        INSERT INTO cluster_quarantine_suggestions (cluster_id, reason, created_by)
-        VALUES ($1, $2, $3)
-        RETURNING id, cluster_id, reason, created_at
-        "#,
-    )
-    .bind(id)
-    .bind(body.reason.trim())
-    .bind(user.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    crate::audit::insert_event(
-        &mut *tx,
-        Some(user.id),
-        labeling::QUARANTINE_SUGGEST_ACTION,
-        "cluster",
-        id,
-        Some(project_id),
-        json!({
-            "suggestion_id": suggestion.id,
-            "reason": suggestion.reason,
-        }),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(suggestion)))
+    Ok((
+        StatusCode::CREATED,
+        Json(suggest_quarantine(&state, user.id, id, &body.reason).await?),
+    ))
 }

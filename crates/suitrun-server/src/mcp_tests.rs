@@ -1,10 +1,22 @@
-//! Compact MCP Streamable HTTP tests.
+//! MCP Streamable HTTP tests (discover, tools, scopes).
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use crate::config::AiConfig;
 use crate::test_support::{auth, boot, mcp_post, seed_failed_run, send};
+use crate::triage;
+
+async fn mint_scoped_token(app: &axum::Router, session: &str, scopes: &[&str]) -> String {
+    let body = json!({ "name": "mcp-test", "scopes": scopes });
+    let (st, resp) = send(
+        app,
+        auth("POST", "/auth/tokens", session, Some(&body.to_string())),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{resp}");
+    resp["token"].as_str().unwrap().to_string()
+}
 
 db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
     let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
@@ -41,7 +53,12 @@ db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
             "list_projects",
             "list_runs",
             "recommend_cases_for_diff",
+            "report_results",
             "similar_failures",
+            "suggest_cluster_defect",
+            "suggest_cluster_label",
+            "suggest_cluster_quarantine",
+            "triage_run",
         ]
     );
 
@@ -65,4 +82,197 @@ db_test!(mcp_discover_tools_authz_and_find_cases, |pool, dir| {
 
     let (st, denied) = mcp_post(&app, "invalid", "server/discover", json!({}), 4).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "{denied}");
+});
+
+db_test!(mcp_write_tools_and_scope_403, |pool, dir| {
+    let (_state, app, session) = boot(pool.clone(), &dir, AiConfig::default()).await;
+    let run_id = seed_failed_run(&app, &session).await;
+    triage::triage_run(&pool, run_id).await.unwrap();
+    let cluster_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1 LIMIT 1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let write_token = mint_scoped_token(
+        &app,
+        &session,
+        &["cases.read", "cases.write", "results.write", "runs.write"],
+    )
+    .await;
+    let read_token = mint_scoped_token(&app, &session, &["cases.read"]).await;
+
+    // triage_run reuses clusters_list
+    let (st, triage) = mcp_post(
+        &app,
+        &write_token,
+        "tools/call",
+        json!({
+            "name": "triage_run",
+            "arguments": { "run_id": run_id, "limit": 50 }
+        }),
+        1,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{triage}");
+    let page: Value =
+        serde_json::from_str(triage["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(page["items"][0]["id"], cluster_id.to_string());
+
+    // report_results via shared ingest
+    let (st, reported) = mcp_post(
+        &app,
+        &write_token,
+        "tools/call",
+        json!({
+            "name": "report_results",
+            "arguments": {
+                "run_id": run_id,
+                "dry_run": true,
+                "results": [{
+                    "case_title": "login",
+                    "status": "failed",
+                    "raw_failure": {
+                        "type": "AssertionError",
+                        "message": "Expected 200 got 500"
+                    }
+                }]
+            }
+        }),
+        2,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{reported}");
+    let bulk: Value =
+        serde_json::from_str(reported["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(bulk["matched"], 1);
+    assert_eq!(bulk["dry_run"], true);
+
+    // draft label (shadow)
+    let (st, label) = mcp_post(
+        &app,
+        &write_token,
+        "tools/call",
+        json!({
+            "name": "suggest_cluster_label",
+            "arguments": {
+                "cluster_id": cluster_id,
+                "label": "product_bug",
+                "rationale": "agent draft"
+            }
+        }),
+        3,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{label}");
+    let label_body: Value =
+        serde_json::from_str(label["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(label_body["shadow"], true);
+    let shadow: bool = sqlx::query_scalar("SELECT shadow FROM cluster_labels WHERE id = $1::uuid")
+        .bind(label_body["label_id"].as_str().unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(shadow);
+    // Not effective
+    let (st, detail) = send(
+        &app,
+        auth("GET", &format!("/clusters/{cluster_id}"), &session, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(detail["cluster"]["effective_label"].is_null());
+
+    // draft defect
+    let (st, defect) = mcp_post(
+        &app,
+        &write_token,
+        "tools/call",
+        json!({
+            "name": "suggest_cluster_defect",
+            "arguments": {
+                "cluster_id": cluster_id,
+                "url": "https://example.test/BUG-1",
+                "title": "login 500"
+            }
+        }),
+        4,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{defect}");
+    let defects: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM result_defects WHERE cluster_id = $1")
+            .bind(cluster_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(defects, 0);
+    let drafts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cluster_defect_suggestions WHERE cluster_id = $1")
+            .bind(cluster_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(drafts, 1);
+
+    // quarantine suggestion
+    let (st, quar) = mcp_post(
+        &app,
+        &write_token,
+        "tools/call",
+        json!({
+            "name": "suggest_cluster_quarantine",
+            "arguments": { "cluster_id": cluster_id, "reason": "flake candidate" }
+        }),
+        5,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{quar}");
+
+    // cases.read cannot report_results → HTTP 403
+    let (st, forbidden) = mcp_post(
+        &app,
+        &read_token,
+        "tools/call",
+        json!({
+            "name": "report_results",
+            "arguments": {
+                "run_id": run_id,
+                "dry_run": true,
+                "results": [{ "case_title": "login", "status": "passed" }]
+            }
+        }),
+        6,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{forbidden}");
+
+    // cases.read cannot suggest label → 403
+    let (st, forbidden_label) = mcp_post(
+        &app,
+        &read_token,
+        "tools/call",
+        json!({
+            "name": "suggest_cluster_label",
+            "arguments": { "cluster_id": cluster_id, "label": "flaky" }
+        }),
+        7,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{forbidden_label}");
+
+    // cases.read can still triage_run
+    let (st, ok_read) = mcp_post(
+        &app,
+        &read_token,
+        "tools/call",
+        json!({
+            "name": "triage_run",
+            "arguments": { "run_id": run_id, "limit": 10 }
+        }),
+        8,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ok_read}");
 });

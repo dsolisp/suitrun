@@ -31,7 +31,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 pgvector.workspace = true
-suitrun-api-types = { path = "../suitrun-api-types", features = ["openapi"] }
+suitrun-api-types = { path = "../suitrun-api-types", features = ["openapi", "schema"] }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true

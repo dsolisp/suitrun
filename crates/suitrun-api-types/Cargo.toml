@@ -8,9 +8,11 @@ description = "Shared Suitrun API DTOs for server and CLI"
 [features]
 default = []
 openapi = ["dep:utoipa"]
+schema = ["dep:schemars"]
 
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 utoipa = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
