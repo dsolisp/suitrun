@@ -365,6 +365,8 @@ async fn triage_handler(ctx: JobContext) -> Result<(), JobError> {
     let TriagePayload { run_id } = serde_json::from_value(ctx.payload)
         .map_err(|e| JobError::permanent(format!("triage payload: {e}")))?;
     crate::triage::triage_run(&ctx.pool, run_id).await?;
+    // Embeddings + labels are optional AI side effects; never fail the triage job.
+    crate::embeddings::embed_run(&ctx.pool, &ctx.clients.http, &ctx.clients.ai, run_id).await;
     crate::labeling::label_run(&ctx.pool, &ctx.clients.http, &ctx.clients.ai, run_id).await;
     Ok(())
 }

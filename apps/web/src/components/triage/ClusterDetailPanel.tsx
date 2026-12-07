@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { api } from '@/api/client'
-import { useCluster } from '@/api/queries'
+import { useCluster, useSimilarClusters } from '@/api/queries'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CreateDefectAction } from '@/components/triage/CreateDefectAction'
@@ -31,6 +31,7 @@ async function downloadArtifact(
 export function ClusterDetailPanel({ runId, clusterId }: Props) {
   const { t } = useTranslation()
   const detailQuery = useCluster(clusterId)
+  const similarQuery = useSimilarClusters(clusterId)
   const detail = detailQuery.data
 
   if (detailQuery.isLoading || !detail) {
@@ -38,6 +39,10 @@ export function ClusterDetailPanel({ runId, clusterId }: Props) {
   }
 
   const cluster = detail.cluster
+  const similarItems =
+    similarQuery.data && !similarQuery.data.disabled
+      ? similarQuery.data.items
+      : []
 
   return (
     <div className="space-y-4">
@@ -117,6 +122,32 @@ export function ClusterDetailPanel({ runId, clusterId }: Props) {
           </CardHeader>
           <CardContent className="text-sm text-fg-muted">
             {detail.quarantine.reason || t('triage.quarantineNote')}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {similarItems.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('triage.similar')}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            <p className="text-xs text-fg-muted">{t('triage.similarHint')}</p>
+            <ul className="space-y-2">
+              {similarItems.map((s) => (
+                <li key={s.id} className="border-b border-border pb-2 last:border-0">
+                  <p className="font-mono text-[11px] text-fg-muted">{s.signature}</p>
+                  <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-fg-muted">
+                    {s.representative_text}
+                  </pre>
+                  <p className="mt-1 text-xs text-fg-muted">
+                    {t('triage.similarDistance', {
+                      value: s.distance.toFixed(3),
+                    })}
+                  </p>
+                </li>
+              ))}
+            </ul>
           </CardContent>
         </Card>
       ) : null}

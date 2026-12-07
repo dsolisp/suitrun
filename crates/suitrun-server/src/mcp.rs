@@ -84,6 +84,17 @@ struct RecommendArgs {
     run_id: Option<Uuid>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SimilarFailuresArgs {
+    cluster_id: Uuid,
+    #[serde(default = "default_similar_limit")]
+    limit: i64,
+}
+
+fn default_similar_limit() -> i64 {
+    10
+}
+
 #[tool_router]
 impl SuitrunMcp {
     fn new(state: AppState) -> Self {
@@ -165,6 +176,16 @@ impl SuitrunMcp {
             )
             .await?,
         )
+    }
+
+    #[tool(
+        description = "Suggest similar failure clusters by embedding (AI on). Empty + disabled when AI is off; never merges clusters."
+    )]
+    async fn similar_failures(
+        &self,
+        Parameters(args): Parameters<SimilarFailuresArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        json_ok(runs::similar_list(&self.state, args.cluster_id, args.limit).await?)
     }
 }
 

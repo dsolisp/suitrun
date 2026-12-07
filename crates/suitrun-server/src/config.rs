@@ -4,12 +4,14 @@ use std::time::Duration;
 const DEFAULT_ADMIN_PASSWORD: &str = "adminadmin";
 const DEFAULT_JWT_SECRET: &str = "dev-only-change-me-suitrun-secret";
 
-/// OpenAI-compatible labeling settings (issue #8). Off by default.
+/// OpenAI-compatible AI settings (labeling, draft, embeddings). Off by default.
 #[derive(Clone, Debug)]
 pub struct AiConfig {
     pub enabled: bool,
     pub base_url: String,
     pub model: String,
+    /// Embedding model id. Must produce [`crate::embeddings::EMBEDDING_DIM`]-d vectors.
+    pub embedding_model: String,
     pub api_key: Option<String>,
     pub timeout: Duration,
     pub shadow: bool,
@@ -21,6 +23,7 @@ impl Default for AiConfig {
             enabled: false,
             base_url: "http://127.0.0.1:11434/v1".into(),
             model: "gpt-oss:20b".into(),
+            embedding_model: "nomic-embed-text".into(),
             api_key: None,
             timeout: Duration::from_secs(60),
             shadow: false,
@@ -37,6 +40,8 @@ impl AiConfig {
                 .map(|u| u.trim_end_matches('/').to_string())
                 .unwrap_or(defaults.base_url),
             model: env_nonempty("SUITRUN_AI_MODEL").unwrap_or(defaults.model),
+            embedding_model: env_nonempty("SUITRUN_AI_EMBEDDING_MODEL")
+                .unwrap_or(defaults.embedding_model),
             api_key: env_nonempty("SUITRUN_AI_API_KEY"),
             timeout: env_nonempty("SUITRUN_AI_TIMEOUT_SECS")
                 .and_then(|raw| raw.parse::<u64>().ok())

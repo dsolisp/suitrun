@@ -116,6 +116,8 @@ pub(crate) enum AdapterError {
     Decode(#[from] serde_json::Error),
     #[error("ai response missing content")]
     MissingContent,
+    #[error("embedding dim {got}: expected {expected}")]
+    BadEmbeddingDim { got: usize, expected: usize },
     #[error(transparent)]
     Invalid(#[from] ValidateError),
     #[error(transparent)]

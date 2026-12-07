@@ -631,6 +631,91 @@ pub(crate) async fn get_cluster(
     }))
 }
 
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SimilarCluster {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub signature: String,
+    pub size: i32,
+    pub representative_text: String,
+    /// Cosine distance (0 = identical direction).
+    pub distance: f64,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SimilarClustersResponse {
+    pub items: Vec<SimilarCluster>,
+    /// `true` when AI is off: no embeddings exist and search is disabled.
+    pub disabled: bool,
+}
+
+/// Shared by HTTP and MCP. AI off → empty + `disabled: true` (same as today for callers that ignore the flag).
+pub async fn similar_list(
+    state: &AppState,
+    cluster_id: Uuid,
+    limit: i64,
+) -> AppResult<SimilarClustersResponse> {
+    if !state.config.ai.enabled {
+        // Confirm cluster exists so 404 still works when AI is off.
+        let exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM result_clusters WHERE id = $1")
+                .bind(cluster_id)
+                .fetch_optional(&state.db)
+                .await?;
+        if exists.is_none() {
+            return Err(AppError::NotFound);
+        }
+        return Ok(SimilarClustersResponse {
+            items: Vec::new(),
+            disabled: true,
+        });
+    }
+    let Some(rows) = crate::embeddings::similar_clusters(&state.db, cluster_id, limit).await?
+    else {
+        return Err(AppError::NotFound);
+    };
+    Ok(SimilarClustersResponse {
+        items: rows
+            .into_iter()
+            .map(
+                |(id, run_id, signature, size, representative_text, distance)| SimilarCluster {
+                    id,
+                    run_id,
+                    signature,
+                    size,
+                    representative_text,
+                    distance,
+                },
+            )
+            .collect(),
+        disabled: false,
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/clusters/{id}/similar",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(
+        ("id" = Uuid, Path, description = "Cluster id"),
+        ListQuery
+    ),
+    responses(
+        (status = 200, description = "Nearest clusters in the project (suggestions only)", body = SimilarClustersResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn list_similar_clusters(
+    State(state): State<AppState>,
+    _user: CasesView,
+    Path(id): Path<Uuid>,
+    Query(q): Query<ListQuery>,
+) -> AppResult<Json<SimilarClustersResponse>> {
+    let (limit, _) = q.bounds();
+    Ok(Json(similar_list(&state, id, limit).await?))
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/clusters/{id}/override",
