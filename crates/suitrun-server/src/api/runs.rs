@@ -419,7 +419,18 @@ pub struct ClusterDetail {
     pub members: Vec<ClusterMemberRecord>,
     pub artifacts: Vec<ClusterArtifactRef>,
     pub defect: Option<ClusterDefect>,
+    /// Latest MCP/agent draft defect URL; person records `defect` to approve.
+    pub defect_suggestion: Option<ClusterDefectSuggestion>,
     pub quarantine: Option<QuarantineSuggestion>,
+}
+
+/// Shared URL check for approved defects and draft suggestions.
+pub(crate) fn defect_url(url: &str) -> AppResult<&str> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err(AppError::BadRequest("url is required".into()));
+    }
+    Ok(url)
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -619,6 +630,18 @@ pub(crate) async fn get_cluster(
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
+    let defect_suggestion = sqlx::query_as::<_, ClusterDefectSuggestion>(
+        r#"
+        SELECT id, cluster_id, url, title, created_at
+        FROM cluster_defect_suggestions
+        WHERE cluster_id = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
     let quarantine = sqlx::query_as::<_, QuarantineSuggestion>(
         r#"
         SELECT id, cluster_id, reason, created_at
@@ -636,6 +659,7 @@ pub(crate) async fn get_cluster(
         members,
         artifacts,
         defect,
+        defect_suggestion,
         quarantine,
     }))
 }
@@ -736,19 +760,9 @@ pub async fn suggest_defect(
     url: &str,
     title: &str,
 ) -> AppResult<ClusterDefectSuggestion> {
-    let url = url.trim();
-    if url.is_empty() {
-        return Err(AppError::BadRequest("url is required".into()));
-    }
+    let url = defect_url(url)?;
     let mut tx = state.db.begin().await?;
-    let project_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
-            .bind(cluster_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(project_id) = project_id else {
-        return Err(AppError::NotFound);
-    };
+    let project_id = labeling::cluster_project_id(&mut *tx, cluster_id).await?;
     let suggestion = sqlx::query_as::<_, ClusterDefectSuggestion>(
         r#"
         INSERT INTO cluster_defect_suggestions (cluster_id, url, title, created_by)
@@ -799,19 +813,9 @@ pub(crate) async fn create_cluster_defect(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateClusterDefect>,
 ) -> AppResult<(StatusCode, Json<ClusterDefect>)> {
-    let url = body.url.trim();
-    if url.is_empty() {
-        return Err(AppError::BadRequest("url is required".into()));
-    }
+    let url = defect_url(&body.url)?;
     let mut tx = state.db.begin().await?;
-    let project_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(project_id) = project_id else {
-        return Err(AppError::NotFound);
-    };
+    let project_id = labeling::cluster_project_id(&mut *tx, id).await?;
     let inserted = sqlx::query_as::<_, ClusterDefect>(
         r#"
         INSERT INTO result_defects (cluster_id, url, title, created_by)
@@ -857,14 +861,7 @@ pub async fn suggest_quarantine(
     reason: &str,
 ) -> AppResult<QuarantineSuggestion> {
     let mut tx = state.db.begin().await?;
-    let project_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
-            .bind(cluster_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(project_id) = project_id else {
-        return Err(AppError::NotFound);
-    };
+    let project_id = labeling::cluster_project_id(&mut *tx, cluster_id).await?;
     let suggestion = sqlx::query_as::<_, QuarantineSuggestion>(
         r#"
         INSERT INTO cluster_quarantine_suggestions (cluster_id, reason, created_by)

@@ -19,7 +19,7 @@ use serde::Deserialize;
 use suitrun_api_types::BulkResults;
 use uuid::Uuid;
 
-use crate::api::{cases, plans, projects, results, runs, ListQuery};
+use crate::api::{cases, plans, projects, results, runs, ListQuery, Page};
 use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::labeling::{self, Label};
@@ -119,6 +119,12 @@ fn default_similar_limit() -> i64 {
     10
 }
 
+#[derive(Debug, serde::Serialize)]
+struct TriageRunSummary {
+    run: runs::Run,
+    clusters: Page<runs::ClusterRecord>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ReportResultsArgs {
     run_id: Uuid,
@@ -201,13 +207,15 @@ impl SuitrunMcp {
     }
 
     #[tool(
-        description = "Triage summary for a run: clusters with effective label, evidence, flake stats"
+        description = "Triage summary: run record plus clusters (effective label, evidence, flake stats)"
     )]
     async fn triage_run(
         &self,
         Parameters(args): Parameters<RunIdPage>,
     ) -> Result<CallToolResult, McpError> {
-        json_ok(runs::clusters_list(&self.state, args.run_id, args.page).await?)
+        let run = runs::run_get(&self.state, args.run_id).await?;
+        let clusters = runs::clusters_list(&self.state, args.run_id, args.page).await?;
+        json_ok(TriageRunSummary { run, clusters })
     }
 
     #[tool(description = "List flaky-candidate clusters in a project")]
@@ -360,19 +368,22 @@ async fn auth_middleware(
 ) -> Result<Response, AppError> {
     // Baseline for discover / tools/list.
     user.require("cases.view")?;
+    // rmcp validates Mcp-Method/Mcp-Name against the JSON-RPC body before
+    // dispatch (HTTP 400 on missing/mismatch). Safe to gate scopes on headers.
     let method = request
         .headers()
         .get("mcp-method")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if method == "tools/call" {
-        if let Some(name) = request
+        let name = request
             .headers()
             .get("mcp-name")
             .and_then(|v| v.to_str().ok())
-        {
-            user.require(tool_permission(name))?;
-        }
+            .ok_or(AppError::BadRequest(
+                "missing required Mcp-Name header for tools/call".into(),
+            ))?;
+        user.require(tool_permission(name))?;
     }
     // Tools read AuthUser from Parts.extensions (rmcp injects HTTP Parts).
     request.extensions_mut().insert(user);

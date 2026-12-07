@@ -400,10 +400,21 @@ export interface components {
       title: string;
       url: string;
     };
+    ClusterDefectSuggestion: {
+      /** Format: uuid */
+      cluster_id: string;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: uuid */
+      id: string;
+      title: string;
+      url: string;
+    };
     ClusterDetail: {
       artifacts: components["schemas"]["ClusterArtifactRef"][];
       cluster: components["schemas"]["ClusterRecord"];
       defect?: null | components["schemas"]["ClusterDefect"];
+      defect_suggestion?: null | components["schemas"]["ClusterDefectSuggestion"];
       members: components["schemas"]["ClusterMemberRecord"][];
       quarantine?: null | components["schemas"]["QuarantineSuggestion"];
     };

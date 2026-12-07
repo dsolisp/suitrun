@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use serde_json::{json, Value};
 
 use crate::config::AiConfig;
-use crate::test_support::{auth, boot, mcp_post, seed_failed_run, send};
+use crate::test_support::{auth, boot, mcp_post, mcp_post_raw, seed_failed_run, send};
 use crate::triage;
 
 async fn mint_scoped_token(app: &axum::Router, session: &str, scopes: &[&str]) -> String {
@@ -103,7 +103,7 @@ db_test!(mcp_write_tools_and_scope_403, |pool, dir| {
     .await;
     let read_token = mint_scoped_token(&app, &session, &["cases.read"]).await;
 
-    // triage_run reuses clusters_list
+    // triage_run = run + clusters (no duplicate SQL)
     let (st, triage) = mcp_post(
         &app,
         &write_token,
@@ -116,9 +116,10 @@ db_test!(mcp_write_tools_and_scope_403, |pool, dir| {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{triage}");
-    let page: Value =
+    let summary: Value =
         serde_json::from_str(triage["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(page["items"][0]["id"], cluster_id.to_string());
+    assert_eq!(summary["run"]["id"], run_id.to_string());
+    assert_eq!(summary["clusters"]["items"][0]["id"], cluster_id.to_string());
 
     // report_results via shared ingest
     let (st, reported) = mcp_post(
@@ -215,6 +216,16 @@ db_test!(mcp_write_tools_and_scope_403, |pool, dir| {
             .await
             .unwrap();
     assert_eq!(drafts, 1);
+    let (st, detail_after) = send(
+        &app,
+        auth("GET", &format!("/clusters/{cluster_id}"), &session, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        detail_after["defect_suggestion"]["url"],
+        "https://example.test/BUG-1"
+    );
 
     // quarantine suggestion
     let (st, quar) = mcp_post(
@@ -275,4 +286,64 @@ db_test!(mcp_write_tools_and_scope_403, |pool, dir| {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{ok_read}");
+});
+
+db_test!(mcp_rejects_missing_or_mismatched_tool_headers, |pool, dir| {
+    let (_state, app, session) = boot(pool.clone(), &dir, AiConfig::default()).await;
+    let run_id = seed_failed_run(&app, &session).await;
+    let write_token = mint_scoped_token(
+        &app,
+        &session,
+        &["cases.read", "cases.write", "results.write", "runs.write"],
+    )
+    .await;
+    let read_token = mint_scoped_token(&app, &session, &["cases.read"]).await;
+    let report_params = json!({
+        "name": "report_results",
+        "arguments": {
+            "run_id": run_id,
+            "dry_run": true,
+            "results": [{ "case_title": "login", "status": "passed" }]
+        }
+    });
+
+    // Missing Mcp-Method: rmcp rejects before dispatch (cannot bypass scope gate).
+    let (st, missing_method) = mcp_post_raw(
+        &app,
+        &write_token,
+        "tools/call",
+        report_params.clone(),
+        1,
+        None,
+        Some("report_results"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{missing_method}");
+
+    // Missing Mcp-Name on tools/call: rejected before dispatch.
+    let (st, missing_name) = mcp_post_raw(
+        &app,
+        &write_token,
+        "tools/call",
+        report_params.clone(),
+        2,
+        Some("tools/call"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{missing_name}");
+
+    // Spoofed Mcp-Name (list_runs) with body calling report_results: rmcp rejects mismatch.
+    // cases.read holds list_runs scope — would bypass middleware if headers were trusted alone.
+    let (st, mismatched) = mcp_post_raw(
+        &app,
+        &read_token,
+        "tools/call",
+        report_params,
+        3,
+        Some("tools/call"),
+        Some("list_runs"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{mismatched}");
 });

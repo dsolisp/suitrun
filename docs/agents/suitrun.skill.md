@@ -13,7 +13,7 @@ Connect with a bearer token that includes the scopes you need (`cases.read` mini
 get_run → triage_run → (optional) similar_failures → draft suggests only
 ```
 
-Use `triage_run` for clusters with effective label, evidence, and flake stats. Propose labels/defects/quarantine only as drafts (`suggest_cluster_*`); a person approves in the UI/API.
+Use `triage_run` for the run plus its clusters (effective label, evidence, flake stats). Propose labels/defects/quarantine only as drafts (`suggest_cluster_*`); a person approves in the UI/API.
 
 ## What is flaky in this project?
 

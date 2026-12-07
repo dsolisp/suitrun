@@ -58,7 +58,7 @@ Agent skills/rules: [docs/agents/](agents/).
 | `list_runs` | `cases.view` | By project |
 | `get_run` | `cases.view` | |
 | `list_clusters` | `cases.view` | Effective labels for a run |
-| `triage_run` | `cases.view` | Same payload as `list_clusters` (label, evidence, flake stats) |
+| `triage_run` | `cases.view` | Run record + clusters page (reuses `get_run` / `list_clusters`) |
 | `flaky_tests` | `cases.view` | Flaky-candidate clusters in a project |
 | `get_requirement_coverage` | `cases.view` | Linked-case counts |
 | `recommend_cases_for_diff` | `cases.view` | Shadow PR ranking ([pr-test-selection.md](pr-test-selection.md)) |

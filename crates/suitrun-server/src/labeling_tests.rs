@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::api::runs;
 use crate::config::AiConfig;
 use crate::labeling::{self, Label, LabelSuggestion, SuggestedAction, PROMPT_VERSION};
 use crate::state;
@@ -155,11 +156,15 @@ db_test!(labeling_outage_cache_override_audit, |pool, dir| {
 });
 
 db_test!(triage_defect_quarantine_and_detail, |pool, dir| {
-    let (_state, app, token) = boot(pool.clone(), &dir, Default::default()).await;
+    let (state, app, token) = boot(pool.clone(), &dir, Default::default()).await;
     let run = seed_failed_run(&app, &token).await;
     triage::triage_run(&pool, run).await.unwrap();
     let cluster_id: Uuid = sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
         .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -201,6 +206,18 @@ db_test!(triage_defect_quarantine_and_detail, |pool, dir| {
     .await;
     assert_eq!(st, StatusCode::CREATED, "{q}");
 
+    // Draft via shared suggest_defect (MCP path); surfaces on GET like quarantine.
+    let draft = runs::suggest_defect(
+        &state,
+        actor,
+        cluster_id,
+        "https://bugs.example/draft",
+        "draft login",
+    )
+    .await
+    .unwrap();
+    assert_eq!(draft.url, "https://bugs.example/draft");
+
     let (st, detail) = send(
         &app,
         auth("GET", &format!("/clusters/{cluster_id}"), &token, None),
@@ -212,6 +229,7 @@ db_test!(triage_defect_quarantine_and_detail, |pool, dir| {
         .is_some());
     assert!(detail["members"].as_array().unwrap()[0]["raw_failure"].is_object());
     assert_eq!(detail["defect"]["url"], "https://bugs.example/1");
+    assert_eq!(detail["defect_suggestion"]["url"], "https://bugs.example/draft");
     assert_eq!(detail["quarantine"]["reason"], "flake candidate");
 
     let failed: i64 = sqlx::query_scalar(

@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::api::RawFailure;
 use crate::audit;
 use crate::config::AiConfig;
-use crate::error::AppError;
+use crate::error::{AppError, AppResult};
 use crate::triage;
 
 pub const PROMPT_VERSION: &str = "v1";
@@ -419,6 +419,18 @@ async fn label_one(
     Ok(())
 }
 
+/// Resolve `project_id` for a cluster, or `NotFound`.
+pub async fn cluster_project_id<'e, E>(ex: E, cluster_id: Uuid) -> AppResult<Uuid>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
+        .bind(cluster_id)
+        .fetch_optional(ex)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
 pub async fn override_label(
     pool: &PgPool,
     cluster_id: Uuid,
@@ -427,23 +439,18 @@ pub async fn override_label(
     rationale: &str,
 ) -> Result<Uuid, AppError> {
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "WITH ins AS ( \
-           INSERT INTO cluster_labels \
-             (cluster_id,source,label,confidence,evidence,rationale,suggested_action,created_by,shadow) \
-           SELECT id,'human',$2,NULL,'[]'::jsonb,$3,NULL,$4,FALSE FROM result_clusters WHERE id=$1 \
-           RETURNING id, cluster_id \
-         ) SELECT ins.id, c.project_id FROM ins JOIN result_clusters c ON c.id=ins.cluster_id",
+    let project_id = cluster_project_id(&mut *tx, cluster_id).await?;
+    let label_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO cluster_labels \
+           (cluster_id,source,label,confidence,evidence,rationale,suggested_action,created_by,shadow) \
+         VALUES ($1,'human',$2,NULL,'[]'::jsonb,$3,NULL,$4,FALSE) RETURNING id",
     )
     .bind(cluster_id)
     .bind(label)
     .bind(rationale)
     .bind(actor_id)
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    let Some((label_id, project_id)) = row else {
-        return Err(AppError::NotFound);
-    };
     audit::insert_event(
         &mut *tx,
         Some(actor_id),
@@ -467,24 +474,19 @@ pub async fn suggest_label(
     rationale: &str,
 ) -> Result<Uuid, AppError> {
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "WITH ins AS ( \
-           INSERT INTO cluster_labels \
-             (cluster_id,source,label,confidence,evidence,rationale,suggested_action,model,created_by,shadow) \
-           SELECT id,'model',$2,NULL,'[]'::jsonb,$3,NULL,$4,$5,TRUE FROM result_clusters WHERE id=$1 \
-           RETURNING id, cluster_id \
-         ) SELECT ins.id, c.project_id FROM ins JOIN result_clusters c ON c.id=ins.cluster_id",
+    let project_id = cluster_project_id(&mut *tx, cluster_id).await?;
+    let label_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO cluster_labels \
+           (cluster_id,source,label,confidence,evidence,rationale,suggested_action,model,created_by,shadow) \
+         VALUES ($1,'model',$2,NULL,'[]'::jsonb,$3,NULL,$4,$5,TRUE) RETURNING id",
     )
     .bind(cluster_id)
     .bind(label)
     .bind(rationale)
     .bind(AGENT_LABEL_MODEL)
     .bind(actor_id)
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    let Some((label_id, project_id)) = row else {
-        return Err(AppError::NotFound);
-    };
     audit::insert_event(
         &mut *tx,
         Some(actor_id),

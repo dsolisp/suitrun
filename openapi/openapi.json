@@ -4465,6 +4465,36 @@
           }
         }
       },
+      "ClusterDefectSuggestion": {
+        "type": "object",
+        "required": [
+          "id",
+          "cluster_id",
+          "url",
+          "title",
+          "created_at"
+        ],
+        "properties": {
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "ClusterDetail": {
         "type": "object",
         "required": [
@@ -4489,6 +4519,17 @@
               },
               {
                 "$ref": "#/components/schemas/ClusterDefect"
+              }
+            ]
+          },
+          "defect_suggestion": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ClusterDefectSuggestion",
+                "description": "Latest MCP/agent draft defect URL; person records `defect` to approve."
               }
             ]
           },
