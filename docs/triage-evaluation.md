@@ -43,17 +43,19 @@ Optional: `SUITRUN_AI_BASE_URL` (default `http://127.0.0.1:11434/v1`), `SUITRUN_
 
 ## Live results (this repo)
 
-Host: CPU-only VM (~15 GiB RAM, no GPU). The issue’s suggested pair (`gpt-oss:20b`, `qwen3-coder:30b`) does not fit here, so the run used smaller Ollama models that load in memory. Gold set size: **n=28**. Numbers are measured from `triage_gold_eval_live` (not estimates).
+Hardware for these numbers: Intel Xeon (4 vCPU), ~15 GiB RAM, **CPU only / no GPU**, Ollama on localhost. Gold set size: **n=28**. Values come from `triage_gold_eval_live` runs on that host (not estimates).
+
+The issue’s suggested pair (`gpt-oss:20b`, `qwen3-coder:30b`) was **not** run here (weights do not fit this VM in reasonable time). That comparison stays **pending** until someone re-runs the same command on a machine that can hold them.
 
 | Model | accuracy | false_quarantine | invalid_json | p50 ms | p95 ms | per-class (PB / AI / Env / Flaky) |
 |-------|----------|------------------|--------------|--------|--------|-----------------------------------|
-| `llama3.2:3b` | 0.321 | 0.000 | 0.286 | 6213 | 12574 | 0.75 / 0.00 / 0.375 / 0.00 |
-| `qwen2.5:3b` | 0.000 | 0.000 | 1.000 | 7803 | 14291 | 0.00 / 0.00 / 0.00 / 0.00 |
-| `qwen2.5:7b` | 0.179 | 0.000 | 0.821 | 17904 | 34483 | 0.25 / 0.333 / 0.125 / 0.00 |
+| `llama3.2:1b` | 0.000 | 0.000 | 1.000 | 4218 | 180001 | 0.00 / 0.00 / 0.00 / 0.00 |
+| `qwen2.5:1.5b` | 0.000 | 0.000 | 1.000 | 6620 | 13231 | 0.00 / 0.00 / 0.00 / 0.00 |
+| `llama3.2:3b` | 0.321 | 0.000 | 0.286 | 6557 | 13650 | 0.75 / 0.00 / 0.375 / 0.00 |
 
-`qwen2.5:3b` almost always put a `suggested_action` value into `label` (decode failure). `qwen2.5:7b` often omitted `evidence` or paraphrased quotes. `llama3.2:3b` was the only model with usable schema compliance on this host.
+`llama3.2:1b` and `qwen2.5:1.5b` never produced a usable `LabelSuggestion` (invalid enums, broken JSON, or ungrounded evidence; a few `llama3.2:1b` calls also hit the 180 s timeout). `llama3.2:3b` was the only measured model with non-zero accuracy and schema compliance on this host.
 
-**Recommended default (small / CPU hosts):** `llama3.2:3b` — best accuracy and lowest invalid-JSON rate among models that fit this VM. **Large-host default** stays `gpt-oss:20b` ([local-ai.md](local-ai.md)) until that model (and `qwen3-coder:30b`) can be re-run on the same gold command with GPU memory.
+**Recommended default (from these measurements only):** `llama3.2:3b`.
 
 ## Shadow mode
 
