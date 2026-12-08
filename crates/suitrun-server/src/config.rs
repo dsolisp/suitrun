@@ -32,7 +32,7 @@ impl Default for AiConfig {
 }
 
 impl AiConfig {
-    fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         let defaults = Self::default();
         Self {
             enabled: env_flag("SUITRUN_AI_ENABLED"),

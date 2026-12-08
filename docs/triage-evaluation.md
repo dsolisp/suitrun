@@ -33,29 +33,41 @@ False-quarantine rate: share of human `product_bug` items whose prediction is `f
 
 ## Benchmark a live model
 
-Opt-in / ignored by default. Runs the real labeling adapter (`chat_json` + `LABEL_SYSTEM` + validate-with-retry) against every gold item. Prints accuracy (overall and per class), false-quarantine rate, invalid-JSON rate, and latency p50/p95.
+Opt-in / ignored by default. Runs the real labeling adapter (`suggest_validated` = chat + validate-with-retry) against every gold item.
 
 ```bash
 SUITRUN_AI_MODEL=<ollama-or-openai-model-id> cargo test -p suitrun triage_gold_eval_live -- --ignored --nocapture
 ```
 
-Optional: `SUITRUN_AI_BASE_URL` (default `http://127.0.0.1:11434/v1`), `SUITRUN_AI_TIMEOUT_SECS`, `SUITRUN_AI_API_KEY`. Default `cargo test` stays offline; this test is `#[ignore]`d unless you pass `--ignored` and set `SUITRUN_AI_MODEL`.
+Uses `AiConfig::from_env` (same `SUITRUN_AI_*` vars as the server). Default `cargo test` stays offline; this test is `#[ignore]`d unless you pass `--ignored` and set `SUITRUN_AI_MODEL`.
+
+Printed columns:
+
+| Column | Meaning |
+|--------|---------|
+| `accuracy` | Share of gold items whose validated prediction equals the human `label` |
+| `false_quarantine` | Share of human `product_bug` items predicted `flaky` |
+| `invalid_json` | Share of items where the model response failed JSON/schema decode (`Decode` / `MissingContent`) |
+| `validate_fail` | Share of items where JSON decoded but failed evidence/confidence validation after one retry |
+| `latency_ms_p50` / `p95` | Wall-clock time of `suggest_validated` (includes the optional validate retry) |
+| `per_class` | Accuracy within each human label class |
+
+HTTP / transport / non-2xx errors **fail the run** (they are not folded into `invalid_json`).
 
 ## Live results (this repo)
 
-Hardware for these numbers: Intel Xeon (4 vCPU), ~15 GiB RAM, **CPU only / no GPU**, Ollama on localhost. Gold set size: **n=28**. Values come from `triage_gold_eval_live` runs on that host (not estimates).
+Hardware for these numbers: Intel Xeon (4 vCPU), ~15 GiB RAM, **CPU only / no GPU**, Ollama on localhost. Gold set size: **n=28**. Values come from `triage_gold_eval_live` on that host after the metric split above (not estimates).
 
-The issue’s suggested pair (`gpt-oss:20b`, `qwen3-coder:30b`) was **not** run here (weights do not fit this VM in reasonable time). That comparison stays **pending** until someone re-runs the same command on a machine that can hold them.
+The issue’s suggested pair (`gpt-oss:20b`, `qwen3-coder:30b`) was **not** run here (weights do not fit this VM in reasonable time). That comparison stays **pending**.
 
-| Model | accuracy | false_quarantine | invalid_json | p50 ms | p95 ms | per-class (PB / AI / Env / Flaky) |
-|-------|----------|------------------|--------------|--------|--------|-----------------------------------|
-| `llama3.2:1b` | 0.000 | 0.000 | 1.000 | 4218 | 180001 | 0.00 / 0.00 / 0.00 / 0.00 |
-| `qwen2.5:1.5b` | 0.000 | 0.000 | 1.000 | 6620 | 13231 | 0.00 / 0.00 / 0.00 / 0.00 |
-| `llama3.2:3b` | 0.321 | 0.000 | 0.286 | 6557 | 13650 | 0.75 / 0.00 / 0.375 / 0.00 |
+| Model | accuracy | false_quarantine | invalid_json | validate_fail | p50 ms | p95 ms | per-class (PB / AI / Env / Flaky) |
+|-------|----------|------------------|--------------|---------------|--------|--------|-----------------------------------|
+| `qwen2.5:1.5b` | 0.000 | 0.000 | 0.357 | 0.643 | 5987 | 10668 | 0.00 / 0.00 / 0.00 / 0.00 |
+| `llama3.2:3b` | 0.321 | 0.000 | 0.036 | 0.286 | 6001 | 12989 | 0.75 / 0.00 / 0.375 / 0.00 |
 
-`llama3.2:1b` and `qwen2.5:1.5b` never produced a usable `LabelSuggestion` (invalid enums, broken JSON, or ungrounded evidence; a few `llama3.2:1b` calls also hit the 180 s timeout). `llama3.2:3b` was the only measured model with non-zero accuracy and schema compliance on this host.
+`llama3.2:1b` did **not** finish a full gold pass: Ollama aborted mid-run with HTTP errors after runaway token generation (thousands of tokens per request). No partial row is recorded.
 
-**Recommended default (from these measurements only):** `llama3.2:3b`.
+**Recommended default (from these completed measurements only):** `llama3.2:3b`.
 
 ## Shadow mode
 

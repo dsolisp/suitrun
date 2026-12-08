@@ -14,7 +14,7 @@ use serde_json::json;
 use suitrun_api_types::RawFailure;
 
 use crate::config::AiConfig;
-use crate::labeling::{self, Label, LabelSuggestion};
+use crate::labeling::{self, AdapterError, Label};
 use crate::triage::{self, signature_from_raw};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -37,14 +37,27 @@ struct ClusterMetrics {
     signature_collision_rate: f64,
 }
 
+/// Outcome of one gold item under a live (or mock) predictor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pred {
+    /// Parsed + validated label.
+    Ok(Label),
+    /// JSON / schema decode failure (`AdapterError::Decode` or `MissingContent`).
+    InvalidJson,
+    /// Model JSON was valid but failed `validate_suggestion` after retry.
+    ValidateFail,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct LabelMetrics {
     accuracy: f64,
     per_class: BTreeMap<Label, f64>,
-    /// Predicted `flaky` where truth is `product_bug`, over product_bug items with a prediction.
+    /// Predicted `flaky` where truth is `product_bug`, over product_bug items.
     false_quarantine_rate: f64,
-    /// Share of items with no usable label (HTTP / JSON / validate failure).
+    /// Share of items with JSON/schema decode failure (not HTTP, not validate).
     invalid_json_rate: f64,
+    /// Share of items whose JSON decoded but failed evidence/confidence validation.
+    validate_fail_rate: f64,
     /// Wall-clock request latencies in ms (empty for the offline mock eval).
     latency_ms: Vec<u64>,
 }
@@ -57,7 +70,7 @@ impl LabelMetrics {
         let mut sorted = self.latency_ms.clone();
         sorted.sort_unstable();
         let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
-        Some(sorted[idx.min(sorted.len() - 1)])
+        Some(sorted[idx])
     }
 }
 
@@ -116,27 +129,29 @@ fn cluster_metrics(items: &[GoldItem], sigs: &[String]) -> ClusterMetrics {
     }
 }
 
-/// `pred = None` means invalid / unusable model output for that item.
-fn label_metrics(truth_and_pred: &[(Label, Option<Label>)], latency_ms: &[u64]) -> LabelMetrics {
+fn label_metrics(truth_and_pred: &[(Label, Pred)], latency_ms: &[u64]) -> LabelMetrics {
+    let n = truth_and_pred.len();
     let mut correct = 0usize;
     let mut class_total: BTreeMap<Label, usize> = BTreeMap::new();
     let mut class_ok: BTreeMap<Label, usize> = BTreeMap::new();
     let mut product_bugs = 0usize;
     let mut false_quarantine = 0usize;
-    let mut invalid = 0usize;
+    let mut invalid_json = 0usize;
+    let mut validate_fail = 0usize;
     for &(truth, pred) in truth_and_pred {
         *class_total.entry(truth).or_default() += 1;
         match pred {
-            Some(p) if p == truth => {
+            Pred::Ok(p) if p == truth => {
                 correct += 1;
                 *class_ok.entry(truth).or_default() += 1;
             }
-            Some(_) => {}
-            None => invalid += 1,
+            Pred::Ok(_) => {}
+            Pred::InvalidJson => invalid_json += 1,
+            Pred::ValidateFail => validate_fail += 1,
         }
         if truth == Label::ProductBug {
             product_bugs += 1;
-            if pred == Some(Label::Flaky) {
+            if pred == Pred::Ok(Label::Flaky) {
                 false_quarantine += 1;
             }
         }
@@ -151,10 +166,11 @@ fn label_metrics(truth_and_pred: &[(Label, Option<Label>)], latency_ms: &[u64]) 
         })
         .collect();
     LabelMetrics {
-        accuracy: ratio(correct, truth_and_pred.len()),
+        accuracy: ratio(correct, n),
         per_class,
         false_quarantine_rate: ratio(false_quarantine, product_bugs),
-        invalid_json_rate: ratio(invalid, truth_and_pred.len()),
+        invalid_json_rate: ratio(invalid_json, n),
+        validate_fail_rate: ratio(validate_fail, n),
         latency_ms: latency_ms.to_vec(),
     }
 }
@@ -170,8 +186,8 @@ fn print_label_metrics(model: &str, n: usize, m: &LabelMetrics) {
         .unwrap_or_else(|| "-".into());
     eprintln!("model={model} n={n}");
     eprintln!(
-        "accuracy={:.3} false_quarantine={:.3} invalid_json={:.3} latency_ms_p50={p50} latency_ms_p95={p95}",
-        m.accuracy, m.false_quarantine_rate, m.invalid_json_rate
+        "accuracy={:.3} false_quarantine={:.3} invalid_json={:.3} validate_fail={:.3} latency_ms_p50={p50} latency_ms_p95={p95}",
+        m.accuracy, m.false_quarantine_rate, m.invalid_json_rate, m.validate_fail_rate
     );
     eprintln!("per_class={:?}", m.per_class);
 }
@@ -223,7 +239,7 @@ fn triage_gold_eval() {
 
     let pairs: Vec<_> = items
         .iter()
-        .map(|it| (it.label, Some(it.mock_label)))
+        .map(|it| (it.label, Pred::Ok(it.mock_label)))
         .collect();
     let labels = label_metrics(&pairs, &[]);
     assert!(labels.accuracy > 0.5 && labels.accuracy < 1.0, "{labels:?}");
@@ -238,6 +254,7 @@ fn triage_gold_eval() {
         FALSE_QUARANTINE_POLICY_MAX
     );
     assert_eq!(labels.invalid_json_rate, 0.0);
+    assert_eq!(labels.validate_fail_rate, 0.0);
 
     eprintln!(
         "triage gold eval: n={} clusters purity={:.3} collision={:.3}",
@@ -248,77 +265,27 @@ fn triage_gold_eval() {
     print_label_metrics("mock_label", items.len(), &labels);
 }
 
-fn gold_user_prompt(signature: &str, representative: &str) -> String {
-    format!(
-        "signature: {signature}\ncluster_size: 1\nflake_stats: {{}}\nrepresentative:\n{representative}\n"
-    )
-}
-
-/// One live label attempt with the production retry-on-validate path.
-async fn predict_one(
-    http: &reqwest::Client,
-    ai: &AiConfig,
-    user: &str,
-    failure_text: &str,
-) -> (Option<Label>, u64) {
-    let started = Instant::now();
-    let mut retried = false;
-    let pred = loop {
-        match labeling::chat_json::<LabelSuggestion>(http, ai, labeling::LABEL_SYSTEM, json!(user))
-            .await
-        {
-            Ok((suggestion, _)) => match labeling::validate_suggestion(&suggestion, failure_text) {
-                Ok(()) => break Some(suggestion.label),
-                Err(e) if !retried => {
-                    eprintln!("validate retry: {e}");
-                    retried = true;
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("validate failed: {e}");
-                    break None;
-                }
-            },
-            Err(e) => {
-                eprintln!("adapter error: {e}");
-                break None;
-            }
-        }
-    };
-    (pred, started.elapsed().as_millis() as u64)
+fn pred_from_adapter(err: AdapterError) -> Pred {
+    match err {
+        AdapterError::Decode(_) | AdapterError::MissingContent => Pred::InvalidJson,
+        AdapterError::Invalid(_) => Pred::ValidateFail,
+        other => panic!("transport/AI error (not a metric): {other}"),
+    }
 }
 
 #[tokio::test]
 #[ignore = "set SUITRUN_AI_MODEL and run with --ignored; needs a live OpenAI-compatible endpoint"]
 async fn triage_gold_eval_live() {
-    let model = std::env::var(LIVE_MODEL_ENV).unwrap_or_default();
-    let model = model.trim();
     assert!(
-        !model.is_empty(),
+        std::env::var(LIVE_MODEL_ENV)
+            .ok()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false),
         "{LIVE_MODEL_ENV} must name the model to benchmark"
     );
-
-    let base_url = std::env::var("SUITRUN_AI_BASE_URL")
-        .ok()
-        .map(|u| u.trim().trim_end_matches('/').to_string())
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| AiConfig::default().base_url);
-    let timeout = std::env::var("SUITRUN_AI_TIMEOUT_SECS")
-        .ok()
-        .and_then(|raw| raw.parse::<u64>().ok())
-        .map(|secs| std::time::Duration::from_secs(secs.max(1)))
-        .unwrap_or_else(|| AiConfig::default().timeout);
-    let api_key = std::env::var("SUITRUN_AI_API_KEY")
-        .ok()
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty());
     let ai = AiConfig {
         enabled: true,
-        base_url,
-        model: model.to_string(),
-        timeout,
-        api_key,
-        ..AiConfig::default()
+        ..AiConfig::from_env()
     };
 
     let items = load_jsonl(GOLD_JSONL).expect("parse gold.jsonl");
@@ -331,16 +298,22 @@ async fn triage_gold_eval_live() {
         let signature = signature_from_raw(&it.raw_failure)
             .unwrap_or_else(|| panic!("gold item {} has no signature", it.id));
         let representative = triage::representative_text(&it.raw_failure);
-        let user = gold_user_prompt(&signature, &representative);
-        let (pred, ms) = predict_one(&http, &ai, &user, &representative).await;
+        let user = labeling::label_user_prompt(&signature, 1, &json!({}), &representative, &[]);
+        let failure_text = labeling::label_failure_text(&representative, &[]);
+        let started = Instant::now();
+        let pred = match labeling::suggest_validated(&http, &ai, &user, &failure_text).await {
+            Ok((suggestion, _)) => Pred::Ok(suggestion.label),
+            Err(e) => pred_from_adapter(e),
+        };
+        let ms = started.elapsed().as_millis() as u64;
         eprintln!(
-            "item={} truth={:?} pred={:?} latency_ms={ms}",
-            it.id, it.label, pred
+            "item={} truth={:?} pred={pred:?} latency_ms={ms}",
+            it.id, it.label
         );
         pairs.push((it.label, pred));
         latencies.push(ms);
     }
 
     let metrics = label_metrics(&pairs, &latencies);
-    print_label_metrics(model, items.len(), &metrics);
+    print_label_metrics(&ai.model, items.len(), &metrics);
 }
