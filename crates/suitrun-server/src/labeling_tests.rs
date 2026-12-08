@@ -33,6 +33,11 @@ fn validate_and_serde() {
         r#"{"label":"weird","confidence":0.5,"evidence":["x"],"rationale":"r","suggested_action":"file_defect"}"#
     )
     .is_err());
+    let from_str = serde_json::from_str::<LabelSuggestion>(
+        r#"{"label":"product_bug","confidence":0.5,"evidence":"Expected 200","rationale":"r","suggested_action":"file_defect"}"#,
+    )
+    .unwrap();
+    assert_eq!(from_str.evidence, vec!["Expected 200".to_string()]);
 }
 
 db_test!(labeling_outage_cache_override_audit, |pool, dir| {
