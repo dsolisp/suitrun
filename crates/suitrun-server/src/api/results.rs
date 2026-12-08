@@ -124,7 +124,10 @@ pub struct CreateResult {
 }
 
 pub(crate) struct EvidenceWrite {
+    /// Stored fingerprint (client-supplied when present; else raw-derived for failed).
     error_signature: Option<String>,
+    /// Clustering fingerprint from redacted `raw_failure` (independent of client field).
+    cluster_signature: Option<String>,
     env: Option<String>,
     commit_sha: Option<String>,
     branch: Option<String>,
@@ -160,11 +163,12 @@ fn evidence_write(
         }
     }
     let redacted = raw_failure.map(crate::triage::redact_raw_failure);
+    let cluster_signature = redacted
+        .as_ref()
+        .and_then(crate::triage::signature_from_raw);
     let mut signature = blank_to_none(error_signature);
     if signature.is_none() && status == "failed" {
-        if let Some(raw) = redacted.as_ref() {
-            signature = crate::triage::signature_from_raw(raw);
-        }
+        signature = cluster_signature.clone();
     }
     let raw_failure = redacted
         .as_ref()
@@ -173,6 +177,7 @@ fn evidence_write(
         .map_err(|e| AppError::BadRequest(format!("raw_failure: {e}")))?;
     Ok(EvidenceWrite {
         error_signature: signature,
+        cluster_signature,
         env: blank_to_none(env),
         commit_sha: blank_to_none(commit_sha),
         branch: blank_to_none(branch),
@@ -220,19 +225,12 @@ pub(crate) async fn create_result(
         return Err(AppError::NotFound);
     };
 
-    // Match quarantine on the clustering signature, not a client-supplied error_signature.
-    let match_signature = body
-        .raw_failure
-        .as_ref()
-        .map(crate::triage::redact_raw_failure)
-        .as_ref()
-        .and_then(crate::triage::signature_from_raw);
     let status = crate::quarantine::effective_status(
         &state.db,
         project_id,
         case_id,
         &body.status,
-        match_signature.as_deref(),
+        evidence.cluster_signature.as_deref(),
     )
     .await?;
 
