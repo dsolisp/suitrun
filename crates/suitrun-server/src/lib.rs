@@ -10,7 +10,6 @@ pub mod auth;
 pub mod config;
 pub mod embeddings;
 pub mod error;
-pub mod eval;
 pub mod imports;
 pub mod jobs;
 pub mod labeling;
@@ -33,6 +32,8 @@ mod visual_tests;
 mod draft_tests;
 #[cfg(test)]
 mod embeddings_tests;
+#[cfg(test)]
+mod eval;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]

@@ -9,6 +9,15 @@ use crate::config::AiConfig;
 use crate::test_support::{auth, boot, seed_failed_run, send};
 use crate::triage;
 
+/// Same raw_failure shape as `seed_failed_run` (clustering signature source).
+fn seed_raw_failure() -> serde_json::Value {
+    json!({
+        "type": "AssertionError",
+        "message": "Expected 200 got 500",
+        "stack": "at LoginPage.submit(LoginPage.ts:42)"
+    })
+}
+
 db_test!(
     quarantine_policy_off_keeps_failed_and_strict_fields,
     |pool, dir| {
@@ -85,7 +94,6 @@ db_test!(
         .await
         .unwrap();
 
-        // Approve quarantine (human path).
         let expires = (Utc::now() + Duration::days(7)).to_rfc3339();
         let (st, created) = send(
             &app,
@@ -107,7 +115,6 @@ db_test!(
         assert_eq!(st, StatusCode::CREATED, "{created}");
         assert_eq!(created.as_array().unwrap().len(), 1);
 
-        // Enable policy (eval gate allows gold fixture rate).
         let (st, project) = send(
             &app,
             auth(
@@ -121,36 +128,6 @@ db_test!(
         assert_eq!(st, StatusCode::OK, "{project}");
         assert_eq!(project["quarantine_policy_enabled"], true);
 
-        // Matching failure → quarantined; bulk reports no blocking failures.
-        let (st, matched) = send(
-        &app,
-        auth(
-            "POST",
-            &format!("/runs/{run_id}/results/bulk"),
-            &token,
-            Some(
-                &json!({
-                    "dry_run": false,
-                    "match": "external_key_then_title",
-                    "results": [{
-                        "case_title": "login",
-                        "status": "failed",
-                        "raw_failure": {
-                            "type": "AssertionError",
-                            "message": "Expected 200 got 500",
-                            "stack": "at LoginPage.submit(LoginPage.ts:42)\nat runTest(runner.ts:10)"
-                        }
-                    }]
-                })
-                .to_string(),
-            ),
-        ),
-    )
-    .await;
-        assert_eq!(st, StatusCode::OK, "{matched}");
-        assert_eq!(matched["quarantine_policy_enabled"], true);
-        // Same signature as seed failure after normalize — may or may not match exactly.
-        // Prefer explicit signature from cluster for the known-match assert via create_result path.
         let test_id: Uuid =
             sqlx::query_scalar("SELECT id FROM tests WHERE run_id = $1 AND case_id = $2 LIMIT 1")
                 .bind(run_id)
@@ -159,6 +136,7 @@ db_test!(
                 .await
                 .unwrap();
 
+        // Client error_signature ignored: matching uses signature_from_raw(redacted raw).
         let (st, rec) = send(
             &app,
             auth(
@@ -168,12 +146,8 @@ db_test!(
                 Some(
                     &json!({
                         "status": "failed",
-                        "error_signature": signature,
-                        "raw_failure": {
-                            "type": "AssertionError",
-                            "message": "Expected 200 got 500",
-                            "stack": "at x"
-                        }
+                        "error_signature": "client-supplied-not-used",
+                        "raw_failure": seed_raw_failure()
                     })
                     .to_string(),
                 ),
@@ -199,8 +173,8 @@ db_test!(
             "{summary}"
         );
 
-        // New signature on quarantined test stays failed (blocking).
-        let (st, other) = send(
+        // Spoofed client signature must not quarantine a different raw failure.
+        let (st, spoof) = send(
             &app,
             auth(
                 "POST",
@@ -209,11 +183,11 @@ db_test!(
                 Some(
                     &json!({
                         "status": "failed",
-                        "error_signature": "totally-different-sig",
+                        "error_signature": signature,
                         "raw_failure": {
                             "type": "Error",
-                            "message": "brand new bug",
-                            "stack": "at y"
+                            "message": "unrelated failure",
+                            "stack": "at Spoof.fail(Spoof.ts:1)"
                         }
                     })
                     .to_string(),
@@ -221,28 +195,10 @@ db_test!(
             ),
         )
         .await;
-        assert_eq!(st, StatusCode::CREATED, "{other}");
-        assert_eq!(other["status"], "failed");
+        assert_eq!(st, StatusCode::CREATED, "{spoof}");
+        assert_eq!(spoof["status"], "failed");
 
-        let (st, bulk_block) = send(
-            &app,
-            auth(
-                "POST",
-                &format!("/runs/{run_id}/results/bulk"),
-                &token,
-                Some(
-                    &json!({
-                        "dry_run": true,
-                        "match": "external_key_then_title",
-                        "results": [{"case_title": "login", "status": "passed"}]
-                    })
-                    .to_string(),
-                ),
-            ),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{bulk_block}");
-        // dry_run does not report policy blocking — check live count via non-dry after new-sig fail.
+        // New raw signature on quarantined test stays failed (blocking).
         let (st, live) = send(
             &app,
             auth(
@@ -256,8 +212,11 @@ db_test!(
                         "results": [{
                             "case_title": "login",
                             "status": "failed",
-                            "error_signature": "another-new-sig",
-                            "raw_failure": {"type": "Error", "message": "x", "stack": "at z"}
+                            "raw_failure": {
+                                "type": "Error",
+                                "message": "brand new bug",
+                                "stack": "at y"
+                            }
                         }]
                     })
                     .to_string(),
@@ -269,38 +228,36 @@ db_test!(
         assert_eq!(live["quarantine_policy_enabled"], true);
         assert!(live["blocking_failures"].as_i64().unwrap() >= 1, "{live}");
 
-        // Expiry: past expires_at does not apply.
+        // Expiry: past expires_at does not apply even with matching raw.
         sqlx::query("UPDATE result_quarantines SET expires_at = now() - interval '1 hour'")
             .execute(&pool)
             .await
             .unwrap();
         let (st, expired) = send(
-        &app,
-        auth(
-            "POST",
-            &format!("/tests/{test_id}/results"),
-            &token,
-            Some(
-                &json!({
-                    "status": "failed",
-                    "error_signature": signature,
-                    "raw_failure": {"type": "AssertionError", "message": "Expected 200 got 500", "stack": "at x"}
-                })
-                .to_string(),
+            &app,
+            auth(
+                "POST",
+                &format!("/tests/{test_id}/results"),
+                &token,
+                Some(
+                    &json!({
+                        "status": "failed",
+                        "raw_failure": seed_raw_failure()
+                    })
+                    .to_string(),
+                ),
             ),
-        ),
-    )
-    .await;
+        )
+        .await;
         assert_eq!(st, StatusCode::CREATED, "{expired}");
         assert_eq!(expired["status"], "failed");
 
-        // Restore expiry and auto-release after N passes.
         sqlx::query(
-        "UPDATE result_quarantines SET expires_at = now() + interval '7 days', released_at = NULL, release_reason = NULL",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+            "UPDATE result_quarantines SET expires_at = now() + interval '7 days', released_at = NULL, release_reason = NULL",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         for _ in 0..crate::quarantine::AUTO_RELEASE_PASSES {
             let (st, pass) = send(
                 &app,

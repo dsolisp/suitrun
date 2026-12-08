@@ -58,7 +58,7 @@ When on:
 4. Expired entries do not apply. After `N=3` consecutive passes for the case, active entries auto-release (`triage.quarantine.release` audit).
 5. CLI / Action `--strict` fails on unmatched/errors as before, and also when `blocking_failures > 0` (non-quarantined `failed` tests) while the policy is on.
 
-Enabling the policy is gated on the gold-set false-quarantine rate from [triage-evaluation.md](triage-evaluation.md) (`false_quarantine_rate ≤ 0.25`). Model `flaky` labels alone never create or apply quarantine.
+The CI gold eval asserts `false_quarantine_rate ≤ 0.25` (see [triage-evaluation.md](triage-evaluation.md)); that gate lives in the test, not in `PUT /projects`. Model `flaky` labels alone never create or apply quarantine.
 
 ## Visual evidence
 

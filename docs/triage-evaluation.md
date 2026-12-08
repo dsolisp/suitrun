@@ -29,7 +29,7 @@ cargo test -p suitrun triage_gold_eval -- --nocapture
 
 The CI `rust` job runs `cargo test`, so this assertion ships with the default pipeline. The test fails if clustering regressions split or merge `cluster_key` buckets; it prints metric lines with `--nocapture`.
 
-False-quarantine rate: share of human `product_bug` items whose `mock_label` is `flaky`. Enabling a project's quarantine policy (`PUT /projects/{id}` with `quarantine_policy_enabled: true`) is refused when this gold rate exceeds `0.25` (`eval::FALSE_QUARANTINE_POLICY_MAX`).
+False-quarantine rate: share of human `product_bug` items whose `mock_label` is `flaky`. The gold eval asserts `false_quarantine_rate ≤ 0.25` so CI blocks shipping if the fixture regresses above that bar for the opt-in quarantine policy.
 
 ## Shadow mode
 

@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use crate::audit;
 use crate::error::{AppError, AppResult};
-use crate::eval;
 
 pub const QUARANTINE_CREATE_ACTION: &str = "triage.quarantine.create";
 pub const QUARANTINE_RELEASE_ACTION: &str = "triage.quarantine.release";
@@ -30,39 +29,10 @@ pub struct QuarantineRecord {
     pub created_at: DateTime<Utc>,
 }
 
-pub async fn policy_enabled(pool: &PgPool, project_id: Uuid) -> AppResult<bool> {
-    Ok(
-        sqlx::query_scalar("SELECT quarantine_policy_enabled FROM projects WHERE id = $1")
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await?
-            .unwrap_or(false),
-    )
-}
-
-pub async fn is_active(
-    pool: &PgPool,
-    project_id: Uuid,
-    case_id: Uuid,
-    signature: &str,
-) -> AppResult<bool> {
-    Ok(sqlx::query_scalar(
-        r#"
-        SELECT EXISTS(
-            SELECT 1 FROM result_quarantines
-            WHERE project_id = $1 AND case_id = $2 AND signature = $3
-              AND released_at IS NULL AND expires_at > now()
-        )
-        "#,
-    )
-    .bind(project_id)
-    .bind(case_id)
-    .bind(signature)
-    .fetch_one(pool)
-    .await?)
-}
-
 /// Rewrite `failed` → `quarantined` when policy is on and an active entry matches.
+///
+/// `signature` must be the clustering signature (`signature_from_raw` of the
+/// redacted raw_failure), never a client-supplied `error_signature`.
 pub async fn effective_status(
     pool: &PgPool,
     project_id: Uuid,
@@ -76,13 +46,31 @@ pub async fn effective_status(
     let Some(signature) = signature.filter(|s| !s.is_empty()) else {
         return Ok(status.to_string());
     };
-    if !policy_enabled(pool, project_id).await? {
-        return Ok(status.to_string());
+    let matched: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM result_quarantines q
+            JOIN projects p ON p.id = q.project_id
+            WHERE q.project_id = $1
+              AND q.case_id = $2
+              AND q.signature = $3
+              AND q.released_at IS NULL
+              AND q.expires_at > now()
+              AND p.quarantine_policy_enabled
+        )
+        "#,
+    )
+    .bind(project_id)
+    .bind(case_id)
+    .bind(signature)
+    .fetch_one(pool)
+    .await?;
+    if matched {
+        Ok(STATUS_QUARANTINED.to_string())
+    } else {
+        Ok(status.to_string())
     }
-    if is_active(pool, project_id, case_id, signature).await? {
-        return Ok(STATUS_QUARANTINED.to_string());
-    }
-    Ok(status.to_string())
 }
 
 /// After a pass, release active entries for the case when the last N results are passes.
@@ -142,17 +130,6 @@ pub async fn note_pass(
         .await?;
     }
     tx.commit().await?;
-    Ok(())
-}
-
-pub fn ensure_policy_enable_allowed() -> AppResult<()> {
-    let rate = eval::gold_false_quarantine_rate();
-    if !eval::policy_enable_allowed(rate) {
-        return Err(AppError::BadRequest(format!(
-            "quarantine policy blocked: gold false_quarantine_rate {rate:.3} exceeds {}",
-            eval::FALSE_QUARANTINE_POLICY_MAX
-        )));
-    }
     Ok(())
 }
 
@@ -255,13 +232,19 @@ pub async fn active_for_cluster(
         SELECT q.id, q.project_id, q.case_id, q.signature, q.reason, q.owner_id,
                q.expires_at, q.created_at
         FROM result_quarantines q
-        JOIN result_clusters c ON c.id = $1 AND c.project_id = q.project_id
-          AND c.signature = q.signature
-        JOIN result_cluster_members m ON m.cluster_id = c.id
-        JOIN results r ON r.id = m.result_id
-        JOIN tests t ON t.id = r.test_id AND t.case_id = q.case_id
-        WHERE q.released_at IS NULL AND q.expires_at > now()
-        GROUP BY q.id
+        WHERE q.released_at IS NULL
+          AND q.expires_at > now()
+          AND EXISTS (
+              SELECT 1
+              FROM result_clusters c
+              JOIN result_cluster_members m ON m.cluster_id = c.id
+              JOIN results r ON r.id = m.result_id
+              JOIN tests t ON t.id = r.test_id
+              WHERE c.id = $1
+                AND c.project_id = q.project_id
+                AND c.signature = q.signature
+                AND t.case_id = q.case_id
+          )
         ORDER BY q.created_at DESC
         "#,
     )

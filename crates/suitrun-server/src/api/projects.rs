@@ -131,9 +131,6 @@ pub(crate) async fn update_project(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateProject>,
 ) -> AppResult<Json<Project>> {
-    if body.quarantine_policy_enabled == Some(true) {
-        crate::quarantine::ensure_policy_enable_allowed()?;
-    }
     ensure_affected(
         sqlx::query(
             r#"UPDATE projects SET

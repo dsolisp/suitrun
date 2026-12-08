@@ -220,12 +220,19 @@ pub(crate) async fn create_result(
         return Err(AppError::NotFound);
     };
 
+    // Match quarantine on the clustering signature, not a client-supplied error_signature.
+    let match_signature = body
+        .raw_failure
+        .as_ref()
+        .map(crate::triage::redact_raw_failure)
+        .as_ref()
+        .and_then(crate::triage::signature_from_raw);
     let status = crate::quarantine::effective_status(
         &state.db,
         project_id,
         case_id,
         &body.status,
-        evidence.error_signature.as_deref(),
+        match_signature.as_deref(),
     )
     .await?;
 
@@ -497,15 +504,20 @@ pub async fn ingest_bulk(
     let (quarantine_policy_enabled, blocking_failures) = if body.dry_run {
         (false, 0)
     } else {
-        let project_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1")
-                .bind(run_id)
-                .fetch_optional(&state.db)
-                .await?;
-        let Some(project_id) = project_id else {
+        let policy: Option<bool> = sqlx::query_scalar(
+            r#"
+            SELECT p.quarantine_policy_enabled
+            FROM runs r
+            JOIN projects p ON p.id = r.project_id
+            WHERE r.id = $1
+            "#,
+        )
+        .bind(run_id)
+        .fetch_optional(&state.db)
+        .await?;
+        let Some(policy) = policy else {
             return Err(AppError::NotFound);
         };
-        let policy = crate::quarantine::policy_enabled(&state.db, project_id).await?;
         let blocking = if policy {
             i32::try_from(crate::quarantine::blocking_failure_count(&state.db, run_id).await?)
                 .unwrap_or(i32::MAX)
