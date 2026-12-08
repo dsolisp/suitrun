@@ -194,13 +194,21 @@ db_test!(triage_defect_quarantine_and_detail, |pool, dir| {
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "{again}");
 
+    let expires = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
     let (st, q) = send(
         &app,
         auth(
             "POST",
             &format!("/clusters/{cluster_id}/quarantine"),
             &token,
-            Some(r#"{"reason":"flake candidate"}"#),
+            Some(
+                &serde_json::json!({
+                    "reason": "flake candidate",
+                    "expires_at": expires,
+                    "owner_id": actor
+                })
+                .to_string(),
+            ),
         ),
     )
     .await;
@@ -233,7 +241,14 @@ db_test!(triage_defect_quarantine_and_detail, |pool, dir| {
         detail["defect_suggestion"]["url"],
         "https://bugs.example/draft"
     );
-    assert_eq!(detail["quarantine"]["reason"], "flake candidate");
+    assert!(
+        detail["quarantines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["reason"] == "flake candidate"),
+        "{detail}"
+    );
 
     let failed: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM results r

@@ -10,12 +10,14 @@ pub mod auth;
 pub mod config;
 pub mod embeddings;
 pub mod error;
+pub mod eval;
 pub mod imports;
 pub mod jobs;
 pub mod labeling;
 pub mod mcp;
 pub mod oidc;
 pub mod openapi;
+pub mod quarantine;
 pub mod recommend;
 pub mod scopes;
 pub mod state;
@@ -32,13 +34,13 @@ mod draft_tests;
 #[cfg(test)]
 mod embeddings_tests;
 #[cfg(test)]
-mod eval;
-#[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
 mod labeling_tests;
 #[cfg(test)]
 mod mcp_tests;
+#[cfg(test)]
+mod quarantine_tests;
 #[cfg(test)]
 mod recommend_tests;
 #[cfg(test)]

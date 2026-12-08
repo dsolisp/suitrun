@@ -182,8 +182,9 @@ fn evidence_write(
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct TestRunProject {
+struct TestRunCaseProject {
     run_id: Uuid,
+    case_id: Uuid,
     project_id: Uuid,
 }
 
@@ -204,15 +205,29 @@ pub(crate) async fn create_result(
         body.raw_failure.as_ref(),
         &body.status,
     )?;
-    let row: Option<TestRunProject> = sqlx::query_as(
-        "SELECT t.run_id, r.project_id FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = $1",
+    let row: Option<TestRunCaseProject> = sqlx::query_as(
+        "SELECT t.run_id, t.case_id, r.project_id FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = $1",
     )
     .bind(test_id)
     .fetch_optional(&state.db)
     .await?;
-    let Some(TestRunProject { run_id, project_id }) = row else {
+    let Some(TestRunCaseProject {
+        run_id,
+        case_id,
+        project_id,
+    }) = row
+    else {
         return Err(AppError::NotFound);
     };
+
+    let status = crate::quarantine::effective_status(
+        &state.db,
+        project_id,
+        case_id,
+        &body.status,
+        evidence.error_signature.as_deref(),
+    )
+    .await?;
 
     let result_id: Uuid = sqlx::query_scalar(
         r#"
@@ -225,7 +240,7 @@ pub(crate) async fn create_result(
         "#,
     )
     .bind(test_id)
-    .bind(&body.status)
+    .bind(&status)
     .bind(&body.comment)
     .bind(body.elapsed_ms)
     .bind(user.id)
@@ -240,14 +255,18 @@ pub(crate) async fn create_result(
 
     sqlx::query("UPDATE tests SET latest_status = $2 WHERE id = $1")
         .bind(test_id)
-        .bind(&body.status)
+        .bind(&status)
         .execute(&state.db)
         .await?;
+
+    if status == "passed" {
+        crate::quarantine::note_pass(&state.db, project_id, case_id, user.id).await?;
+    }
 
     let payload = json!({
         "test_id": test_id,
         "result_id": result_id,
-        "status": body.status,
+        "status": status,
         "run_id": run_id
     });
     let _ = state.run_events.send(RunEvent {
@@ -475,6 +494,27 @@ pub async fn ingest_bulk(
         }
     }
 
+    let (quarantine_policy_enabled, blocking_failures) = if body.dry_run {
+        (false, 0)
+    } else {
+        let project_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_optional(&state.db)
+                .await?;
+        let Some(project_id) = project_id else {
+            return Err(AppError::NotFound);
+        };
+        let policy = crate::quarantine::policy_enabled(&state.db, project_id).await?;
+        let blocking = if policy {
+            i32::try_from(crate::quarantine::blocking_failure_count(&state.db, run_id).await?)
+                .unwrap_or(i32::MAX)
+        } else {
+            0
+        };
+        (policy, blocking)
+    };
+
     let response = BulkIngestResponse {
         created: i32::try_from(created).unwrap_or(i32::MAX),
         matched: i32::try_from(matched).unwrap_or(i32::MAX),
@@ -483,6 +523,8 @@ pub async fn ingest_bulk(
         dry_run: body.dry_run,
         r#match: body.r#match.clone(),
         created_results,
+        quarantine_policy_enabled,
+        blocking_failures,
     };
 
     if let Some(key) = idem_key {

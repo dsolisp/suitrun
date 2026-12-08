@@ -421,7 +421,10 @@ pub struct ClusterDetail {
     pub defect: Option<ClusterDefect>,
     /// Latest MCP/agent draft defect URL; person records `defect` to approve.
     pub defect_suggestion: Option<ClusterDefectSuggestion>,
+    /// Latest MCP/agent draft quarantine note (not CI-effective).
     pub quarantine: Option<QuarantineSuggestion>,
+    /// Active human-approved quarantine entries for this cluster's cases/signature.
+    pub quarantines: Vec<crate::quarantine::QuarantineRecord>,
 }
 
 /// Shared URL check for approved defects and draft suggestions.
@@ -463,9 +466,11 @@ pub struct CreateClusterDefect {
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct SuggestQuarantine {
+pub struct CreateClusterQuarantine {
     #[serde(default)]
     pub reason: String,
+    pub expires_at: DateTime<Utc>,
+    pub owner_id: Uuid,
 }
 
 /// Winning label row: human > non-shadow model > shadow.
@@ -662,6 +667,7 @@ pub(crate) async fn get_cluster(
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
+    let quarantines = crate::quarantine::active_for_cluster(&state.db, id).await?;
     Ok(Json(ClusterDetail {
         cluster,
         members,
@@ -669,6 +675,7 @@ pub(crate) async fn get_cluster(
         defect,
         defect_suggestion,
         quarantine,
+        quarantines,
     }))
 }
 
@@ -905,20 +912,27 @@ pub async fn suggest_quarantine(
     tag = "triage",
     security(("bearer" = [])),
     params(("id" = Uuid, Path, description = "Cluster id")),
-    request_body = SuggestQuarantine,
+    request_body = CreateClusterQuarantine,
     responses(
-        (status = 201, description = "Quarantine suggestion recorded", body = QuarantineSuggestion),
+        (status = 201, description = "Approved quarantine entries", body = Vec<crate::quarantine::QuarantineRecord>),
+        (status = 400, description = "Invalid expiry", body = crate::error::ErrorBody),
         (status = 404, description = "Not found", body = crate::error::ErrorBody)
     )
 )]
-pub(crate) async fn suggest_cluster_quarantine(
+pub(crate) async fn create_cluster_quarantine(
     State(state): State<AppState>,
     user: CasesEdit,
     Path(id): Path<Uuid>,
-    Json(body): Json<SuggestQuarantine>,
-) -> AppResult<(StatusCode, Json<QuarantineSuggestion>)> {
-    Ok((
-        StatusCode::CREATED,
-        Json(suggest_quarantine(&state, user.id, id, &body.reason).await?),
-    ))
+    Json(body): Json<CreateClusterQuarantine>,
+) -> AppResult<(StatusCode, Json<Vec<crate::quarantine::QuarantineRecord>>)> {
+    let rows = crate::quarantine::create_for_cluster(
+        &state.db,
+        user.id,
+        id,
+        &body.reason,
+        body.owner_id,
+        body.expires_at,
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(rows)))
 }

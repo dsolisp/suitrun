@@ -40,7 +40,7 @@ jobs:
           file: reports/junit.xml
 ```
 
-4. What happens next: the action creates a run named `ci-<GITHUB_RUN_ID>` (all project cases), imports the report with commit / branch / attempt from GitHub env, and closes the run (`close-run` defaults to true). Closing enqueues triage; with `suitrun worker` running, failures are clustered for review. `strict` defaults to true and fails the step when any result matches no case (or the ingest returns errors).
+4. What happens next: the action creates a run named `ci-<GITHUB_RUN_ID>` (all project cases), imports the report with commit / branch / attempt from GitHub env, and closes the run (`close-run` defaults to true). Closing enqueues triage; with `suitrun worker` running, failures are clustered for review. `strict` defaults to true and fails the step when any result matches no case (or the ingest returns errors). If the project's **quarantine policy** is on, `strict` also fails when the run still has non-quarantined `failed` tests (`blocking_failures` in the bulk response). Quarantined failures stay visible in the run, triage, and reports — see [triage.md](triage.md).
 
 ### Inputs and outputs
 
@@ -50,7 +50,7 @@ jobs:
 
 | Input | Default | Notes |
 |-------|---------|--------|
-| `strict` | `true` | Fails the step on unmatched results or ingest errors |
+| `strict` | `true` | Fails on unmatched/errors; with quarantine policy on, also on blocking (non-quarantined) failures |
 | `close-run` | `true` | Closes the run after import (enqueues triage) |
 | `cli-path` | _(empty)_ | Path to a local executable; skips the release download |
 
@@ -112,7 +112,7 @@ suitrun-cli results import-junit \
   --idempotency-key "gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION"
 ```
 
-`--strict` exits non-zero if any result is unmatched or errored, or if an artifact upload fails. `Idempotency-Key` prevents double-ingest of the result rows on job retries (24h window). Artifact bytes are uploaded after that call. A retry that receives the stored bulk response skips a file when the same kind and sha256 are already on the result.
+`--strict` exits non-zero if any result is unmatched or errored, if an artifact upload fails, or (when `quarantine_policy_enabled` on the project) if `blocking_failures > 0` after ingest. Policy off leaves exit behavior unchanged. `Idempotency-Key` prevents double-ingest of the result rows on job retries (24h window). Artifact bytes are uploaded after that call. A retry that receives the stored bulk response skips a file when the same kind and sha256 are already on the result.
 
 ## 4. Commit, branch, environment, attempt
 

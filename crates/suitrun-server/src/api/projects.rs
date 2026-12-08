@@ -17,6 +17,7 @@ pub struct Project {
     pub name: String,
     pub description: String,
     pub case_counter: i64,
+    pub quarantine_policy_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<DateTime<Utc>>,
 }
@@ -48,7 +49,7 @@ pub struct FolderCreated {
 pub(crate) async fn projects_list(state: &AppState, q: ListQuery) -> AppResult<Page<Project>> {
     list_page(
         &state.db,
-        r#"SELECT id, key, name, description, case_counter, created_at FROM projects ORDER BY name LIMIT $1 OFFSET $2"#,
+        r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at FROM projects ORDER BY name LIMIT $1 OFFSET $2"#,
         "SELECT count(*) FROM projects",
         q,
     )
@@ -98,7 +99,7 @@ pub(crate) async fn create_project(
 pub(crate) async fn load_project(state: &AppState, id: Uuid) -> AppResult<Project> {
     fetch_one(
         &state.db,
-        r#"SELECT id, key, name, description, case_counter, NULL::timestamptz AS created_at FROM projects WHERE id = $1"#,
+        r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled, NULL::timestamptz AS created_at FROM projects WHERE id = $1"#,
         id,
     )
     .await
@@ -119,6 +120,7 @@ pub struct UpdateProject {
     pub name: Option<String>,
     pub description: Option<String>,
     pub defect_url_template: Option<String>,
+    pub quarantine_policy_enabled: Option<bool>,
 }
 
 #[utoipa::path(put, path = "/api/v1/projects/{id}", tag = "projects", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateProject,
@@ -129,14 +131,24 @@ pub(crate) async fn update_project(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateProject>,
 ) -> AppResult<Json<Project>> {
+    if body.quarantine_policy_enabled == Some(true) {
+        crate::quarantine::ensure_policy_enable_allowed()?;
+    }
     ensure_affected(
         sqlx::query(
-            r#"UPDATE projects SET name = COALESCE($2, name), description = COALESCE($3, description), defect_url_template = COALESCE($4, defect_url_template), updated_at = now() WHERE id = $1"#,
+            r#"UPDATE projects SET
+                name = COALESCE($2, name),
+                description = COALESCE($3, description),
+                defect_url_template = COALESCE($4, defect_url_template),
+                quarantine_policy_enabled = COALESCE($5, quarantine_policy_enabled),
+                updated_at = now()
+             WHERE id = $1"#,
         )
         .bind(id)
         .bind(body.name.as_deref())
         .bind(body.description.as_deref())
         .bind(body.defect_url_template.as_deref())
+        .bind(body.quarantine_policy_enabled)
         .execute(&state.db)
         .await?
         .rows_affected(),

@@ -136,10 +136,27 @@ export function ClusterDetailPanel({ runId, clusterId }: Props) {
         </Card>
       ) : null}
 
-      {detail.quarantine ? (
+      {detail.quarantines && detail.quarantines.length > 0 ? (
         <Card>
           <CardHeader>
             <CardTitle>{t('triage.quarantineRecorded')}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2 text-sm text-fg-muted">
+            {detail.quarantines.map((q) => (
+              <p key={q.id}>
+                {q.reason || t('triage.quarantineNote')}
+                {' · '}
+                {t('triage.quarantineExpiresOn', {
+                  date: q.expires_at.slice(0, 10),
+                })}
+              </p>
+            ))}
+          </CardContent>
+        </Card>
+      ) : detail.quarantine ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('triage.quarantineDraft')}</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-fg-muted">
             {detail.quarantine.reason || t('triage.quarantineNote')}

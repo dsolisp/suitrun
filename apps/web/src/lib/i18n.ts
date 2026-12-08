@@ -158,10 +158,13 @@ const resources = {
         confirmOverride: 'Confirm label override',
         confirmDefect: 'Confirm defect for this cluster',
         confirmQuarantine:
-          'Record a quarantine suggestion (does not skip or change results)',
+          'Approve quarantine for this cluster (case + failure signature)',
         quarantineNote:
-          'This only records a recommendation. Failing tests stay failed and visible.',
-        quarantineRecorded: 'Quarantine suggestion',
+          'Applies in CI only when the project quarantine policy is on. New signatures stay failed.',
+        quarantineRecorded: 'Quarantine',
+        quarantineDraft: 'Quarantine draft',
+        quarantineExpires: 'Expires on',
+        quarantineExpiresOn: 'expires {{date}}',
         defect: 'Defect',
         defectSuggestion: 'Defect draft',
         defectSuggestionNote:

@@ -112,6 +112,12 @@ pub struct BulkIngestResponse {
     /// Ids created by this call, in request order. Empty on dry-run.
     /// Clients use `index` to attach artifacts that belonged to that input row.
     pub created_results: Vec<CreatedResultRef>,
+    /// Project quarantine policy flag after this ingest (false on dry-run).
+    #[serde(default)]
+    pub quarantine_policy_enabled: bool,
+    /// `tests.latest_status = failed` on the run after ingest (blocking when policy on).
+    #[serde(default)]
+    pub blocking_failures: i32,
 }
 
 /// Allowed artifact kinds on upload.
