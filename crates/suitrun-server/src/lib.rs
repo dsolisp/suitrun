@@ -16,6 +16,7 @@ pub mod labeling;
 pub mod mcp;
 pub mod oidc;
 pub mod openapi;
+pub mod quarantine;
 pub mod recommend;
 pub mod scopes;
 pub mod state;
@@ -39,6 +40,8 @@ mod evidence_tests;
 mod labeling_tests;
 #[cfg(test)]
 mod mcp_tests;
+#[cfg(test)]
+mod quarantine_tests;
 #[cfg(test)]
 mod recommend_tests;
 #[cfg(test)]

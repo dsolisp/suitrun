@@ -956,7 +956,7 @@
         "tags": [
           "triage"
         ],
-        "operationId": "suggest_cluster_quarantine",
+        "operationId": "create_cluster_quarantine",
         "parameters": [
           {
             "name": "id",
@@ -973,7 +973,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SuggestQuarantine"
+                "$ref": "#/components/schemas/CreateClusterQuarantine"
               }
             }
           },
@@ -981,11 +981,24 @@
         },
         "responses": {
           "201": {
-            "description": "Quarantine suggestion recorded",
+            "description": "Approved quarantine entries",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/QuarantineSuggestion"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QuarantineRecord"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid expiry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -4031,6 +4044,11 @@
           "created_results"
         ],
         "properties": {
+          "blocking_failures": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`tests.latest_status = failed` on the run after ingest (blocking when policy on)."
+          },
           "created": {
             "type": "integer",
             "format": "int32"
@@ -4055,6 +4073,10 @@
           "matched": {
             "type": "integer",
             "format": "int32"
+          },
+          "quarantine_policy_enabled": {
+            "type": "boolean",
+            "description": "Project quarantine policy flag after this ingest (false on dry-run)."
           },
           "unmatched": {
             "type": "array",
@@ -4500,7 +4522,8 @@
         "required": [
           "cluster",
           "members",
-          "artifacts"
+          "artifacts",
+          "quarantines"
         ],
         "properties": {
           "artifacts": {
@@ -4545,9 +4568,17 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/QuarantineSuggestion"
+                "$ref": "#/components/schemas/QuarantineSuggestion",
+                "description": "Latest MCP/agent draft quarantine note (not CI-effective)."
               }
             ]
+          },
+          "quarantines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuarantineRecord"
+            },
+            "description": "Active human-approved quarantine entries for this cluster's cases/signature."
           }
         }
       },
@@ -4916,6 +4947,26 @@
             "type": "string"
           },
           "url": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateClusterQuarantine": {
+        "type": "object",
+        "required": [
+          "expires_at",
+          "owner_id"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
             "type": "string"
           }
         }
@@ -6518,7 +6569,8 @@
                 "key",
                 "name",
                 "description",
-                "case_counter"
+                "case_counter",
+                "quarantine_policy_enabled"
               ],
               "properties": {
                 "case_counter": {
@@ -6544,6 +6596,9 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "quarantine_policy_enabled": {
+                  "type": "boolean"
                 }
               }
             }
@@ -7048,7 +7103,8 @@
           "key",
           "name",
           "description",
-          "case_counter"
+          "case_counter",
+          "quarantine_policy_enabled"
         ],
         "properties": {
           "case_counter": {
@@ -7074,6 +7130,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "quarantine_policy_enabled": {
+            "type": "boolean"
           }
         }
       },
@@ -7119,6 +7178,51 @@
             "format": "int64"
           },
           "tests_by_status": {}
+        }
+      },
+      "QuarantineRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "case_id",
+          "signature",
+          "reason",
+          "owner_id",
+          "expires_at",
+          "created_at"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
         }
       },
       "QuarantineSuggestion": {
@@ -7783,14 +7887,6 @@
           }
         }
       },
-      "SuggestQuarantine": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string"
-          }
-        }
-      },
       "SuggestedAction": {
         "type": "string",
         "enum": [
@@ -7984,6 +8080,12 @@
           "name": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "quarantine_policy_enabled": {
+            "type": [
+              "boolean",
               "null"
             ]
           }

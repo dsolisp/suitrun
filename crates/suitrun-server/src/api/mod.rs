@@ -335,7 +335,7 @@ fn routes() -> Router<AppState> {
         .route("/clusters/{id}/defects", post(runs::create_cluster_defect))
         .route(
             "/clusters/{id}/quarantine",
-            post(runs::suggest_cluster_quarantine),
+            post(runs::create_cluster_quarantine),
         )
         .route("/tests/{id}/results", post(results::create_result))
         .route(

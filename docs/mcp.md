@@ -66,6 +66,6 @@ Agent skills/rules: [docs/agents/](agents/).
 | `report_results` | `results.edit` | Same bulk ingest as REST/CLI (`results.write` token scope) |
 | `suggest_cluster_label` | `cases.edit` | Shadow draft only; human override to approve |
 | `suggest_cluster_defect` | `cases.edit` | Draft URL in `cluster_defect_suggestions` (not `result_defects`) |
-| `suggest_cluster_quarantine` | `cases.edit` | Existing quarantine suggestion table; never changes status |
+| `suggest_cluster_quarantine` | `cases.edit` | Draft only (`cluster_quarantine_suggestions`); human `POST /clusters/{id}/quarantine` approves CI entries |
 
 Draft tools never merge clusters, change result status, or write approved defect links.

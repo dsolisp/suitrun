@@ -124,7 +124,10 @@ pub struct CreateResult {
 }
 
 pub(crate) struct EvidenceWrite {
+    /// Stored fingerprint (client-supplied when present; else raw-derived for failed).
     error_signature: Option<String>,
+    /// Clustering fingerprint from redacted `raw_failure` (independent of client field).
+    cluster_signature: Option<String>,
     env: Option<String>,
     commit_sha: Option<String>,
     branch: Option<String>,
@@ -160,11 +163,12 @@ fn evidence_write(
         }
     }
     let redacted = raw_failure.map(crate::triage::redact_raw_failure);
+    let cluster_signature = redacted
+        .as_ref()
+        .and_then(crate::triage::signature_from_raw);
     let mut signature = blank_to_none(error_signature);
     if signature.is_none() && status == "failed" {
-        if let Some(raw) = redacted.as_ref() {
-            signature = crate::triage::signature_from_raw(raw);
-        }
+        signature = cluster_signature.clone();
     }
     let raw_failure = redacted
         .as_ref()
@@ -173,6 +177,7 @@ fn evidence_write(
         .map_err(|e| AppError::BadRequest(format!("raw_failure: {e}")))?;
     Ok(EvidenceWrite {
         error_signature: signature,
+        cluster_signature,
         env: blank_to_none(env),
         commit_sha: blank_to_none(commit_sha),
         branch: blank_to_none(branch),
@@ -182,8 +187,9 @@ fn evidence_write(
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct TestRunProject {
+struct TestRunCaseProject {
     run_id: Uuid,
+    case_id: Uuid,
     project_id: Uuid,
 }
 
@@ -204,15 +210,29 @@ pub(crate) async fn create_result(
         body.raw_failure.as_ref(),
         &body.status,
     )?;
-    let row: Option<TestRunProject> = sqlx::query_as(
-        "SELECT t.run_id, r.project_id FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = $1",
+    let row: Option<TestRunCaseProject> = sqlx::query_as(
+        "SELECT t.run_id, t.case_id, r.project_id FROM tests t JOIN runs r ON r.id = t.run_id WHERE t.id = $1",
     )
     .bind(test_id)
     .fetch_optional(&state.db)
     .await?;
-    let Some(TestRunProject { run_id, project_id }) = row else {
+    let Some(TestRunCaseProject {
+        run_id,
+        case_id,
+        project_id,
+    }) = row
+    else {
         return Err(AppError::NotFound);
     };
+
+    let status = crate::quarantine::effective_status(
+        &state.db,
+        project_id,
+        case_id,
+        &body.status,
+        evidence.cluster_signature.as_deref(),
+    )
+    .await?;
 
     let result_id: Uuid = sqlx::query_scalar(
         r#"
@@ -225,7 +245,7 @@ pub(crate) async fn create_result(
         "#,
     )
     .bind(test_id)
-    .bind(&body.status)
+    .bind(&status)
     .bind(&body.comment)
     .bind(body.elapsed_ms)
     .bind(user.id)
@@ -240,14 +260,18 @@ pub(crate) async fn create_result(
 
     sqlx::query("UPDATE tests SET latest_status = $2 WHERE id = $1")
         .bind(test_id)
-        .bind(&body.status)
+        .bind(&status)
         .execute(&state.db)
         .await?;
+
+    if status == "passed" {
+        crate::quarantine::note_pass(&state.db, project_id, case_id, user.id).await?;
+    }
 
     let payload = json!({
         "test_id": test_id,
         "result_id": result_id,
-        "status": body.status,
+        "status": status,
         "run_id": run_id
     });
     let _ = state.run_events.send(RunEvent {
@@ -475,6 +499,32 @@ pub async fn ingest_bulk(
         }
     }
 
+    let (quarantine_policy_enabled, blocking_failures) = if body.dry_run {
+        (false, 0)
+    } else {
+        let policy: Option<bool> = sqlx::query_scalar(
+            r#"
+            SELECT p.quarantine_policy_enabled
+            FROM runs r
+            JOIN projects p ON p.id = r.project_id
+            WHERE r.id = $1
+            "#,
+        )
+        .bind(run_id)
+        .fetch_optional(&state.db)
+        .await?;
+        let Some(policy) = policy else {
+            return Err(AppError::NotFound);
+        };
+        let blocking = if policy {
+            i32::try_from(crate::quarantine::blocking_failure_count(&state.db, run_id).await?)
+                .unwrap_or(i32::MAX)
+        } else {
+            0
+        };
+        (policy, blocking)
+    };
+
     let response = BulkIngestResponse {
         created: i32::try_from(created).unwrap_or(i32::MAX),
         matched: i32::try_from(matched).unwrap_or(i32::MAX),
@@ -483,6 +533,8 @@ pub async fn ingest_bulk(
         dry_run: body.dry_run,
         r#match: body.r#match.clone(),
         created_results,
+        quarantine_policy_enabled,
+        blocking_failures,
     };
 
     if let Some(key) = idem_key {

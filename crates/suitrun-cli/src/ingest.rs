@@ -94,6 +94,16 @@ pub async fn ingest_cases(
             }
             .into());
         }
+        if response.quarantine_policy_enabled && response.blocking_failures > 0 {
+            return Err(StrictFailure {
+                raw_body,
+                message: format!(
+                    "strict mode: {} blocking failures (quarantine policy on)",
+                    response.blocking_failures
+                ),
+            }
+            .into());
+        }
     }
     if opts.dry_run || !opts.upload_artifacts {
         return Ok(IngestReport {

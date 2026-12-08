@@ -164,7 +164,7 @@ export const api = {
 
   suggestClusterQuarantine: (
     id: string,
-    body: Schemas['SuggestQuarantine'],
+    body: Schemas['CreateClusterQuarantine'],
   ) =>
     unwrap(
       client.POST('/api/v1/clusters/{id}/quarantine', {

@@ -205,7 +205,7 @@ export function useCreateClusterDefect(runId: string) {
 }
 
 export function useSuggestQuarantine(runId: string) {
-  return useClusterMutation<Schemas['SuggestQuarantine']>(
+  return useClusterMutation<Schemas['CreateClusterQuarantine']>(
     runId,
     ({ clusterId, body }) => api.suggestClusterQuarantine(clusterId, body),
   )

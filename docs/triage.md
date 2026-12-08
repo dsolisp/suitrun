@@ -16,10 +16,10 @@ A second close while the job is still `pending` or `running` does not insert ano
 ## Clusters
 
 - `GET /api/v1/runs/{id}/clusters` — list with effective labels and flake stats
-- `GET /api/v1/clusters/{id}` — members, artifacts, defect / quarantine suggestions
+- `GET /api/v1/clusters/{id}` — members, artifacts, defect / quarantine (draft + approved)
 - `GET /api/v1/clusters/{id}/similar` — nearest clusters in the project by embedding (suggestions only)
 
-Clusters group failures that share an `error_signature` after stack normalization. Flake stats on each cluster are data only (`is_flaky_candidate`, `consistently_failing`); nothing is skipped or quarantined automatically.
+Clusters group failures that share an `error_signature` after stack normalization. Flake stats on each cluster are data only (`is_flaky_candidate`, `consistently_failing`). Quarantine never runs automatically from model labels.
 
 ### Similar failures (embeddings)
 
@@ -42,9 +42,23 @@ curl -sS -X POST "$SUITRUN_URL/api/v1/clusters/$CLUSTER_ID/override" \
 
 Model and human writes go to `audit_events`. Enable LLM labeling with `SUITRUN_AI_*` ([local-ai.md](local-ai.md)). Shadow mode: [triage-evaluation.md](triage-evaluation.md).
 
-## Defect and quarantine suggestions
+## Defect and quarantine
 
-From the cluster detail panel (or the matching APIs) you can record a defect URL or a quarantine **suggestion**. Suggestions are recommendations only — failing tests stay failed and visible.
+From the cluster detail panel (or the matching APIs) you can record a defect URL or approve a quarantine entry.
+
+### Opt-in quarantine policy (CI)
+
+Per-project flag `quarantine_policy_enabled` (default **off**). When off, approved entries are stored but ingest never rewrites status and CLI `strict` stays unmatched/errors-only.
+
+When on:
+
+1. A human creates an approved entry via `POST /api/v1/clusters/{id}/quarantine` with required `expires_at` and `owner_id` (MCP `suggest_cluster_quarantine` remains a non-effective draft).
+2. Matching is **case + failure signature**. A new signature on the same test stays `failed`.
+3. Ingest may mark matching failures `quarantined` (still clustered and visible in triage/reports).
+4. Expired entries do not apply. After `N=3` consecutive passes for the case, active entries auto-release (`triage.quarantine.release` audit).
+5. CLI / Action `--strict` fails on unmatched/errors as before, and also when `blocking_failures > 0` (non-quarantined `failed` tests) while the policy is on.
+
+The CI gold eval asserts `false_quarantine_rate ≤ 0.25` (see [triage-evaluation.md](triage-evaluation.md)); that gate lives in the test, not in `PUT /projects`. Model `flaky` labels alone never create or apply quarantine.
 
 ## Visual evidence
 

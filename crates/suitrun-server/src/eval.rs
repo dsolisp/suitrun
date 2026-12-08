@@ -145,6 +145,9 @@ fn assert_same_key_same_sig(items: &[GoldItem], sigs: &[String]) {
 
 const GOLD_JSONL: &str = include_str!("../../../testdata/triage-gold/gold.jsonl");
 
+/// Max gold false-quarantine rate allowed for shipping the opt-in quarantine policy (#67).
+const FALSE_QUARANTINE_POLICY_MAX: f64 = 0.25;
+
 #[test]
 fn triage_gold_eval() {
     let items = load_jsonl(GOLD_JSONL).expect("parse gold.jsonl");
@@ -173,6 +176,12 @@ fn triage_gold_eval() {
     assert!(
         labels.false_quarantine_rate > 0.0,
         "fixture should include one false quarantine"
+    );
+    assert!(
+        labels.false_quarantine_rate <= FALSE_QUARANTINE_POLICY_MAX,
+        "false_quarantine_rate={:?} exceeds {}",
+        labels.false_quarantine_rate,
+        FALSE_QUARANTINE_POLICY_MAX
     );
 
     eprintln!(

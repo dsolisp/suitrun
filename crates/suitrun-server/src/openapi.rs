@@ -52,7 +52,7 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::runs::list_similar_clusters,
         crate::api::runs::override_cluster_label,
         crate::api::runs::create_cluster_defect,
-        crate::api::runs::suggest_cluster_quarantine,
+        crate::api::runs::create_cluster_quarantine,
         crate::api::results::create_result,
         crate::api::results::get_result,
         crate::api::results::override_visual,
@@ -115,6 +115,8 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::visual::VisualTriage,
         crate::api::results::OverrideVisual,
         crate::api::results::OverrideVisualResponse,
+        crate::quarantine::QuarantineRecord,
+        crate::api::runs::CreateClusterQuarantine,
     )),
     tags(
         (name = "health", description = "Liveness"),

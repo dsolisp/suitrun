@@ -222,7 +222,7 @@ fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
         let e = by_commit.entry(c).or_default();
         match r.status.as_str() {
             "passed" => e.0 = true,
-            "failed" => e.1 = true,
+            "failed" | "quarantined" => e.1 = true,
             _ => {}
         }
     }
@@ -238,7 +238,10 @@ fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
         .unwrap_or_else(|| (*FLAKE_WINDOWS.last().unwrap(), rows.iter().collect()));
 
     let pass = window.iter().filter(|r| r.status == "passed").count() as i64;
-    let fail = window.iter().filter(|r| r.status == "failed").count() as i64;
+    let fail = window
+        .iter()
+        .filter(|r| r.status == "failed" || r.status == "quarantined")
+        .count() as i64;
     let consistently_failing = fail > 0 && pass == 0;
     let mixed = pass > 0 && fail > 0;
     FlakeStats {
@@ -264,7 +267,7 @@ async fn flake_for_case(
         JOIN tests t ON t.id = r.test_id
         JOIN runs run ON run.id = t.run_id
         WHERE run.project_id = $1 AND t.case_id = $2
-          AND r.status IN ('passed', 'failed')
+          AND r.status IN ('passed', 'failed', 'quarantined')
         ORDER BY r.created_at DESC
         LIMIT 2000
         "#,
@@ -300,7 +303,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
         r#"
         SELECT r.id, t.case_id, r.raw_failure
         FROM results r JOIN tests t ON t.id = r.test_id
-        WHERE t.run_id = $1 AND r.status = 'failed'
+        WHERE t.run_id = $1 AND r.status IN ('failed', 'quarantined')
         ORDER BY r.created_at, r.id
         "#,
     )

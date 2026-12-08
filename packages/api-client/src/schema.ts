@@ -62,7 +62,7 @@ export interface paths {
     post: operations["override_cluster_label"];
   };
   "/api/v1/clusters/{id}/quarantine": {
-    post: operations["suggest_cluster_quarantine"];
+    post: operations["create_cluster_quarantine"];
   };
   "/api/v1/clusters/{id}/similar": {
     get: operations["list_similar_clusters"];
@@ -268,6 +268,11 @@ export interface components {
       token_scopes?: string[] | null;
     };
     BulkIngestResponse: {
+      /**
+       * Format: int32
+       * @description `tests.latest_status = failed` on the run after ingest (blocking when policy on).
+       */
+      blocking_failures?: number;
       /** Format: int32 */
       created: number;
       /**
@@ -280,6 +285,8 @@ export interface components {
       match: string;
       /** Format: int32 */
       matched: number;
+      /** @description Project quarantine policy flag after this ingest (false on dry-run). */
+      quarantine_policy_enabled?: boolean;
       unmatched: components["schemas"]["UnmatchedItem"][];
     };
     BulkResultItem: {
@@ -417,6 +424,8 @@ export interface components {
       defect_suggestion?: null | components["schemas"]["ClusterDefectSuggestion"];
       members: components["schemas"]["ClusterMemberRecord"][];
       quarantine?: null | components["schemas"]["QuarantineSuggestion"];
+      /** @description Active human-approved quarantine entries for this cluster's cases/signature. */
+      quarantines: components["schemas"]["QuarantineRecord"][];
     };
     ClusterMemberRecord: {
       /** Format: int32 */
@@ -516,6 +525,13 @@ export interface components {
     CreateClusterDefect: {
       title?: string;
       url: string;
+    };
+    CreateClusterQuarantine: {
+      /** Format: date-time */
+      expires_at: string;
+      /** Format: uuid */
+      owner_id: string;
+      reason?: string;
     };
     CreateFolder: {
       name: string;
@@ -987,6 +1003,7 @@ export interface components {
           id: string;
           key: string;
           name: string;
+          quarantine_policy_enabled: boolean;
         })[];
       /** Format: int64 */
       limit: number;
@@ -1151,6 +1168,7 @@ export interface components {
       id: string;
       key: string;
       name: string;
+      quarantine_policy_enabled: boolean;
     };
     ProjectCreated: {
       /** Format: uuid */
@@ -1166,6 +1184,22 @@ export interface components {
       /** Format: int64 */
       run_count: number;
       tests_by_status: unknown;
+    };
+    QuarantineRecord: {
+      /** Format: uuid */
+      case_id: string;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: date-time */
+      expires_at: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      owner_id: string;
+      /** Format: uuid */
+      project_id: string;
+      reason: string;
+      signature: string;
     };
     QuarantineSuggestion: {
       /** Format: uuid */
@@ -1357,9 +1391,6 @@ export interface components {
       disabled: boolean;
       items: components["schemas"]["SimilarCluster"][];
     };
-    SuggestQuarantine: {
-      reason?: string;
-    };
     /** @enum {string} */
     SuggestedAction: "file_defect" | "fix_test" | "check_environment" | "investigate_flake" | "none";
     TestInRun: {
@@ -1410,6 +1441,7 @@ export interface components {
       defect_url_template?: string | null;
       description?: string | null;
       name?: string | null;
+      quarantine_policy_enabled?: boolean | null;
     };
     UpdateRun: {
       build_label?: string | null;
@@ -1885,7 +1917,7 @@ export interface operations {
       };
     };
   };
-  suggest_cluster_quarantine: {
+  create_cluster_quarantine: {
     parameters: {
       path: {
         /** @description Cluster id */
@@ -1894,14 +1926,20 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["SuggestQuarantine"];
+        "application/json": components["schemas"]["CreateClusterQuarantine"];
       };
     };
     responses: {
-      /** @description Quarantine suggestion recorded */
+      /** @description Approved quarantine entries */
       201: {
         content: {
-          "application/json": components["schemas"]["QuarantineSuggestion"];
+          "application/json": components["schemas"]["QuarantineRecord"][];
+        };
+      };
+      /** @description Invalid expiry */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
         };
       };
       /** @description Not found */
