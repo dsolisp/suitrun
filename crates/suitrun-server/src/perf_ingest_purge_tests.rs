@@ -59,6 +59,58 @@ async fn seed_n(
     seed_run_with_cases(app, token, &refs).await
 }
 
+async fn seed_failed_n(app: &axum::Router, token: &str, n: usize) -> (Uuid, Vec<Uuid>) {
+    let fx = seed_n(app, token, n).await;
+    for c in &fx.cases {
+        assert_eq!(
+            send(
+                app,
+                auth(
+                    "POST",
+                    &format!("/tests/{}/results", c.test_id),
+                    token,
+                    Some(
+                        r#"{"status":"failed","raw_failure":{"message":"x","stack":"at A.java:1"}}"#,
+                    ),
+                ),
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    (fx.project_id, fx.cases.iter().map(|c| c.case_id).collect())
+}
+
+async fn webhook(pool: &sqlx::PgPool, project_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO webhooks (project_id, url, secret, events)
+         VALUES ($1, 'https://example.com/hook', 's', '{result.created}')",
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn measure(
+    app: &axum::Router,
+    token: &str,
+    pool: &sqlx::PgPool,
+    n: usize,
+    with_webhook: bool,
+) -> u64 {
+    let fx = seed_n(app, token, n).await;
+    if with_webhook {
+        webhook(pool, fx.project_id).await;
+    }
+    let body = json!({"results": fx.cases.iter().map(|c| json!({
+        "case_external_key": c.external_key, "status":"passed"})).collect::<Vec<_>>()});
+    with_sqlx_count(|| async { bulk(app, token, fx.run_id, &body, None).await })
+        .await
+        .1
+}
+
 db_test!(
     note_pass_skips_results_when_no_active_quarantine,
     |pool, dir| {
@@ -359,14 +411,7 @@ db_test!(bulk_releases_quarantine_through_path, |pool, dir| {
 db_test!(bulk_result_created_webhooks, |pool, dir| {
     let (_s, app, token) = boot(pool.clone(), &dir, Default::default()).await;
     let fx = seed_n(&app, &token, 3).await;
-    sqlx::query(
-        "INSERT INTO webhooks (project_id, url, secret, events)
-         VALUES ($1, 'https://example.com/hook', 's', '{result.created}')",
-    )
-    .bind(fx.project_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    webhook(&pool, fx.project_id).await;
     let body = json!({"results": fx.cases.iter().map(|c| json!({
         "case_external_key": c.external_key, "status":"passed"})).collect::<Vec<_>>()});
     let (st, v) = bulk(&app, &token, fx.run_id, &body, None).await;
@@ -375,6 +420,26 @@ db_test!(bulk_result_created_webhooks, |pool, dir| {
         count(
             &pool,
             "SELECT count(*) FROM webhook_deliveries WHERE event = 'result.created'"
+        )
+        .await,
+        3
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM webhook_deliveries WHERE status = 'pending'"
+        )
+        .await,
+        3
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM job_queue j
+             JOIN webhook_deliveries d
+               ON (j.payload->>'delivery_id')::uuid = d.id
+              AND (j.payload->>'webhook_id')::uuid = d.webhook_id
+             WHERE j.kind = 'webhook_delivery'"
         )
         .await,
         3
@@ -405,22 +470,46 @@ db_test!(bulk_result_created_webhooks, |pool, dir| {
             "run_id": fx.run_id,
         })
     );
+
+    let fx = seed_n(&app, &token, 3).await;
+    webhook(&pool, fx.project_id).await;
+    webhook(&pool, fx.project_id).await;
+    let body = json!({"results": fx.cases.iter().map(|c| json!({
+        "case_external_key": c.external_key, "status":"passed"})).collect::<Vec<_>>()});
+    assert_eq!(
+        bulk(&app, &token, fx.run_id, &body, None).await.0,
+        StatusCode::OK
+    );
+    let deliveries: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM webhook_deliveries d
+         JOIN webhooks w ON w.id = d.webhook_id
+         WHERE w.project_id = $1 AND d.event = 'result.created'",
+    )
+    .bind(fx.project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let jobs_n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_queue j
+         JOIN webhook_deliveries d
+           ON (j.payload->>'delivery_id')::uuid = d.id
+          AND (j.payload->>'webhook_id')::uuid = d.webhook_id
+         JOIN webhooks w ON w.id = d.webhook_id
+         WHERE j.kind = 'webhook_delivery' AND w.project_id = $1",
+    )
+    .bind(fx.project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((deliveries, jobs_n), (6, 6));
 });
 
 db_test!(
     bulk_statement_count_independent_of_item_count,
     |pool, dir| {
         let (_s, app, token) = boot(pool.clone(), &dir, Default::default()).await;
-        async fn measure(app: &axum::Router, token: &str, n: usize) -> u64 {
-            let fx = seed_n(app, token, n).await;
-            let body = json!({"results": fx.cases.iter().map(|c| json!({
-            "case_external_key": c.external_key, "status":"passed"})).collect::<Vec<_>>()});
-            with_sqlx_count(|| async { bulk(app, token, fx.run_id, &body, None).await })
-                .await
-                .1
-        }
-        let a = measure(&app, &token, 10).await;
-        let b = measure(&app, &token, 50).await;
+        let a = measure(&app, &token, &pool, 10, false).await;
+        let b = measure(&app, &token, &pool, 50, false).await;
         assert!(a >= 1, "expected statements, got {a}");
         assert_eq!(a, b, "bulk SQL must not scale with items ({a} vs {b})");
     }
@@ -430,24 +519,8 @@ db_test!(
     bulk_webhook_statement_count_independent_of_item_count,
     |pool, dir| {
         let (_s, app, token) = boot(pool.clone(), &dir, Default::default()).await;
-        async fn measure(app: &axum::Router, token: &str, pool: &sqlx::PgPool, n: usize) -> u64 {
-            let fx = seed_n(app, token, n).await;
-            sqlx::query(
-                "INSERT INTO webhooks (project_id, url, secret, events)
-             VALUES ($1, 'https://example.com/hook', 's', '{result.created}')",
-            )
-            .bind(fx.project_id)
-            .execute(pool)
-            .await
-            .unwrap();
-            let body = json!({"results": fx.cases.iter().map(|c| json!({
-            "case_external_key": c.external_key, "status":"passed"})).collect::<Vec<_>>()});
-            with_sqlx_count(|| async { bulk(app, token, fx.run_id, &body, None).await })
-                .await
-                .1
-        }
-        let a = measure(&app, &token, &pool, 3).await;
-        let b = measure(&app, &token, &pool, 30).await;
+        let a = measure(&app, &token, &pool, 3, true).await;
+        let b = measure(&app, &token, &pool, 30, true).await;
         assert!(a >= 1, "expected statements, got {a}");
         assert_eq!(
             a, b,
@@ -458,30 +531,8 @@ db_test!(
 
 db_test!(triage_flake_history_is_one_query, |pool, dir| {
     let (_s, app, token) = boot(pool.clone(), &dir, Default::default()).await;
-    async fn seed(app: &axum::Router, token: &str, n: usize) -> (Uuid, Vec<Uuid>) {
-        let fx = seed_n(app, token, n).await;
-        for c in &fx.cases {
-            assert_eq!(
-                send(
-                    app,
-                    auth(
-                        "POST",
-                        &format!("/tests/{}/results", c.test_id),
-                        token,
-                        Some(
-                            r#"{"status":"failed","raw_failure":{"message":"x","stack":"at A.java:1"}}"#,
-                        ),
-                    ),
-                )
-                .await
-                .0,
-                StatusCode::CREATED
-            );
-        }
-        (fx.project_id, fx.cases.iter().map(|c| c.case_id).collect())
-    }
-    let (p2, ids2) = seed(&app, &token, 2).await;
-    let (p8, ids8) = seed(&app, &token, 8).await;
+    let (p2, ids2) = seed_failed_n(&app, &token, 2).await;
+    let (p8, ids8) = seed_failed_n(&app, &token, 8).await;
     let now = chrono::Utc::now();
     let d2 = with_sqlx_count(|| async {
         triage::flake_for_cases(&pool, p2, &ids2, now)

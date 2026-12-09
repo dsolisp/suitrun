@@ -309,7 +309,6 @@ async fn enqueue_events(
     let n = webhook_ids.len() * payloads.len();
     let mut delivery_ids = Vec::with_capacity(n);
     let mut wh_ids = Vec::with_capacity(n);
-    let mut events = Vec::with_capacity(n);
     let mut job_payloads = Vec::with_capacity(n);
     for payload in payloads {
         let body = delivery_body(event, payload.clone());
@@ -317,7 +316,6 @@ async fn enqueue_events(
             let delivery_id = Uuid::new_v4();
             delivery_ids.push(delivery_id);
             wh_ids.push(webhook_id);
-            events.push(event.to_string());
             job_payloads.push(json!({
                 "webhook_id": webhook_id,
                 "delivery_id": delivery_id,
@@ -330,12 +328,12 @@ async fn enqueue_events(
     sqlx::query(
         r#"
         INSERT INTO webhook_deliveries (id, webhook_id, event)
-        SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[])
+        SELECT x.id, x.wh, $3 FROM unnest($1::uuid[], $2::uuid[]) AS x(id, wh)
         "#,
     )
     .bind(&delivery_ids)
     .bind(&wh_ids)
-    .bind(&events)
+    .bind(event)
     .execute(&mut *tx)
     .await?;
 
