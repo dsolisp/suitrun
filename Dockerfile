@@ -11,7 +11,7 @@ COPY apps/web apps/web
 COPY packages/api-client packages/api-client
 RUN npm run build -w suitrun-web
 
-FROM rust:1.85-bookworm AS builder
+FROM rust:1.88-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates
