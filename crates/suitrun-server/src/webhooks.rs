@@ -301,15 +301,55 @@ async fn enqueue_events(
     .bind(event)
     .fetch_all(&mut *tx)
     .await?;
+    if webhook_ids.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
+    }
 
-    let mut n = 0usize;
+    let n = webhook_ids.len() * payloads.len();
+    let mut delivery_ids = Vec::with_capacity(n);
+    let mut wh_ids = Vec::with_capacity(n);
+    let mut events = Vec::with_capacity(n);
+    let mut job_payloads = Vec::with_capacity(n);
     for payload in payloads {
         let body = delivery_body(event, payload.clone());
-        for webhook_id in &webhook_ids {
-            enqueue_one(&mut tx, *webhook_id, event, &body).await?;
-            n += 1;
+        for &webhook_id in &webhook_ids {
+            let delivery_id = Uuid::new_v4();
+            delivery_ids.push(delivery_id);
+            wh_ids.push(webhook_id);
+            events.push(event.to_string());
+            job_payloads.push(json!({
+                "webhook_id": webhook_id,
+                "delivery_id": delivery_id,
+                "event": event,
+                "body": body,
+            }));
         }
     }
+
+    sqlx::query(
+        r#"
+        INSERT INTO webhook_deliveries (id, webhook_id, event)
+        SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[])
+        "#,
+    )
+    .bind(&delivery_ids)
+    .bind(&wh_ids)
+    .bind(&events)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO job_queue (kind, payload)
+        SELECT $1, x FROM unnest($2::jsonb[]) AS t(x)
+        "#,
+    )
+    .bind(crate::jobs::KIND_WEBHOOK_DELIVERY)
+    .bind(&job_payloads)
+    .execute(&mut *tx)
+    .await?;
+
     tx.commit().await?;
     Ok(n)
 }

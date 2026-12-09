@@ -264,7 +264,7 @@ fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
 
 /// One history query for every case (`= ANY($ids)`), then flake in memory.
 /// Memory is bounded by `case_ids.len() × 2000` history rows.
-async fn flake_for_cases(
+pub(crate) async fn flake_for_cases(
     pool: &PgPool,
     project_id: Uuid,
     case_ids: &[Uuid],
@@ -591,75 +591,5 @@ mod tests {
         assert!(s.is_flaky_candidate && s.strong_signal && !s.consistently_failing);
         let s = compute_flake(&red, now);
         assert!(s.consistently_failing && !s.is_flaky_candidate);
-    }
-}
-
-#[cfg(test)]
-mod flake_history_query {
-    use super::flake_for_cases;
-    use crate::test_support::{auth, boot, seed_run_with_cases, send, with_sqlx_count};
-    use axum::http::StatusCode;
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn triage_flake_history_is_one_query() {
-        use futures::FutureExt;
-        let db = crate::test_db::TestDb::new().await;
-        let pool = db.pool.clone();
-        let dir = db.attachment_dir.clone();
-        let result = std::panic::AssertUnwindSafe(async move {
-            let (_s, app, token) = boot(pool.clone(), &dir, Default::default()).await;
-            async fn seed(
-                app: &axum::Router,
-                token: &str,
-                n: usize,
-            ) -> (uuid::Uuid, Vec<uuid::Uuid>) {
-                let titles: Vec<_> = (0..n).map(|i| format!("c{i}")).collect();
-                let refs: Vec<_> = titles.iter().map(|s| s.as_str()).collect();
-                let fx = seed_run_with_cases(app, token, &refs).await;
-                for c in &fx.cases {
-                    let body =
-                        r#"{"status":"failed","raw_failure":{"message":"x","stack":"at A.java:1"}}"#;
-                    assert_eq!(
-                        send(
-                            app,
-                            auth(
-                                "POST",
-                                &format!("/tests/{}/results", c.test_id),
-                                token,
-                                Some(body),
-                            ),
-                        )
-                        .await
-                        .0,
-                        StatusCode::CREATED
-                    );
-                }
-                (
-                    fx.project_id,
-                    fx.cases.iter().map(|c| c.case_id).collect(),
-                )
-            }
-            let (p2, ids2) = seed(&app, &token, 2).await;
-            let (p8, ids8) = seed(&app, &token, 8).await;
-            let now = chrono::Utc::now();
-            let d2 = with_sqlx_count(|| async {
-                flake_for_cases(&pool, p2, &ids2, now).await.unwrap()
-            })
-            .await
-            .1;
-            let d8 = with_sqlx_count(|| async {
-                flake_for_cases(&pool, p8, &ids8, now).await.unwrap()
-            })
-            .await
-            .1;
-            assert_eq!(d2, 1, "flake history must be one statement, got {d2}");
-            assert_eq!(d2, d8, "history query count must not scale with cases");
-        })
-        .catch_unwind()
-        .await;
-        db.cleanup().await;
-        if let Err(panic) = result {
-            std::panic::resume_unwind(panic);
-        }
     }
 }

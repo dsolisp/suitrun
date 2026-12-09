@@ -1,6 +1,7 @@
 //! Hourly worker purge: expired sessions, old idempotency keys, finished jobs,
 //! webhook delivery audit rows, and orphan attachment files (issue #84).
 
+use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -97,20 +98,20 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
     while let Some(dir) = stack.pop() {
         let mut entries = match fs::read_dir(&dir).await {
             Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == NotFound => continue,
             Err(e) => return Err(e).with_context(|| format!("read {}", dir.display())),
         };
         loop {
             let entry = match entries.next_entry().await {
                 Ok(Some(e)) => e,
                 Ok(None) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) if e.kind() == NotFound => break,
                 Err(e) => return Err(e).context("readdir"),
             };
             let path = entry.path();
             let meta = match entry.metadata().await {
                 Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) if e.kind() == NotFound => continue,
                 Err(e) => return Err(e).context("metadata"),
             };
             if meta.is_dir() {
@@ -145,7 +146,7 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
         }
         match fs::remove_file(&path).await {
             Ok(()) => removed += 1,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == NotFound => {}
             Err(e) => {
                 tracing::warn!(error = %e, path = %path.display(), "orphan unlink failed")
             }
@@ -156,7 +157,6 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
     for dir in dirs {
         let meta = match fs::metadata(&dir).await {
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => continue,
         };
         let Ok(modified) = meta.modified() else {
@@ -167,9 +167,7 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
         }
         match fs::remove_dir(&dir).await {
             Ok(()) => {}
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(e) if e.kind() == NotFound || e.kind() == DirectoryNotEmpty => {}
             Err(e) => {
                 tracing::warn!(error = %e, path = %dir.display(), "orphan rmdir failed")
             }
@@ -182,7 +180,7 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
 pub(crate) async fn remove_project_attachment_dir(attachment_dir: &Path, project_id: uuid::Uuid) {
     let dir = attachment_dir.join(project_id.to_string());
     if let Err(e) = fs::remove_dir_all(&dir).await {
-        if e.kind() != std::io::ErrorKind::NotFound {
+        if e.kind() != NotFound {
             tracing::warn!(
                 error = %e,
                 path = %dir.display(),
