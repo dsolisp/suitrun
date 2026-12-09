@@ -163,7 +163,7 @@ Kinds: `screenshot`, `trace`, `video`, `log`, `other`, plus `baseline` / `actual
 
 ## Matching rules
 
-`POST /api/v1/runs/{id}/results/bulk` accepts the same optional evidence fields as `POST /api/v1/tests/{id}/results` (`env`, `commit_sha`, `branch`, `attempt`, `raw_failure`, `error_signature`). Existing clients that send only `status`, `comment`, and `elapsed_ms` are unchanged. Per-result screenshots and traces use `POST /api/v1/results/{id}/artifacts` (`kind` + `file`, 64 MiB). See [import-formats.md](import-formats.md).
+`POST /api/v1/runs/{id}/results/bulk` accepts the same optional evidence fields as `POST /api/v1/tests/{id}/results` (`env`, `commit_sha`, `branch`, `attempt`, `raw_failure`, `error_signature`). Existing clients that send only `status`, `comment`, and `elapsed_ms` are unchanged. The bulk JSON body limit is **8 MiB** (HTTP 413 above that). Per-result screenshots and traces use `POST /api/v1/results/{id}/artifacts` (`kind` + `file`, 64 MiB). See [import-formats.md](import-formats.md).
 
 `POST /api/v1/runs/{id}/results/bulk` uses `match: "external_key_then_title"`:
 

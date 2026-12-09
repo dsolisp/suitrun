@@ -254,29 +254,69 @@ fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
     }
 }
 
-async fn flake_for_case(
+/// One history query for every case in the run (`= ANY($ids)`), then flake in memory.
+async fn flake_for_cases(
     pool: &PgPool,
     project_id: Uuid,
-    case_id: Uuid,
+    case_ids: &[Uuid],
     now: DateTime<Utc>,
-) -> Result<FlakeStats, sqlx::Error> {
-    let rows: Vec<Hist> = sqlx::query_as(
+) -> Result<HashMap<Uuid, FlakeStats>, sqlx::Error> {
+    let mut out: HashMap<Uuid, FlakeStats> = case_ids
+        .iter()
+        .copied()
+        .map(|id| (id, compute_flake(&[], now)))
+        .collect();
+    if case_ids.is_empty() {
+        return Ok(out);
+    }
+
+    #[cfg(test)]
+    crate::query_counters::FLAKE_HISTORY_QUERIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+    #[derive(sqlx::FromRow)]
+    struct HistRow {
+        case_id: Uuid,
+        status: String,
+        commit_sha: Option<String>,
+        created_at: DateTime<Utc>,
+    }
+
+    let rows: Vec<HistRow> = sqlx::query_as(
         r#"
-        SELECT r.status, r.commit_sha, r.created_at
-        FROM results r
-        JOIN tests t ON t.id = r.test_id
-        JOIN runs run ON run.id = t.run_id
-        WHERE run.project_id = $1 AND t.case_id = $2
-          AND r.status IN ('passed', 'failed', 'quarantined')
-        ORDER BY r.created_at DESC
-        LIMIT 2000
+        SELECT case_id, status, commit_sha, created_at
+        FROM (
+            SELECT t.case_id, r.status, r.commit_sha, r.created_at,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY t.case_id ORDER BY r.created_at DESC
+                   ) AS rn
+            FROM results r
+            JOIN tests t ON t.id = r.test_id
+            JOIN runs run ON run.id = t.run_id
+            WHERE run.project_id = $1
+              AND t.case_id = ANY($2)
+              AND r.status IN ('passed', 'failed', 'quarantined')
+        ) ranked
+        WHERE rn <= 2000
+        ORDER BY case_id, created_at DESC
         "#,
     )
     .bind(project_id)
-    .bind(case_id)
+    .bind(case_ids)
     .fetch_all(pool)
     .await?;
-    Ok(compute_flake(&rows, now))
+
+    let mut by_case: HashMap<Uuid, Vec<Hist>> = HashMap::new();
+    for row in rows {
+        by_case.entry(row.case_id).or_default().push(Hist {
+            status: row.status,
+            commit_sha: row.commit_sha,
+            created_at: row.created_at,
+        });
+    }
+    for (case_id, hist) in by_case {
+        out.insert(case_id, compute_flake(&hist, now));
+    }
+    Ok(out)
 }
 
 /// Cluster a run's failures and write flake_stats. Idempotent for a run.
@@ -321,6 +361,13 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
         flake: FlakeStats,
     }
 
+    let mut case_ids: Vec<Uuid> = rows.iter().map(|r| r.case_id).collect();
+    case_ids.sort_unstable();
+    case_ids.dedup();
+    let flakes = flake_for_cases(pool, project_id, &case_ids, now)
+        .await
+        .map_err(|e| JobError::retry(format!("flake: {e}")))?;
+
     let mut members = Vec::with_capacity(rows.len());
     for row in rows {
         let raw: RawFailure = match row.raw_failure {
@@ -336,9 +383,10 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
         };
         let signature = signature_from_raw(&raw)
             .unwrap_or_else(|| hash_canonical(&format!("result:{}", row.id)));
-        let flake = flake_for_case(pool, project_id, row.case_id, now)
-            .await
-            .map_err(|e| JobError::retry(format!("flake: {e}")))?;
+        let flake = flakes
+            .get(&row.case_id)
+            .cloned()
+            .unwrap_or_else(|| compute_flake(&[], now));
         members.push(Member {
             id: row.id,
             signature,

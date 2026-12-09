@@ -347,9 +347,13 @@ fn routes() -> Router<AppState> {
             post(runs::create_cluster_quarantine),
         )
         .route("/tests/{id}/results", post(results::create_result))
-        .route(
-            "/runs/{id}/results/bulk",
-            post(results::bulk_ingest_results),
+        .merge(
+            Router::new()
+                .route(
+                    "/runs/{id}/results/bulk",
+                    post(results::bulk_ingest_results),
+                )
+                .layer(DefaultBodyLimit::max(results::MAX_BULK_BODY)),
         )
         .merge(result_evidence_router())
         .route(

@@ -2976,6 +2976,10 @@ export interface operations {
           "application/json": components["schemas"]["ErrorBody"];
         };
       };
+      /** @description Body too large */
+      413: {
+        content: never;
+      };
     };
   };
   list_tests: {

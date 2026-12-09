@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use axum::Router;
@@ -159,7 +159,18 @@ async fn run_worker(config: Config, interval_secs: u64) -> anyhow::Result<()> {
         "worker started"
     );
 
+    // At most hourly; no config knob (issue #84).
+    let mut last_purge = Instant::now()
+        .checked_sub(Duration::from_secs(3600))
+        .unwrap_or_else(Instant::now);
     loop {
+        if last_purge.elapsed() >= Duration::from_secs(3600) {
+            if let Err(error) = jobs::enqueue_purge(&state.db).await {
+                tracing::error!(error = %error, "failed to enqueue purge");
+            } else {
+                last_purge = Instant::now();
+            }
+        }
         let clients = jobs::WorkerClients::from_state(&state);
         if let Err(error) = jobs::run_once(&state.db, &clients, 10).await {
             tracing::error!(error = %error, "worker iteration failed");

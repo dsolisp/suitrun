@@ -44,6 +44,9 @@ pub const KIND_VISUAL_TRIAGE: &str = "visual_triage";
 /// Payload is `{ webhook_id, delivery_id, event, body }`.
 pub const KIND_WEBHOOK_DELIVERY: &str = "webhook_delivery";
 
+/// Empty payload. Deduped while pending/running so the worker enqueues at most one.
+pub const KIND_PURGE: &str = "purge";
+
 /// Audit action written when triage finishes clustering a run.
 pub const TRIAGE_CLUSTERED_ACTION: &str = "triage.clustered";
 
@@ -192,6 +195,7 @@ async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
         KIND_TRIAGE => triage_handler(ctx).await,
         KIND_VISUAL_TRIAGE => visual_triage_handler(ctx).await,
         KIND_WEBHOOK_DELIVERY => crate::webhooks::deliver_job(ctx).await,
+        KIND_PURGE => purge_handler(ctx).await,
         #[cfg(test)]
         KIND_TEST_ALWAYS_RETRY => Err(JobError::retry("database unavailable")),
         #[cfg(test)]
@@ -204,6 +208,24 @@ async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
         }
         other => Err(JobError::permanent(format!("unknown job kind '{other}'"))),
     }
+}
+
+async fn purge_handler(ctx: JobContext) -> Result<(), JobError> {
+    let stats = crate::purge::run_purge(&ctx.pool, &ctx.clients.attachment_dir).await?;
+    tracing::info!(
+        sessions = stats.sessions,
+        idempotency_keys = stats.idempotency_keys,
+        jobs = stats.jobs,
+        webhook_deliveries = stats.webhook_deliveries,
+        orphan_files = stats.orphan_files,
+        "purge finished"
+    );
+    Ok(())
+}
+
+/// Enqueue a purge job unless one is already pending or running.
+pub async fn enqueue_purge(pool: &PgPool) -> Result<Option<Uuid>, sqlx::Error> {
+    enqueue_deduped(pool, KIND_PURGE, json!({}), "purge".into()).await
 }
 
 async fn enqueue_deduped<'c, E>(

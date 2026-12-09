@@ -73,6 +73,32 @@ pub async fn effective_status(
     }
 }
 
+/// True when policy is on and the case has an unreleased, unexpired quarantine.
+async fn case_has_active_quarantine(
+    pool: &PgPool,
+    project_id: Uuid,
+    case_id: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM result_quarantines q
+            JOIN projects p ON p.id = q.project_id
+            WHERE q.project_id = $1
+              AND q.case_id = $2
+              AND q.released_at IS NULL
+              AND q.expires_at > now()
+              AND p.quarantine_policy_enabled
+        )
+        "#,
+    )
+    .bind(project_id)
+    .bind(case_id)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// After a pass, release active entries for the case when the last N results are passes.
 pub async fn note_pass(
     pool: &PgPool,
@@ -80,6 +106,14 @@ pub async fn note_pass(
     case_id: Uuid,
     actor_id: Uuid,
 ) -> AppResult<()> {
+    // Skip the history join when policy is off or the case has nothing to release.
+    if !case_has_active_quarantine(pool, project_id, case_id).await? {
+        return Ok(());
+    }
+
+    #[cfg(test)]
+    crate::query_counters::PASS_HISTORY_QUERIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
     let recent: Vec<String> = sqlx::query_scalar(
         r#"
         SELECT r.status

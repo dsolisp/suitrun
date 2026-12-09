@@ -160,7 +160,9 @@ pub(crate) async fn delete_project(
     _user: ProjectManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    delete_id(&state.db, "DELETE FROM projects WHERE id = $1", id).await
+    let status = delete_id(&state.db, "DELETE FROM projects WHERE id = $1", id).await?;
+    crate::purge::remove_project_attachment_dir(&state.config.attachment_dir, id).await;
+    Ok(status)
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
