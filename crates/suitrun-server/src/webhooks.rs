@@ -1,4 +1,5 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::Duration;
 
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -31,20 +32,31 @@ pub fn sign_payload(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
 }
 
+fn is_blocked_v4(v4: Ipv4Addr) -> bool {
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+}
+
 fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-        }
+        IpAddr::V4(v4) => is_blocked_v4(v4),
         IpAddr::V6(v6) => {
-            v6.is_loopback()
+            // Native IPv6 first: ::1 is also IPv4-compatible (::0.0.0.1) via to_ipv4().
+            if v6.is_loopback()
                 || v6.is_unique_local()
                 || v6.is_unicast_link_local()
                 || v6.is_unspecified()
+            {
+                return true;
+            }
+            // ::ffff:a.b.c.d and other embedded IPv4 forms count as their IPv4 address.
+            if let Some(v4) = v6.to_ipv4() {
+                return is_blocked_v4(v4);
+            }
+            false
         }
     }
 }
@@ -81,24 +93,37 @@ pub fn validate_webhook_url(raw: &str) -> AppResult<url::Url> {
     Ok(url)
 }
 
-/// DNS-resolve domain hosts and reject private answers (literal IPs already checked).
-async fn assert_dns_safe(url: &url::Url) -> Result<(), JobError> {
-    let Some(Host::Domain(host)) = url.host() else {
-        return Ok(());
-    };
-    let port = url.port_or_known_default().unwrap_or(80);
-    let addrs = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| JobError::retry(format!("dns lookup failed: {e}")))?;
-    for addr in addrs {
-        if is_blocked_ip(addr.ip()) {
-            return Err(JobError::permanent(format!(
-                "webhook host resolves to a private or loopback address ({})",
-                addr.ip()
-            )));
+/// Resolve once, reject private answers, pin the checked IP so connect cannot rebind.
+async fn pinned_delivery_client(url: &url::Url) -> Result<reqwest::Client, JobError> {
+    crate::tls::ensure_crypto_provider();
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none());
+
+    if let Some(Host::Domain(host)) = url.host() {
+        let port = url.port_or_known_default().unwrap_or(80);
+        let addrs: Vec<_> = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|e| JobError::retry(format!("dns lookup failed: {e}")))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(JobError::permanent("webhook host resolved to no addresses"));
         }
+        for addr in &addrs {
+            if is_blocked_ip(addr.ip()) {
+                return Err(JobError::permanent(format!(
+                    "webhook host resolves to a private or loopback address ({})",
+                    addr.ip()
+                )));
+            }
+        }
+        builder = builder.resolve(host, addrs[0]);
     }
-    Ok(())
+
+    builder
+        .build()
+        .map_err(|e| JobError::retry(format!("http client: {e}")))
 }
 
 fn delivery_body(event: &str, payload: Value) -> Value {
@@ -243,9 +268,10 @@ async fn attempt_delivery(
         Ok(url) => url,
         Err(e) => return (Err(JobError::permanent(e.to_string())), None),
     };
-    if let Err(e) = assert_dns_safe(&url).await {
-        return (Err(e), None);
-    }
+    let http = match pinned_delivery_client(&url).await {
+        Ok(client) => client,
+        Err(e) => return (Err(e), None),
+    };
 
     let body_bytes = match serde_json::to_vec(&payload.body) {
         Ok(bytes) => bytes,
@@ -258,9 +284,7 @@ async fn attempt_delivery(
     };
     let signature = sign_payload(&secret, &body_bytes);
 
-    match ctx
-        .clients
-        .http
+    match http
         .post(url)
         .header("Content-Type", "application/json")
         .header("X-Suitrun-Signature", &signature)
@@ -306,6 +330,13 @@ pub async fn deliver_job(ctx: JobContext) -> Result<(), JobError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use axum::response::Redirect;
+    use axum::routing::{get, post};
+    use axum::Router;
+
     use super::*;
 
     #[test]
@@ -317,6 +348,22 @@ mod tests {
     }
 
     #[test]
+    fn blocks_mapped_and_embedded_ipv4() {
+        for raw in [
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:192.168.0.1",
+            "::127.0.0.1",
+        ] {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(is_blocked_ip(ip), "{raw}");
+        }
+        assert!(!is_blocked_ip("8.8.8.8".parse().unwrap()));
+        assert!(!is_blocked_ip("2001:4860:4860::8888".parse().unwrap()));
+    }
+
+    #[test]
     fn validates_urls() {
         for raw in [
             "http://127.0.0.1/hook",
@@ -325,6 +372,8 @@ mod tests {
             "http://192.168.1.1/hook",
             "http://169.254.169.254/latest",
             "http://[::1]/hook",
+            "http://[::ffff:127.0.0.1]/hook",
+            "http://[::ffff:169.254.169.254]/latest",
             "ftp://example.com/hook",
             "not-a-url",
         ] {
@@ -335,6 +384,64 @@ mod tests {
                 .unwrap()
                 .host_str(),
             Some("hooks.example.com")
+        );
+    }
+
+    #[tokio::test]
+    async fn delivery_client_does_not_follow_redirect_to_loopback() {
+        let hit = Arc::new(AtomicBool::new(false));
+        let hit_priv = hit.clone();
+        let private = Router::new().route(
+            "/secret",
+            get(move || {
+                let hit = hit_priv.clone();
+                async move {
+                    hit.store(true, Ordering::SeqCst);
+                    "private"
+                }
+            }),
+        );
+        let priv_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let priv_addr = priv_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(priv_listener, private).await.unwrap() });
+
+        let target = format!("http://{priv_addr}/secret");
+        let public = Router::new().route(
+            "/hook",
+            post(move || {
+                let target = target.clone();
+                async move { Redirect::temporary(&target) }
+            }),
+        );
+        let pub_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pub_addr = pub_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(pub_listener, public).await.unwrap() });
+
+        crate::tls::ensure_crypto_provider();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let resp = client
+            .post(format!("http://{pub_addr}/hook"))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_redirection(), "{}", resp.status());
+        assert!(!hit.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn pin_rejects_host_that_resolves_private() {
+        let url = url::Url::parse("http://localhost/hook").unwrap();
+        let err = pinned_delivery_client(&url).await.unwrap_err();
+        let msg = match &err {
+            JobError::Permanent(m) | JobError::Retryable(m) => m.as_str(),
+        };
+        assert!(
+            msg.contains("private") || msg.contains("loopback"),
+            "{err:?}"
         );
     }
 
