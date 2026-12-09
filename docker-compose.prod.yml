@@ -27,6 +27,9 @@ services:
   worker:
     environment:
       DATABASE_URL: postgres://suitrun:${POSTGRES_PASSWORD}@db:5432/suitrun
+      SUITRUN_ATTACHMENT_DIR: /data/attachments
+    volumes:
+      - suitrun_attachments:/data/attachments
 
   caddy:
     # Current caddy:2 is ≥ 2.10, which enables hybrid X25519MLKEM768 by default.

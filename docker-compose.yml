@@ -48,6 +48,9 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://suitrun:suitrun@db:5432/suitrun
+      SUITRUN_ATTACHMENT_DIR: /data/attachments
+    volumes:
+      - suitrun_attachments:/data/attachments
 
 volumes:
   suitrun_pg:
