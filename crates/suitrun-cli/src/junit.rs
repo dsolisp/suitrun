@@ -164,12 +164,12 @@ pub fn parse_junit_xml(xml: &str) -> Result<Vec<ParsedCase>> {
                 }
             }
             Ok(Event::Text(t)) => {
-                let text = t.unescape().unwrap_or_default();
+                let text =
+                    quick_xml::escape::unescape(t.as_ref()).unwrap_or_else(|_| t.as_ref().into());
                 append_text(open.as_mut(), capture.last().copied(), &text);
             }
             Ok(Event::CData(t)) => {
-                let text = String::from_utf8_lossy(t.as_ref());
-                append_text(open.as_mut(), capture.last().copied(), &text);
+                append_text(open.as_mut(), capture.last().copied(), t.as_ref());
             }
             Ok(Event::End(e)) => {
                 let tag = local_name(e.name());
@@ -426,9 +426,9 @@ fn attr_pairs(e: &quick_xml::events::BytesStart<'_>) -> Vec<(Vec<u8>, String)> {
     e.attributes()
         .flatten()
         .map(|attr| {
-            let key = attr.key.local_name().as_ref().to_vec();
+            let key = attr.key.local_name().as_ref().as_bytes().to_vec();
             let value = attr
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map(|text| text.into_owned())
                 .unwrap_or_default();
             (key, value)
@@ -437,7 +437,7 @@ fn attr_pairs(e: &quick_xml::events::BytesStart<'_>) -> Vec<(Vec<u8>, String)> {
 }
 
 fn local_name(name: quick_xml::name::QName<'_>) -> String {
-    String::from_utf8_lossy(name.local_name().as_ref()).into_owned()
+    name.local_name().as_ref().to_string()
 }
 
 #[cfg(test)]

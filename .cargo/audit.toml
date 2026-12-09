@@ -1,0 +1,16 @@
+# cargo-audit ignores for advisories that do not affect Suitrun runtime.
+# Keep reasons next to each id; CI runs `cargo audit` with this file.
+[advisories]
+ignore = [
+    # rsa via openidconnect: Suitrun only verifies OIDC signatures (no private-key ops).
+    "RUSTSEC-2023-0071",
+    # zip is a build-dependency of utoipa-swagger-ui only; not linked into the server binary.
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0548",
+    # libsqlite3-sys is pulled into Cargo.lock by sqlx's workspace; Suitrun uses Postgres only.
+    "RUSTSEC-2026-0459",
+]
