@@ -233,9 +233,8 @@ pub async fn oidc_callback(
 
 fn session_redirect_url(public_url: &str, session: &LoginResponse) -> String {
     format!(
-        "{public_url}/login#token={}&csrf_token={}",
+        "{public_url}/login#token={}",
         urlencoding_encode(&session.token),
-        urlencoding_encode(&session.csrf_token),
     )
 }
 
@@ -347,7 +346,7 @@ async fn create_oidc_user(
     let id: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO users (email, display_name, password_hash, global_role_id, auth_provider, oidc_issuer, oidc_subject)
-        VALUES ($1, $2, NULL, $3, 'oidc', $4, $5)
+        VALUES (lower($1), $2, NULL, $3, 'oidc', $4, $5)
         RETURNING id
         "#,
     )

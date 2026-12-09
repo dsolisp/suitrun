@@ -30,7 +30,7 @@ Status: `GET /api/v1/integrations/oidc` returns `{ enabled, issuer, client_id, l
 1. The login page shows **Sign in with SSO** when `enabled` is true.
 2. `GET /api/v1/auth/oidc/login` starts the authorization-code flow with PKCE (openidconnect crate), stores `state` / `nonce` / PKCE verifier server-side (short-lived, single-use), and redirects to the IdP.
 3. `GET /api/v1/auth/oidc/callback` exchanges the code, verifies the ID token signature against the issuer JWKS, and checks `iss`, `aud`, `exp`, and `nonce`.
-4. Suitrun finds or creates the user, then issues the normal session. The browser is redirected to `/login#token=…&csrf_token=…` (fragment) so the SPA can store the session.
+4. Suitrun finds or creates the user, then issues the normal session. The browser is redirected to `/login#token=…` (fragment) so the SPA can store the session.
 
 ### Identity
 

@@ -2,7 +2,7 @@
 
 Suitrun exposes a Streamable HTTP MCP endpoint at `POST /api/v1/mcp` (MCP revision **2026-07-28**, stateless: no `Mcp-Session-Id`). There is no stdio transport — Cursor and Claude connect by URL.
 
-Auth reuses Suitrun bearer tokens (session JWT or scoped API token). Every request needs `cases.view` (`cases.read`). Write tools require additional scopes; missing scope → HTTP **403**.
+Auth reuses Suitrun bearer tokens (opaque session token or scoped API token). Every request needs `cases.view` (`cases.read`). Write tools require additional scopes; missing scope → HTTP **403**.
 
 ## Mint a token
 

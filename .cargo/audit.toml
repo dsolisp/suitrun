@@ -1,0 +1,10 @@
+# cargo-audit ignores for advisories that do not affect Suitrun runtime.
+# Keep reasons next to each id; CI runs `cargo audit` with this file.
+[advisories]
+ignore = [
+    # openidconnect 4.1 pins rsa 0.9 (Marvin timing). Suitrun only verifies OIDC signatures.
+    "RUSTSEC-2023-0071",
+    # libsqlite3-sys appears only in Cargo.lock via sqlx's workspace; never built
+    # (`cargo tree -i libsqlite3-sys` is empty). Suitrun uses Postgres only.
+    "RUSTSEC-2026-0459",
+]

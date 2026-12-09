@@ -222,7 +222,6 @@ fn suitrun_config(issuer: &str, public_url: &str, attach: std::path::PathBuf) ->
     Config {
         database_url: "postgres://unused".into(),
         bind_addr: "127.0.0.1:0".into(),
-        jwt_secret: "test-secret".into(),
         attachment_dir: attach,
         web_dist: None,
         public_url: Some(public_url.to_string()),
@@ -332,7 +331,7 @@ async fn oidc_happy_path(pool: sqlx::PgPool) {
     );
     let dest = loc.expect("spa redirect");
     assert!(dest.starts_with("http://suitrun.test/login#token="));
-    assert!(dest.contains("csrf_token="));
+    assert!(!dest.contains("csrf_token="));
 }
 
 async fn seed_state(pool: &sqlx::PgPool, state: &str, nonce: &str, verifier: &str) {

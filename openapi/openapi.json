@@ -1176,19 +1176,6 @@
         ]
       }
     },
-    "/api/v1/docs/saml": {
-      "get": {
-        "tags": [
-          "integrations"
-        ],
-        "operationId": "saml_docs",
-        "responses": {
-          "200": {
-            "description": "SAML docs stub JSON"
-          }
-        }
-      }
-    },
     "/api/v1/folders/{id}": {
       "put": {
         "tags": [
@@ -4151,10 +4138,10 @@
           "raw_failure": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/RawFailure"
               },
               {
-                "$ref": "#/components/schemas/RawFailure"
+                "type": "null"
               }
             ]
           },
@@ -4538,21 +4525,21 @@
           "defect": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ClusterDefect"
               },
               {
-                "$ref": "#/components/schemas/ClusterDefect"
+                "type": "null"
               }
             ]
           },
           "defect_suggestion": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ClusterDefectSuggestion",
                 "description": "Latest MCP/agent draft defect URL; person records `defect` to approve."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -4565,11 +4552,11 @@
           "quarantine": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/QuarantineSuggestion",
                 "description": "Latest MCP/agent draft quarantine note (not CI-effective)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -4614,10 +4601,10 @@
           "raw_failure": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/RawFailure"
               },
               {
-                "$ref": "#/components/schemas/RawFailure"
+                "type": "null"
               }
             ]
           },
@@ -4635,10 +4622,10 @@
           "visual": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VisualTriage"
               },
               {
-                "$ref": "#/components/schemas/VisualTriage"
+                "type": "null"
               }
             ]
           }
@@ -4665,11 +4652,11 @@
           "effective_label": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Label",
                 "description": "Human override if present, else non-shadow model label."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -4712,10 +4699,10 @@
           "label_source": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/LabelSource"
               },
               {
-                "$ref": "#/components/schemas/LabelSource"
+                "type": "null"
               }
             ]
           },
@@ -4751,10 +4738,10 @@
           "suggested_action": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/SuggestedAction"
               },
               {
-                "$ref": "#/components/schemas/SuggestedAction"
+                "type": "null"
               }
             ]
           }
@@ -5145,10 +5132,10 @@
           "raw_failure": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/RawFailure"
               },
               {
-                "$ref": "#/components/schemas/RawFailure"
+                "type": "null"
               }
             ]
           },
@@ -5598,13 +5585,9 @@
         "type": "object",
         "required": [
           "user",
-          "token",
-          "csrf_token"
+          "token"
         ],
         "properties": {
-          "csrf_token": {
-            "type": "string"
-          },
           "token": {
             "type": "string"
           },
@@ -6143,11 +6126,11 @@
                 "effective_label": {
                   "oneOf": [
                     {
-                      "type": "null"
-                    },
-                    {
                       "$ref": "#/components/schemas/Label",
                       "description": "Human override if present, else non-shadow model label."
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
@@ -6190,10 +6173,10 @@
                 "label_source": {
                   "oneOf": [
                     {
-                      "type": "null"
+                      "$ref": "#/components/schemas/LabelSource"
                     },
                     {
-                      "$ref": "#/components/schemas/LabelSource"
+                      "type": "null"
                     }
                   ]
                 },
@@ -6229,10 +6212,10 @@
                 "suggested_action": {
                   "oneOf": [
                     {
-                      "type": "null"
+                      "$ref": "#/components/schemas/SuggestedAction"
                     },
                     {
-                      "$ref": "#/components/schemas/SuggestedAction"
+                      "type": "null"
                     }
                   ]
                 }
@@ -7351,10 +7334,10 @@
           "recall": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Recall"
               },
               {
-                "$ref": "#/components/schemas/Recall"
+                "type": "null"
               }
             ]
           },
@@ -7587,10 +7570,10 @@
           "raw_failure": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/RawFailure"
               },
               {
-                "$ref": "#/components/schemas/RawFailure"
+                "type": "null"
               }
             ]
           },
@@ -7611,10 +7594,10 @@
           "visual": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VisualTriage"
               },
               {
-                "$ref": "#/components/schemas/VisualTriage"
+                "type": "null"
               }
             ]
           }
@@ -8135,10 +8118,10 @@
           "effective_verdict": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VisualVerdict"
               },
               {
-                "$ref": "#/components/schemas/VisualVerdict"
+                "type": "null"
               }
             ]
           },
@@ -8154,10 +8137,10 @@
           "model_verdict": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VisualVerdict"
               },
               {
-                "$ref": "#/components/schemas/VisualVerdict"
+                "type": "null"
               }
             ]
           },
@@ -8167,10 +8150,10 @@
           "override_verdict": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VisualVerdict"
               },
               {
-                "$ref": "#/components/schemas/VisualVerdict"
+                "type": "null"
               }
             ]
           }

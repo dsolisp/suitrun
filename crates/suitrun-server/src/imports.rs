@@ -35,13 +35,13 @@ pub fn parse_testlink_xml(xml: &str) -> AppResult<Vec<ImportedCase>> {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().local_name().as_ref().to_string();
                 match name.as_str() {
                     "testsuite" | "folder" => {
                         let mut suite_name = String::new();
                         for attr in e.attributes().flatten() {
-                            if attr.key.as_ref() == b"name" {
-                                suite_name = String::from_utf8_lossy(&attr.value).to_string();
+                            if attr.key.as_ref() == "name" {
+                                suite_name = attr.value.as_ref().to_string();
                             }
                         }
                         if !suite_name.is_empty() {
@@ -53,10 +53,9 @@ pub fn parse_testlink_xml(xml: &str) -> AppResult<Vec<ImportedCase>> {
                         let mut external_key = None;
                         for attr in e.attributes().flatten() {
                             match attr.key.as_ref() {
-                                b"name" => title = String::from_utf8_lossy(&attr.value).to_string(),
-                                b"externalid" | b"id" => {
-                                    external_key =
-                                        Some(String::from_utf8_lossy(&attr.value).to_string());
+                                "name" => title = attr.value.as_ref().to_string(),
+                                "externalid" | "id" => {
+                                    external_key = Some(attr.value.as_ref().to_string());
                                 }
                                 _ => {}
                             }
@@ -85,7 +84,9 @@ pub fn parse_testlink_xml(xml: &str) -> AppResult<Vec<ImportedCase>> {
                 }
             }
             Ok(Event::Text(t)) => {
-                let text = t.unescape().unwrap_or_default().to_string();
+                let text = quick_xml::escape::unescape(t.as_ref())
+                    .unwrap_or_else(|_| t.as_ref().into())
+                    .into_owned();
                 if let Some(ref mut c) = current {
                     if in_summary {
                         c.summary.push_str(&text);
@@ -99,7 +100,7 @@ pub fn parse_testlink_xml(xml: &str) -> AppResult<Vec<ImportedCase>> {
                 }
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().local_name().as_ref().to_string();
                 match name.as_str() {
                     "testsuite" | "folder" => {
                         folder_stack.pop();

@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const DEFAULT_ADMIN_PASSWORD: &str = "adminadmin";
-const DEFAULT_JWT_SECRET: &str = "dev-only-change-me-suitrun-secret";
 
 /// OpenAI-compatible AI settings (labeling, draft, embeddings). Off by default.
 #[derive(Clone, Debug)]
@@ -70,7 +69,6 @@ fn env_flag(name: &str) -> bool {
 pub struct Config {
     pub database_url: String,
     pub bind_addr: String,
-    pub jwt_secret: String,
     pub attachment_dir: PathBuf,
     pub web_dist: Option<PathBuf>,
     /// Public base URL of this Suitrun instance (no trailing slash), e.g. https://suitrun.example.
@@ -92,8 +90,6 @@ impl Config {
             database_url: std::env::var("DATABASE_URL")
                 .unwrap_or_else(|_| "postgres://suitrun:suitrun@127.0.0.1:5432/suitrun".into()),
             bind_addr: std::env::var("SUITRUN_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into()),
-            jwt_secret: std::env::var("SUITRUN_JWT_SECRET")
-                .unwrap_or_else(|_| DEFAULT_JWT_SECRET.into()),
             attachment_dir: PathBuf::from(
                 std::env::var("SUITRUN_ATTACHMENT_DIR")
                     .unwrap_or_else(|_| "./data/attachments".into()),
@@ -121,14 +117,13 @@ impl Config {
         check_serve_secrets(
             &std::env::var("SUITRUN_ENV").unwrap_or_default(),
             &self.bootstrap_admin_password,
-            &self.jwt_secret,
         )
         .map_err(anyhow::Error::msg)
     }
 }
 
 /// Pure startup gate used by `validate_for_serve` (and unit tests).
-pub fn check_serve_secrets(env: &str, password: &str, secret: &str) -> Result<(), &'static str> {
+pub fn check_serve_secrets(env: &str, password: &str) -> Result<(), &'static str> {
     let env = env.trim().to_ascii_lowercase();
     if matches!(env.as_str(), "dev" | "development" | "test") {
         return Ok(());
@@ -136,11 +131,6 @@ pub fn check_serve_secrets(env: &str, password: &str, secret: &str) -> Result<()
     if password.is_empty() || password == DEFAULT_ADMIN_PASSWORD || password.len() < 12 {
         return Err(
             "Refusing to start: set SUITRUN_ADMIN_PASSWORD to a non-default value of at least 12 characters, or set SUITRUN_ENV=dev|test",
-        );
-    }
-    if secret.is_empty() || secret == DEFAULT_JWT_SECRET || secret == "change-me-in-production" {
-        return Err(
-            "Refusing to start: set SUITRUN_JWT_SECRET to a non-default value, or set SUITRUN_ENV=dev|test",
         );
     }
     Ok(())
@@ -152,42 +142,20 @@ mod tests {
 
     #[test]
     fn check_serve_secrets_table() {
-        let cases: &[(&str, &str, &str, bool)] = &[
-            (
-                "dev",
-                "adminadmin",
-                "dev-only-change-me-suitrun-secret",
-                true,
-            ),
-            ("test", "adminadmin", "", true),
-            ("development", "x", "y", true),
-            ("", "correct-horse-battery", "not-a-default-secret", true),
-            ("prod", "adminadmin", "not-a-default-secret", false),
-            ("prod", "shortpass", "not-a-default-secret", false),
-            (
-                "prod",
-                "correct-horse-battery",
-                "dev-only-change-me-suitrun-secret",
-                false,
-            ),
-            (
-                "prod",
-                "correct-horse-battery",
-                "change-me-in-production",
-                false,
-            ),
-            (
-                "prod",
-                "correct-horse-battery",
-                "not-a-default-secret",
-                true,
-            ),
+        let cases: &[(&str, &str, bool)] = &[
+            ("dev", "adminadmin", true),
+            ("test", "adminadmin", true),
+            ("development", "x", true),
+            ("", "correct-horse-battery", true),
+            ("prod", "adminadmin", false),
+            ("prod", "shortpass", false),
+            ("prod", "correct-horse-battery", true),
         ];
-        for &(env, password, secret, ok) in cases {
+        for &(env, password, ok) in cases {
             assert_eq!(
-                check_serve_secrets(env, password, secret).is_ok(),
+                check_serve_secrets(env, password).is_ok(),
                 ok,
-                "env={env:?} password={password:?} secret={secret:?}"
+                "env={env:?} password={password:?}"
             );
         }
     }

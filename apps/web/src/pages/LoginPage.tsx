@@ -10,14 +10,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuth } from '@/lib/auth'
 
-function readOidcHash(): { token: string; csrf?: string } | null {
+function readOidcHash(): { token: string } | null {
   if (typeof window === 'undefined') return null
   const raw = window.location.hash.replace(/^#/, '')
   if (!raw) return null
   const params = new URLSearchParams(raw)
   const token = params.get('token')
   if (!token) return null
-  return { token, csrf: params.get('csrf_token') ?? undefined }
+  return { token }
 }
 
 export function LoginPage() {
@@ -35,7 +35,7 @@ export function LoginPage() {
   useEffect(() => {
     const oidc = readOidcHash()
     if (!oidc) return
-    acceptSession(oidc.token, oidc.csrf)
+    acceptSession(oidc.token)
     window.history.replaceState(null, '', window.location.pathname)
     void router.invalidate().then(() => navigate({ to: '/' }))
   }, [acceptSession, navigate, router])

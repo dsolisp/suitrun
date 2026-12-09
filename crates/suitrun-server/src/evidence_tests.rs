@@ -19,7 +19,6 @@ fn test_config(dir: &Path) -> Config {
     Config {
         database_url: "postgres://unused".into(),
         bind_addr: "127.0.0.1:0".into(),
-        jwt_secret: "test-secret".into(),
         attachment_dir: dir.to_path_buf(),
         web_dist: None,
         public_url: None,
@@ -197,6 +196,8 @@ db_test!(result_evidence_round_trip, |pool, dir| {
             20260101000012,
             20260101000013,
             20260101000014,
+            20260101000015,
+            20260101000016,
         ]
     );
 

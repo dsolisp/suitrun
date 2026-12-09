@@ -367,11 +367,31 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
             .map_err(|e| JobError::retry(format!("signature: {e}")))?;
     }
 
-    sqlx::query("DELETE FROM result_clusters WHERE run_id = $1")
-        .bind(run_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| JobError::retry(format!("clear: {e}")))?;
+    // Upsert by (run_id, signature) so human labels/defects/quarantine stay attached.
+    // Clear members first so UNIQUE(result_id) allows reassignment across signatures.
+    sqlx::query(
+        r#"
+        DELETE FROM result_cluster_members
+        WHERE cluster_id IN (SELECT id FROM result_clusters WHERE run_id = $1)
+        "#,
+    )
+    .bind(run_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| JobError::retry(format!("clear members: {e}")))?;
+
+    let signatures: Vec<String> = groups.keys().cloned().collect();
+    sqlx::query(
+        r#"
+        DELETE FROM result_clusters
+        WHERE run_id = $1 AND NOT (signature = ANY($2::text[]))
+        "#,
+    )
+    .bind(run_id)
+    .bind(&signatures)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| JobError::retry(format!("prune clusters: {e}")))?;
 
     let mut cluster_count = 0usize;
     for (signature, group) in groups {
@@ -390,7 +410,13 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
             INSERT INTO result_clusters (
                 run_id, project_id, signature, size,
                 representative_result_id, representative_text, flake_stats
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT (run_id, signature) DO UPDATE SET
+                size = EXCLUDED.size,
+                representative_result_id = EXCLUDED.representative_result_id,
+                representative_text = EXCLUDED.representative_text,
+                flake_stats = EXCLUDED.flake_stats
+            RETURNING id
             "#,
         )
         .bind(run_id)
@@ -402,7 +428,7 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
         .bind(sqlx::types::Json(&flake))
         .fetch_one(&mut *tx)
         .await
-        .map_err(|e| JobError::retry(format!("insert cluster: {e}")))?;
+        .map_err(|e| JobError::retry(format!("upsert cluster: {e}")))?;
 
         for m in &group {
             sqlx::query(

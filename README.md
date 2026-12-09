@@ -21,11 +21,14 @@
   <img alt="License" src="https://img.shields.io/badge/license-Apache%202.0-0F6E6A?style=flat-square" />
   <img alt="Stack" src="https://img.shields.io/badge/stack-Rust%20%2B%20React-14161C?style=flat-square" />
   <img alt="API" src="https://img.shields.io/badge/API-OpenAPI%203-2BB5AE?style=flat-square" />
+  <a href="https://codespaces.new/dsolisp/suitrun"><img alt="Open in GitHub Codespaces" src="https://github.com/codespaces/badge.svg" /></a>
 </p>
 
 ---
 
 ## Quick start
+
+**Try it in the browser (no local Docker):** open a [Codespace](https://codespaces.new/dsolisp/suitrun). The first start builds the image, roughly 10–20 minutes on the free 2-core machine; later starts are fast (`docker compose up -d` for db, app, worker) and forward port **8080**. Sign in with `admin@suitrun.local` / `adminadmin`.
 
 ```bash
 docker compose up --build
@@ -39,7 +42,7 @@ Open [http://localhost:8080](http://localhost:8080).
 | Swagger | [http://localhost:8080/docs](http://localhost:8080/docs) |
 | Health | `GET /api/v1/health` |
 
-`docker compose` sets `SUITRUN_ENV=dev` so the local password works. Outside `dev`/`test`, `suitrun serve` refuses a default/missing admin password or JWT secret — set both before production. Step-by-step: [`docs/getting-started.md`](docs/getting-started.md).
+`docker compose` sets `SUITRUN_ENV=dev` so the local password works. Outside `dev`/`test`, `suitrun serve` refuses a default or short admin password — set `SUITRUN_ADMIN_PASSWORD` before production. Step-by-step: [`docs/getting-started.md`](docs/getting-started.md).
 
 ## How it works
 

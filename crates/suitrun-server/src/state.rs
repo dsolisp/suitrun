@@ -22,14 +22,19 @@ pub struct RunEvent {
     pub payload: serde_json::Value,
 }
 
-/// Shared HTTP client for webhook delivery (timeouts required; issue #33).
-pub fn http_client() -> reqwest::Client {
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Shared outbound HTTP builder (AI labeling, embeddings). Timeouts required; issue #33.
+pub fn http_client_builder() -> reqwest::ClientBuilder {
     crate::tls::ensure_crypto_provider();
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(3))
-        .build()
-        .expect("reqwest client")
+        .timeout(HTTP_TIMEOUT)
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+}
+
+pub fn http_client() -> reqwest::Client {
+    http_client_builder().build().expect("reqwest client")
 }
 
 impl AppState {
