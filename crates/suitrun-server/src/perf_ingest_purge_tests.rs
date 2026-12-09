@@ -47,7 +47,7 @@ db_test!(pass_with_policy_off_skips_history_scan, |pool, dir| {
         ),
     )
     .await;
-    assert_eq!(case["id"].as_str().is_some(), true);
+    assert!(case["id"].as_str().is_some());
     let (_, run) = send(
         &app,
         auth(
