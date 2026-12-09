@@ -2,8 +2,6 @@
 #[macro_use]
 mod test_db;
 #[cfg(test)]
-mod query_counters;
-#[cfg(test)]
 mod test_support;
 
 pub mod api;

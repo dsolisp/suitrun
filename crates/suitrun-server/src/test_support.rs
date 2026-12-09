@@ -245,6 +245,104 @@ pub async fn boot(pool: sqlx::PgPool, dir: &Path, ai: AiConfig) -> (AppState, Ro
     (state, app, token)
 }
 
+#[derive(Debug, Clone)]
+pub struct SeededCase {
+    pub case_id: Uuid,
+    pub test_id: Uuid,
+    pub external_key: String,
+    #[allow(dead_code)]
+    pub title: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SeededRunFixture {
+    pub project_id: Uuid,
+    pub run_id: Uuid,
+    pub cases: Vec<SeededCase>,
+}
+
+/// Project + folder + N cases + open run with tests. Shared by bulk/purge fixtures.
+pub async fn seed_run_with_cases(app: &Router, token: &str, titles: &[&str]) -> SeededRunFixture {
+    let key = format!("s{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (_, project) = send(
+        app,
+        auth(
+            "POST",
+            "/projects",
+            token,
+            Some(&format!(r#"{{"key":"{key}","name":"S"}}"#)),
+        ),
+    )
+    .await;
+    let project_id = Uuid::parse_str(project["id"].as_str().unwrap()).unwrap();
+    let (_, folders) = send(
+        app,
+        auth(
+            "GET",
+            &format!("/projects/{project_id}/folders"),
+            token,
+            None,
+        ),
+    )
+    .await;
+    let folder = folders["items"][0]["id"].as_str().unwrap();
+    let mut case_ids = Vec::new();
+    let mut case_meta = Vec::new();
+    for title in titles {
+        let (st, case) = send(
+            app,
+            auth(
+                "POST",
+                &format!("/projects/{project_id}/cases"),
+                token,
+                Some(&format!(
+                    r#"{{"folder_id":"{folder}","title":{}}}"#,
+                    serde_json::to_string(title).unwrap()
+                )),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{case}");
+        case_ids.push(Uuid::parse_str(case["id"].as_str().unwrap()).unwrap());
+        case_meta.push((
+            case["external_key"].as_str().unwrap().to_string(),
+            case["title"].as_str().unwrap().to_string(),
+        ));
+    }
+    let (_, run) = send(
+        app,
+        auth(
+            "POST",
+            &format!("/projects/{project_id}/runs"),
+            token,
+            Some(r#"{"name":"n","include_all":true}"#),
+        ),
+    )
+    .await;
+    let run_id = Uuid::parse_str(run["id"].as_str().unwrap()).unwrap();
+    let (_, tests) = send(
+        app,
+        auth("GET", &format!("/runs/{run_id}/tests"), token, None),
+    )
+    .await;
+    let items = tests["items"].as_array().unwrap();
+    let mut cases = Vec::with_capacity(titles.len());
+    for (i, (external_key, title)) in case_meta.into_iter().enumerate() {
+        let test_id = Uuid::parse_str(items[i]["id"].as_str().unwrap()).unwrap();
+        cases.push(SeededCase {
+            case_id: case_ids[i],
+            test_id,
+            external_key,
+            title,
+        });
+    }
+    SeededRunFixture {
+        project_id,
+        run_id,
+        cases,
+    }
+}
+
 /// One case + open run + failed result via the HTTP API. Returns `run_id`.
 pub async fn seed_failed_run(app: &Router, token: &str) -> Uuid {
     let key = format!("t{}", &Uuid::new_v4().simple().to_string()[..8]);

@@ -24,7 +24,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
 
 4. Open `https://$SUITRUN_DOMAIN` and sign in with `SUITRUN_ADMIN_EMAIL` (default `admin@suitrun.local`) and your admin password.
 
-The override keeps `db`, `app`, and `worker` from `docker-compose.yml`, stops publishing Postgres/`app` ports on the host, and adds Caddy on 80/443. The **worker** service must stay running: closing a run enqueues triage jobs that only the worker claims. About once an hour the worker also purges expired sessions, idempotency keys older than 24h, finished jobs/webhook deliveries of the same age, and attachment files that no row references.
+The override keeps `db`, `app`, and `worker` from `docker-compose.yml`, stops publishing Postgres/`app` ports on the host, and adds Caddy on 80/443. The **worker** service must stay running: closing a run enqueues triage jobs that only the worker claims. About once an hour the worker also runs purge directly (not a job): expired sessions, idempotency keys older than 24h, `done` and `failed` jobs older than 24h, `delivered` and `failed` webhook deliveries of the same age, and attachment/`result_artifacts` files with no DB row. Orphan file deletes skip paths newer than a fixed **1-hour grace window** so in-flight uploads are not removed.
 
 If an older image ran as root and `suitrun_attachments` is still root-owned, fix once: `docker compose run --rm --user root --entrypoint chown app -R suitrun:suitrun /data/attachments`.
 

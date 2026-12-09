@@ -208,6 +208,14 @@ struct Hist {
     created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct HistRow {
+    case_id: Uuid,
+    status: String,
+    commit_sha: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
 fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
     let mut by_commit: HashMap<&str, (bool, bool)> = HashMap::new();
     for r in rows {
@@ -254,31 +262,26 @@ fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
     }
 }
 
+/// Batch flake lookup: one history SQL round-trip for all `case_ids`.
+#[derive(Debug, Default)]
+pub(crate) struct FlakeBatch {
+    pub by_case: HashMap<Uuid, FlakeStats>,
+    /// Always 0 or 1; tests assert batching via this (no global query counters).
+    #[allow(dead_code)]
+    pub history_queries: usize,
+}
+
 /// One history query for every case in the run (`= ANY($ids)`), then flake in memory.
-async fn flake_for_cases(
+/// Caps at 2000 rows per case so memory stays bounded for long-lived projects.
+pub(crate) async fn flake_for_cases(
     pool: &PgPool,
     project_id: Uuid,
     case_ids: &[Uuid],
     now: DateTime<Utc>,
-) -> Result<HashMap<Uuid, FlakeStats>, sqlx::Error> {
-    let mut out: HashMap<Uuid, FlakeStats> = case_ids
-        .iter()
-        .copied()
-        .map(|id| (id, compute_flake(&[], now)))
-        .collect();
+) -> Result<FlakeBatch, sqlx::Error> {
+    let mut out: HashMap<Uuid, FlakeStats> = HashMap::new();
     if case_ids.is_empty() {
-        return Ok(out);
-    }
-
-    #[cfg(test)]
-    crate::query_counters::FLAKE_HISTORY_QUERIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-    #[derive(sqlx::FromRow)]
-    struct HistRow {
-        case_id: Uuid,
-        status: String,
-        commit_sha: Option<String>,
-        created_at: DateTime<Utc>,
+        return Ok(FlakeBatch::default());
     }
 
     let rows: Vec<HistRow> = sqlx::query_as(
@@ -306,6 +309,9 @@ async fn flake_for_cases(
     .await?;
 
     let mut by_case: HashMap<Uuid, Vec<Hist>> = HashMap::new();
+    for id in case_ids {
+        by_case.entry(*id).or_default();
+    }
     for row in rows {
         by_case.entry(row.case_id).or_default().push(Hist {
             status: row.status,
@@ -316,7 +322,10 @@ async fn flake_for_cases(
     for (case_id, hist) in by_case {
         out.insert(case_id, compute_flake(&hist, now));
     }
-    Ok(out)
+    Ok(FlakeBatch {
+        by_case: out,
+        history_queries: 1,
+    })
 }
 
 /// Cluster a run's failures and write flake_stats. Idempotent for a run.
@@ -384,9 +393,10 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
         let signature = signature_from_raw(&raw)
             .unwrap_or_else(|| hash_canonical(&format!("result:{}", row.id)));
         let flake = flakes
+            .by_case
             .get(&row.case_id)
             .cloned()
-            .unwrap_or_else(|| compute_flake(&[], now));
+            .expect("flake_for_cases covers every case_id");
         members.push(Member {
             id: row.id,
             signature,

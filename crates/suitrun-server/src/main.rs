@@ -165,10 +165,19 @@ async fn run_worker(config: Config, interval_secs: u64) -> anyhow::Result<()> {
         .unwrap_or_else(Instant::now);
     loop {
         if last_purge.elapsed() >= Duration::from_secs(3600) {
-            if let Err(error) = jobs::enqueue_purge(&state.db).await {
-                tracing::error!(error = %error, "failed to enqueue purge");
-            } else {
-                last_purge = Instant::now();
+            match suitrun::purge::run_purge(&state.db, &state.config.attachment_dir).await {
+                Ok(stats) => {
+                    tracing::info!(
+                        sessions = stats.sessions,
+                        idempotency_keys = stats.idempotency_keys,
+                        jobs = stats.jobs,
+                        webhook_deliveries = stats.webhook_deliveries,
+                        orphan_files = stats.orphan_files,
+                        "purge finished"
+                    );
+                    last_purge = Instant::now();
+                }
+                Err(error) => tracing::error!(error = ?error, "purge failed"),
             }
         }
         let clients = jobs::WorkerClients::from_state(&state);

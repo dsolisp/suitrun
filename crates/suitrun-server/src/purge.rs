@@ -2,11 +2,15 @@
 //! webhook delivery audit rows, and orphan attachment files (issue #84).
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use sqlx::PgPool;
 use tokio::fs;
 
 use crate::jobs::JobError;
+
+/// Skip files/dirs newer than this so in-flight `store_bytes` uploads are not deleted.
+const ORPHAN_GRACE: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PurgeStats {
@@ -77,57 +81,90 @@ async fn referenced_keys(pool: &PgPool) -> Result<std::collections::HashSet<Stri
     Ok(keys)
 }
 
-/// Delete files under `attachment_dir` that no `attachments` / `result_artifacts` row references.
+fn older_than_grace(modified: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(modified)
+        .map(|age| age >= ORPHAN_GRACE)
+        .unwrap_or(true)
+}
+
+/// Delete files under `attachment_dir` that no row references and are older than [`ORPHAN_GRACE`].
 pub async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> Result<u64, JobError> {
     if !attachment_dir.exists() {
         return Ok(0);
     }
-    let referenced = referenced_keys(pool).await?;
+    let now = SystemTime::now();
     let mut removed = 0u64;
     let mut stack = vec![attachment_dir.to_path_buf()];
     let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
 
     while let Some(dir) = stack.pop() {
-        let mut entries = fs::read_dir(&dir)
-            .await
-            .map_err(|e| JobError::retry(format!("read {}: {e}", dir.display())))?;
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|e| JobError::retry(format!("readdir: {e}")))?
-        {
+        let mut entries = match fs::read_dir(&dir).await {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(JobError::retry(format!("read {}: {e}", dir.display())));
+            }
+        };
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(e)) => e,
+                Ok(None) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(JobError::retry(format!("readdir: {e}"))),
+            };
             let path = entry.path();
-            let ft = entry
-                .file_type()
-                .await
-                .map_err(|e| JobError::retry(format!("file_type: {e}")))?;
-            if ft.is_dir() {
+            let meta = match entry.metadata().await {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(JobError::retry(format!("metadata: {e}"))),
+            };
+            if meta.is_dir() {
                 stack.push(path.clone());
                 dirs.push(path);
                 continue;
             }
-            if !ft.is_file() {
+            if !meta.is_file() {
+                continue;
+            }
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            if !older_than_grace(modified, now) {
                 continue;
             }
             let rel = match path.strip_prefix(attachment_dir) {
                 Ok(r) => r.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
             };
-            if referenced.contains(&rel) {
-                continue;
-            }
-            match fs::remove_file(&path).await {
-                Ok(()) => removed += 1,
-                Err(e) => {
-                    tracing::warn!(error = %e, path = %path.display(), "orphan unlink failed")
-                }
+            candidates.push((path, rel));
+        }
+    }
+
+    // Snapshot references after the age filter so in-flight inserts are less likely to race.
+    let referenced = referenced_keys(pool).await?;
+    for (path, rel) in candidates {
+        if referenced.contains(&rel) {
+            continue;
+        }
+        match fs::remove_file(&path).await {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "orphan unlink failed")
             }
         }
     }
 
-    // Deepest dirs first so parents can become empty.
     dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
     for dir in dirs {
+        let meta = match fs::metadata(&dir).await {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => continue,
+        };
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if !older_than_grace(modified, now) {
+            continue;
+        }
         let _ = fs::remove_dir(&dir).await;
     }
     Ok(removed)
@@ -145,4 +182,9 @@ pub async fn remove_project_attachment_dir(attachment_dir: &Path, project_id: uu
             );
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn orphan_grace() -> Duration {
+    ORPHAN_GRACE
 }

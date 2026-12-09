@@ -73,30 +73,14 @@ pub async fn effective_status(
     }
 }
 
-/// True when policy is on and the case has an unreleased, unexpired quarantine.
-async fn case_has_active_quarantine(
-    pool: &PgPool,
-    project_id: Uuid,
-    case_id: Uuid,
-) -> AppResult<bool> {
-    Ok(sqlx::query_scalar(
-        r#"
-        SELECT EXISTS(
-            SELECT 1
-            FROM result_quarantines q
-            JOIN projects p ON p.id = q.project_id
-            WHERE q.project_id = $1
-              AND q.case_id = $2
-              AND q.released_at IS NULL
-              AND q.expires_at > now()
-              AND p.quarantine_policy_enabled
-        )
-        "#,
-    )
-    .bind(project_id)
-    .bind(case_id)
-    .fetch_one(pool)
-    .await?)
+/// Outcome of bulk auto-release (also used by single-case [`note_pass`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NotePassStats {
+    /// Cases that still had an active quarantine (history only loaded for these).
+    pub active_cases: usize,
+    /// 1 when the results history query ran, else 0.
+    pub history_queries: usize,
+    pub released: u64,
 }
 
 /// After a pass, release active entries for the case when the last N results are passes.
@@ -106,54 +90,108 @@ pub async fn note_pass(
     case_id: Uuid,
     actor_id: Uuid,
 ) -> AppResult<()> {
-    // Skip the history join when policy is off or the case has nothing to release.
-    if !case_has_active_quarantine(pool, project_id, case_id).await? {
-        return Ok(());
+    let _ = note_pass_many(pool, project_id, &[case_id], actor_id).await?;
+    Ok(())
+}
+
+/// Set-based auto-release for many cases after bulk ingest.
+pub async fn note_pass_many(
+    pool: &PgPool,
+    project_id: Uuid,
+    case_ids: &[Uuid],
+    actor_id: Uuid,
+) -> AppResult<NotePassStats> {
+    if case_ids.is_empty() {
+        return Ok(NotePassStats::default());
     }
-
-    #[cfg(test)]
-    crate::query_counters::PASS_HISTORY_QUERIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-    let recent: Vec<String> = sqlx::query_scalar(
+    let active: Vec<Uuid> = sqlx::query_scalar(
         r#"
-        SELECT r.status
-        FROM results r
-        JOIN tests t ON t.id = r.test_id
-        JOIN runs run ON run.id = t.run_id
-        WHERE run.project_id = $1 AND t.case_id = $2
-        ORDER BY r.created_at DESC, r.id DESC
-        LIMIT $3
+        SELECT q.case_id
+        FROM result_quarantines q
+        JOIN projects p ON p.id = q.project_id
+        WHERE q.project_id = $1
+          AND q.case_id = ANY($2)
+          AND q.released_at IS NULL
+          AND q.expires_at > now()
+          AND p.quarantine_policy_enabled
         "#,
     )
     .bind(project_id)
-    .bind(case_id)
+    .bind(case_ids)
+    .fetch_all(pool)
+    .await?;
+    if active.is_empty() {
+        return Ok(NotePassStats::default());
+    }
+
+    #[derive(sqlx::FromRow)]
+    struct Recent {
+        case_id: Uuid,
+        status: String,
+    }
+    let recent: Vec<Recent> = sqlx::query_as(
+        r#"
+        SELECT case_id, status FROM (
+            SELECT t.case_id, r.status,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY t.case_id ORDER BY r.created_at DESC, r.id DESC
+                   ) AS rn
+            FROM results r
+            JOIN tests t ON t.id = r.test_id
+            JOIN runs run ON run.id = t.run_id
+            WHERE run.project_id = $1 AND t.case_id = ANY($2)
+        ) ranked
+        WHERE rn <= $3
+        "#,
+    )
+    .bind(project_id)
+    .bind(&active)
     .bind(AUTO_RELEASE_PASSES)
     .fetch_all(pool)
     .await?;
-    if recent.len() as i64 != AUTO_RELEASE_PASSES || recent.iter().any(|s| s != "passed") {
-        return Ok(());
+
+    let mut by_case: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    for row in recent {
+        by_case.entry(row.case_id).or_default().push(row.status);
+    }
+    let release: Vec<Uuid> = active
+        .iter()
+        .copied()
+        .filter(|id| {
+            by_case.get(id).is_some_and(|s| {
+                s.len() as i64 == AUTO_RELEASE_PASSES && s.iter().all(|st| st == "passed")
+            })
+        })
+        .collect();
+    if release.is_empty() {
+        return Ok(NotePassStats {
+            active_cases: active.len(),
+            history_queries: 1,
+            released: 0,
+        });
     }
 
     let mut tx = pool.begin().await?;
-    let ids: Vec<Uuid> = sqlx::query_scalar(
+    let ids: Vec<(Uuid, Uuid)> = sqlx::query_as(
         r#"
         UPDATE result_quarantines
         SET released_at = now(), release_reason = 'auto_pass'
-        WHERE project_id = $1 AND case_id = $2 AND released_at IS NULL
-        RETURNING id
+        WHERE project_id = $1 AND case_id = ANY($2) AND released_at IS NULL
+        RETURNING id, case_id
         "#,
     )
     .bind(project_id)
-    .bind(case_id)
+    .bind(&release)
     .fetch_all(&mut *tx)
     .await?;
-    for id in ids {
+    for (id, case_id) in &ids {
         audit::insert_event(
             &mut *tx,
             Some(actor_id),
             QUARANTINE_RELEASE_ACTION,
             "quarantine",
-            id,
+            *id,
             Some(project_id),
             json!({
                 "case_id": case_id,
@@ -164,7 +202,11 @@ pub async fn note_pass(
         .await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(NotePassStats {
+        active_cases: active.len(),
+        history_queries: 1,
+        released: ids.len() as u64,
+    })
 }
 
 pub async fn create_for_cluster(
@@ -289,6 +331,13 @@ pub async fn active_for_cluster(
 
 /// Failed tests on a run that are not quarantined (blocking for strict CI when policy on).
 pub async fn blocking_failure_count(pool: &PgPool, run_id: Uuid) -> AppResult<i64> {
+    blocking_failure_count_on(pool, run_id).await
+}
+
+pub async fn blocking_failure_count_on<'e, E>(executor: E, run_id: Uuid) -> AppResult<i64>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     Ok(sqlx::query_scalar(
         r#"
         SELECT COUNT(*) FROM tests
@@ -296,6 +345,6 @@ pub async fn blocking_failure_count(pool: &PgPool, run_id: Uuid) -> AppResult<i6
         "#,
     )
     .bind(run_id)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?)
 }
