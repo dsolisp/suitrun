@@ -3382,6 +3382,7 @@ dependencies = [
  "tower-http",
  "tower_governor",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "url",
  "utoipa",

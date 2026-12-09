@@ -42,7 +42,6 @@ mod labeling_tests;
 #[cfg(test)]
 mod mcp_tests;
 #[cfg(test)]
-#[rustfmt::skip]
 mod perf_ingest_purge_tests;
 #[cfg(test)]
 mod quarantine_tests;

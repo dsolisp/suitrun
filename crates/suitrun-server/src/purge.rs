@@ -13,11 +13,11 @@ pub(crate) const ORPHAN_GRACE: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PurgeStats {
-    pub sessions: u64,
-    pub idempotency_keys: u64,
-    pub jobs: u64,
-    pub webhook_deliveries: u64,
-    pub orphan_files: u64,
+    pub(crate) sessions: u64,
+    pub(crate) idempotency_keys: u64,
+    pub(crate) jobs: u64,
+    pub(crate) webhook_deliveries: u64,
+    pub(crate) orphan_files: u64,
 }
 
 /// Delete expired / aged rows, then remove attachment files with no DB row.
@@ -80,12 +80,7 @@ async fn referenced_keys(pool: &PgPool) -> Result<std::collections::HashSet<Stri
 fn older_than_grace(modified: SystemTime, now: SystemTime) -> bool {
     now.duration_since(modified)
         .map(|age| age >= ORPHAN_GRACE)
-        .unwrap_or(true)
-}
-
-/// True when an I/O error is a vanished path (skip and continue).
-pub(crate) fn io_not_found(err: &std::io::Error) -> bool {
-    err.kind() == std::io::ErrorKind::NotFound
+        .unwrap_or(false) // unreadable/skewed mtime → treat as fresh
 }
 
 /// Delete files under `attachment_dir` that no row references and are older than [`ORPHAN_GRACE`].
@@ -102,22 +97,20 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
     while let Some(dir) = stack.pop() {
         let mut entries = match fs::read_dir(&dir).await {
             Ok(e) => e,
-            Err(e) if io_not_found(&e) => continue,
-            Err(e) => {
-                return Err(e).with_context(|| format!("read {}", dir.display()));
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("read {}", dir.display())),
         };
         loop {
             let entry = match entries.next_entry().await {
                 Ok(Some(e)) => e,
                 Ok(None) => break,
-                Err(e) if io_not_found(&e) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                 Err(e) => return Err(e).context("readdir"),
             };
             let path = entry.path();
             let meta = match entry.metadata().await {
                 Ok(m) => m,
-                Err(e) if io_not_found(&e) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e).context("metadata"),
             };
             if meta.is_dir() {
@@ -128,7 +121,9 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
             if !meta.is_file() {
                 continue;
             }
-            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let Ok(modified) = meta.modified() else {
+                continue; // unreadable mtime → skip (fresh)
+            };
             if !older_than_grace(modified, now) {
                 continue;
             }
@@ -143,7 +138,6 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
         }
     }
 
-    // Snapshot references after the age filter so in-flight inserts are less likely to race.
     let referenced = referenced_keys(pool).await?;
     for (path, rel) in candidates {
         if referenced.contains(&rel) {
@@ -151,7 +145,7 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
         }
         match fs::remove_file(&path).await {
             Ok(()) => removed += 1,
-            Err(e) if io_not_found(&e) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 tracing::warn!(error = %e, path = %path.display(), "orphan unlink failed")
             }
@@ -162,17 +156,20 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
     for dir in dirs {
         let meta = match fs::metadata(&dir).await {
             Ok(m) => m,
-            Err(e) if io_not_found(&e) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => continue,
         };
-        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
         if !older_than_grace(modified, now) {
             continue;
         }
         match fs::remove_dir(&dir).await {
             Ok(()) => {}
-            Err(e) if io_not_found(&e) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
             Err(e) => {
                 tracing::warn!(error = %e, path = %dir.display(), "orphan rmdir failed")
             }
@@ -185,25 +182,12 @@ pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> 
 pub(crate) async fn remove_project_attachment_dir(attachment_dir: &Path, project_id: uuid::Uuid) {
     let dir = attachment_dir.join(project_id.to_string());
     if let Err(e) = fs::remove_dir_all(&dir).await {
-        if !io_not_found(&e) {
+        if e.kind() != std::io::ErrorKind::NotFound {
             tracing::warn!(
                 error = %e,
                 path = %dir.display(),
                 "failed to remove project attachment dir"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::io_not_found;
-
-    #[test]
-    fn not_found_is_skippable() {
-        let err = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
-        assert!(io_not_found(&err));
-        let other = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "nope");
-        assert!(!io_not_found(&other));
     }
 }

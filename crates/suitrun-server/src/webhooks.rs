@@ -250,6 +250,43 @@ pub async fn enqueue_event(
     event: &str,
     payload: Value,
 ) -> AppResult<usize> {
+    enqueue_events(pool, project_id, event, &[payload]).await
+}
+
+/// Best-effort enqueue from API request paths (result/run updates).
+pub async fn enqueue_event_best_effort(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    event: &str,
+    payload: Value,
+) {
+    enqueue_events_best_effort(pool, project_id, event, &[payload]).await;
+}
+
+/// One transaction: resolve webhooks once, then enqueue a delivery per payload.
+pub async fn enqueue_events_best_effort(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    event: &str,
+    payloads: &[Value],
+) {
+    if payloads.is_empty() {
+        return;
+    }
+    if let Err(e) = enqueue_events(pool, project_id, event, payloads).await {
+        tracing::warn!(error = %e, %event, %project_id, "failed to enqueue webhook deliveries");
+    }
+}
+
+async fn enqueue_events(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    event: &str,
+    payloads: &[Value],
+) -> AppResult<usize> {
+    if payloads.is_empty() {
+        return Ok(0);
+    }
     let mut tx = pool.begin().await?;
     let webhook_ids: Vec<Uuid> = sqlx::query_scalar(
         r#"
@@ -265,25 +302,16 @@ pub async fn enqueue_event(
     .fetch_all(&mut *tx)
     .await?;
 
-    let body = delivery_body(event, payload);
-    for webhook_id in &webhook_ids {
-        enqueue_one(&mut tx, *webhook_id, event, &body).await?;
+    let mut n = 0usize;
+    for payload in payloads {
+        let body = delivery_body(event, payload.clone());
+        for webhook_id in &webhook_ids {
+            enqueue_one(&mut tx, *webhook_id, event, &body).await?;
+            n += 1;
+        }
     }
-    let n = webhook_ids.len();
     tx.commit().await?;
     Ok(n)
-}
-
-/// Best-effort enqueue from API request paths (result/run updates).
-pub async fn enqueue_event_best_effort(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    event: &str,
-    payload: Value,
-) {
-    if let Err(e) = enqueue_event(pool, project_id, event, payload).await {
-        tracing::warn!(error = %e, %event, %project_id, "failed to enqueue webhook deliveries");
-    }
 }
 
 pub async fn ping_webhook(state: &AppState, webhook_id: Uuid) -> AppResult<Value> {

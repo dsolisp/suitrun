@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::storage::{attachment_response, read_stored, remove_stored, safe_filename, store_bytes};
 use crate::state::RunEvent;
-use crate::webhooks::enqueue_event_best_effort;
+use crate::webhooks::{enqueue_event_best_effort, enqueue_events_best_effort};
 use suitrun_api_types::{
     ArtifactKind, BulkIngestResponse, BulkResultItem, BulkResults, CreatedResultRef, RawFailure,
     UnmatchedItem, MAX_ARTIFACT_BYTES,
@@ -238,7 +238,6 @@ pub(crate) async fn create_result(
     .await?;
 
     let result_id = Uuid::new_v4();
-    let created_at = Utc::now();
     let mut tx = state.db.begin().await?;
     sqlx::query(
         r#"
@@ -246,7 +245,7 @@ pub(crate) async fn create_result(
             id, test_id, status, comment, elapsed_ms, reporter_id,
             error_signature, env, commit_sha, branch, attempt, raw_failure, created_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp())
         "#,
     )
     .bind(result_id)
@@ -261,7 +260,6 @@ pub(crate) async fn create_result(
     .bind(&evidence.branch)
     .bind(evidence.attempt)
     .bind(&evidence.raw_failure)
-    .bind(created_at)
     .execute(&mut *tx)
     .await?;
 
@@ -360,42 +358,59 @@ struct PreparedBulkRow {
     evidence: EvidenceWrite,
 }
 
-fn match_run_test<'a>(
-    by_id: &std::collections::HashMap<Uuid, &'a RunTestRow>,
-    by_key: &std::collections::HashMap<String, &'a RunTestRow>,
-    by_title: &std::collections::HashMap<String, &'a RunTestRow>,
-    item: &BulkResultItem,
-) -> Option<&'a RunTestRow> {
-    if let Some(tid) = item.test_id {
-        return by_id.get(&tid).copied();
-    }
-    if let Some(ref key) = item.case_external_key {
-        if let Some(t) = by_key.get(key) {
-            return Some(*t);
-        }
-    }
-    item.case_title
-        .as_ref()
-        .and_then(|title| by_title.get(&title.to_lowercase()).copied())
+struct PreparedBulk {
+    matched: usize,
+    unmatched: Vec<UnmatchedItem>,
+    errors: Vec<Value>,
+    rows: Vec<PreparedBulkRow>,
 }
 
-type PreparedBulk = (usize, Vec<UnmatchedItem>, Vec<Value>, Vec<PreparedBulkRow>);
+struct Matcher<'a> {
+    by_id: std::collections::HashMap<Uuid, &'a RunTestRow>,
+    by_key: std::collections::HashMap<String, &'a RunTestRow>,
+    by_title: std::collections::HashMap<String, &'a RunTestRow>,
+}
+
+impl<'a> Matcher<'a> {
+    fn new(tests: &'a [RunTestRow]) -> Self {
+        let mut by_id = std::collections::HashMap::new();
+        let mut by_key = std::collections::HashMap::new();
+        let mut by_title = std::collections::HashMap::new();
+        for t in tests {
+            by_id.entry(t.id).or_insert(t);
+            by_key.entry(t.external_key.clone()).or_insert(t);
+            by_title.entry(t.title.to_lowercase()).or_insert(t);
+        }
+        Self {
+            by_id,
+            by_key,
+            by_title,
+        }
+    }
+
+    fn match_item(&self, item: &BulkResultItem) -> Option<&'a RunTestRow> {
+        if let Some(tid) = item.test_id {
+            return self.by_id.get(&tid).copied();
+        }
+        if let Some(ref key) = item.case_external_key {
+            if let Some(t) = self.by_key.get(key) {
+                return Some(*t);
+            }
+        }
+        item.case_title
+            .as_ref()
+            .and_then(|title| self.by_title.get(&title.to_lowercase()).copied())
+    }
+}
 
 fn prepare_bulk_rows(tests: &[RunTestRow], body: &BulkResults, dry_run: bool) -> PreparedBulk {
-    let mut by_id = std::collections::HashMap::new();
-    let mut by_key = std::collections::HashMap::new();
-    let mut by_title = std::collections::HashMap::new();
-    for t in tests {
-        by_id.entry(t.id).or_insert(t);
-        by_key.entry(t.external_key.clone()).or_insert(t);
-        by_title.entry(t.title.to_lowercase()).or_insert(t);
-    }
+    let matcher = Matcher::new(tests);
     let mut matched = 0usize;
     let mut unmatched = Vec::new();
     let mut errors = Vec::new();
-    let mut prepared = Vec::new();
+    let mut rows = Vec::new();
     for (idx, item) in body.results.iter().enumerate() {
-        match match_run_test(&by_id, &by_key, &by_title, item) {
+        match matcher.match_item(item) {
             Some(test) => {
                 matched += 1;
                 if dry_run {
@@ -411,7 +426,7 @@ fn prepare_bulk_rows(tests: &[RunTestRow], body: &BulkResults, dry_run: bool) ->
                     item.raw_failure.as_ref(),
                     &item.status,
                 ) {
-                    Ok(evidence) => prepared.push(PreparedBulkRow {
+                    Ok(evidence) => rows.push(PreparedBulkRow {
                         index: idx,
                         test_id: test.id,
                         case_id: test.case_id,
@@ -435,7 +450,42 @@ fn prepare_bulk_rows(tests: &[RunTestRow], body: &BulkResults, dry_run: bool) ->
             }),
         }
     }
-    (matched, unmatched, errors, prepared)
+    PreparedBulk {
+        matched,
+        unmatched,
+        errors,
+        rows,
+    }
+}
+
+fn bulk_insert_json(
+    prepared: &[PreparedBulkRow],
+    reporter_id: Uuid,
+) -> (Value, Vec<Uuid>, Vec<(Uuid, String)>) {
+    let mut ids = Vec::with_capacity(prepared.len());
+    let mut latest: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
+    let mut records = Vec::with_capacity(prepared.len());
+    for (i, row) in prepared.iter().enumerate() {
+        let id = Uuid::new_v4();
+        ids.push(id);
+        latest.insert(row.test_id, row.status.clone());
+        records.push(json!({
+            "id": id,
+            "test_id": row.test_id,
+            "status": row.status,
+            "comment": row.comment,
+            "elapsed_ms": row.elapsed_ms,
+            "reporter_id": reporter_id,
+            "error_signature": row.evidence.error_signature,
+            "env": row.evidence.env,
+            "commit_sha": row.evidence.commit_sha,
+            "branch": row.evidence.branch,
+            "attempt": row.evidence.attempt,
+            "raw_failure": row.evidence.raw_failure,
+            "off": (i as i32) + 1,
+        }));
+    }
+    (Value::Array(records), ids, latest.into_iter().collect())
 }
 
 async fn store_idempotency(
@@ -508,12 +558,12 @@ pub async fn ingest_bulk(
         } else {
             Vec::new()
         };
-        let (matched, unmatched, errors, _) = prepare_bulk_rows(&tests, &body, true);
+        let prepared = prepare_bulk_rows(&tests, &body, true);
         return Ok(BulkIngestResponse {
             created: 0,
-            matched: i32::try_from(matched).unwrap_or(i32::MAX),
-            unmatched,
-            errors,
+            matched: i32::try_from(prepared.matched).unwrap_or(i32::MAX),
+            unmatched: prepared.unmatched,
+            errors: prepared.errors,
             dry_run: true,
             r#match: body.r#match.clone(),
             created_results: Vec::new(),
@@ -591,14 +641,15 @@ pub async fn ingest_bulk(
     .fetch_all(&mut *tx)
     .await?;
 
-    let (matched, unmatched, errors, mut prepared) = prepare_bulk_rows(&tests, &body, false);
+    let mut prepared = prepare_bulk_rows(&tests, &body, false);
 
     let mut created_results = Vec::new();
     let mut pass_cases = Vec::new();
-    if !prepared.is_empty() {
+    let mut event_payloads = Vec::new();
+    if !prepared.rows.is_empty() {
         let mut case_ids = Vec::new();
         let mut signatures = Vec::new();
-        for row in &prepared {
+        for row in &prepared.rows {
             if row.status == "failed" {
                 if let Some(sig) = row.evidence.cluster_signature.as_deref() {
                     case_ids.push(row.case_id);
@@ -629,24 +680,7 @@ pub async fn ingest_bulk(
             .await?
         };
         let qset: std::collections::HashSet<(Uuid, String)> = quarantined.into_iter().collect();
-
-        let base = Utc::now();
-        let mut ids = Vec::with_capacity(prepared.len());
-        let mut created_ats = Vec::with_capacity(prepared.len());
-        let mut test_ids = Vec::with_capacity(prepared.len());
-        let mut statuses = Vec::with_capacity(prepared.len());
-        let mut comments = Vec::with_capacity(prepared.len());
-        let mut elapsed = Vec::with_capacity(prepared.len());
-        let mut reporters = Vec::with_capacity(prepared.len());
-        let mut error_sigs = Vec::with_capacity(prepared.len());
-        let mut envs = Vec::with_capacity(prepared.len());
-        let mut commits = Vec::with_capacity(prepared.len());
-        let mut branches = Vec::with_capacity(prepared.len());
-        let mut attempts = Vec::with_capacity(prepared.len());
-        let mut raws = Vec::with_capacity(prepared.len());
-        let mut latest: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
-
-        for (i, row) in prepared.iter_mut().enumerate() {
+        for row in &mut prepared.rows {
             if row.status == "failed" {
                 if let Some(sig) = row.evidence.cluster_signature.as_deref() {
                     if qset.contains(&(row.case_id, sig.to_string())) {
@@ -657,49 +691,27 @@ pub async fn ingest_bulk(
             if row.status == "passed" {
                 pass_cases.push(row.case_id);
             }
-            let id = Uuid::new_v4();
-            ids.push(id);
-            created_ats.push(base + ChronoDuration::microseconds((i as i64) + 1));
-            latest.insert(row.test_id, row.status.clone());
-            test_ids.push(row.test_id);
-            statuses.push(row.status.clone());
-            comments.push(row.comment.clone());
-            elapsed.push(row.elapsed_ms);
-            reporters.push(user.id);
-            error_sigs.push(row.evidence.error_signature.clone());
-            envs.push(row.evidence.env.clone());
-            commits.push(row.evidence.commit_sha.clone());
-            branches.push(row.evidence.branch.clone());
-            attempts.push(row.evidence.attempt);
-            raws.push(row.evidence.raw_failure.clone());
         }
 
+        let (records, ids, latest) = bulk_insert_json(&prepared.rows, user.id);
         sqlx::query(
             r#"
             INSERT INTO results (
                 id, test_id, status, comment, elapsed_ms, reporter_id,
                 error_signature, env, commit_sha, branch, attempt, raw_failure, created_at
             )
-            SELECT * FROM unnest(
-                $1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::int4[], $6::uuid[],
-                $7::text[], $8::text[], $9::text[], $10::text[], $11::int4[],
-                $12::jsonb[], $13::timestamptz[]
+            SELECT
+                x.id, x.test_id, x.status, x.comment, x.elapsed_ms, x.reporter_id,
+                x.error_signature, x.env, x.commit_sha, x.branch, x.attempt, x.raw_failure,
+                statement_timestamp() + (x.off * interval '1 microsecond')
+            FROM jsonb_to_recordset($1) AS x(
+                id uuid, test_id uuid, status text, comment text, elapsed_ms int4,
+                reporter_id uuid, error_signature text, env text, commit_sha text,
+                branch text, attempt int4, raw_failure jsonb, off int4
             )
             "#,
         )
-        .bind(&ids)
-        .bind(&test_ids)
-        .bind(&statuses)
-        .bind(&comments)
-        .bind(&elapsed)
-        .bind(&reporters)
-        .bind(&error_sigs)
-        .bind(&envs)
-        .bind(&commits)
-        .bind(&branches)
-        .bind(&attempts)
-        .bind(&raws)
-        .bind(&created_ats)
+        .bind(&records)
         .execute(&mut *tx)
         .await?;
 
@@ -718,12 +730,26 @@ pub async fn ingest_bulk(
         .await?;
 
         created_results = prepared
+            .rows
             .iter()
             .zip(ids.iter())
             .map(|(row, id)| CreatedResultRef {
                 index: i32::try_from(row.index).unwrap_or(i32::MAX),
                 result_id: *id,
                 key: row.key.clone(),
+            })
+            .collect();
+        event_payloads = prepared
+            .rows
+            .iter()
+            .zip(created_results.iter())
+            .map(|(row, created)| {
+                json!({
+                    "test_id": row.test_id,
+                    "result_id": created.result_id,
+                    "status": row.status,
+                    "run_id": run_id
+                })
             })
             .collect();
         pass_cases.sort_unstable();
@@ -738,12 +764,12 @@ pub async fn ingest_bulk(
     };
     let response = BulkIngestResponse {
         created: i32::try_from(created_results.len()).unwrap_or(i32::MAX),
-        matched: i32::try_from(matched).unwrap_or(i32::MAX),
-        unmatched,
-        errors,
+        matched: i32::try_from(prepared.matched).unwrap_or(i32::MAX),
+        unmatched: prepared.unmatched,
+        errors: prepared.errors,
         dry_run: false,
         r#match: body.r#match.clone(),
-        created_results: created_results.clone(),
+        created_results,
         quarantine_policy_enabled: policy_enabled,
         blocking_failures,
     };
@@ -752,32 +778,26 @@ pub async fn ingest_bulk(
     }
     tx.commit().await?;
 
-    for (row, created) in prepared.iter().zip(created_results.iter()) {
-        let payload = json!({
-            "test_id": row.test_id,
-            "result_id": created.result_id,
-            "status": row.status,
-            "run_id": run_id
-        });
+    for payload in &event_payloads {
         if state
             .run_events
             .send(RunEvent {
                 run_id,
                 kind: "result.created".into(),
-                payload,
+                payload: payload.clone(),
             })
             .is_err()
         {
             tracing::debug!(%run_id, "no run_events subscribers");
         }
     }
-    // One webhook fan-out for the batch (keeps ingest SQL O(1) in item count).
-    if !created_results.is_empty() {
+    enqueue_events_best_effort(&state.db, project_id, "result.created", &event_payloads).await;
+    if !event_payloads.is_empty() {
         enqueue_event_best_effort(
             &state.db,
             project_id,
             "run.updated",
-            json!({ "run_id": run_id, "created": created_results.len() }),
+            json!({ "run_id": run_id }),
         )
         .await;
     }

@@ -4,6 +4,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::extract::State as AxumState;
@@ -151,10 +152,23 @@ pub async fn mcp_post_raw(
 }
 
 pub fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<Body> {
-    let b = Request::builder()
+    auth_with(method, uri, token, body, None)
+}
+
+pub fn auth_with(
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Option<&str>,
+    idempotency_key: Option<&str>,
+) -> Request<Body> {
+    let mut b = Request::builder()
         .method(method)
         .uri(uri)
         .header("authorization", format!("Bearer {token}"));
+    if let Some(k) = idempotency_key {
+        b = b.header("idempotency-key", k);
+    }
     if let Some(body) = body {
         b.header("content-type", "application/json")
             .body(Body::from(body.to_string()))
@@ -367,58 +381,49 @@ pub async fn count(pool: &sqlx::PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
-static SQLX_CAPTURE: AtomicU64 = AtomicU64::new(0); // 0 = off, else accumulating
-static SQLX_COUNT: AtomicU64 = AtomicU64::new(0);
-static SQLX_LAYER: std::sync::Once = std::sync::Once::new();
-static SQL_LOG_POOL_GATE: Mutex<()> = Mutex::new(());
+pub async fn exec(pool: &sqlx::PgPool, sql: &str) {
+    sqlx::query(sql).execute(pool).await.unwrap();
+}
 
-struct SqlxCountLayer;
+pub fn backdate(path: &Path, age: Duration) {
+    std::fs::File::open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - age)
+        .unwrap();
+}
+
+struct SqlxCountLayer(Arc<AtomicU64>);
 
 impl<S> Layer<S> for SqlxCountLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-        if SQLX_CAPTURE.load(Ordering::Relaxed) == 0 {
-            return;
-        }
         if event.metadata().target().starts_with("sqlx::query") {
-            SQLX_COUNT.fetch_add(1, Ordering::Relaxed);
+            self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
 
-fn ensure_sqlx_layer() {
-    SQLX_LAYER.call_once(|| {
-        let subscriber = tracing_subscriber::registry().with(SqlxCountLayer).with(
-            tracing_subscriber::filter::filter_fn(|meta| meta.target().starts_with("sqlx::query")),
-        );
-        // Best-effort global install so pool worker threads share the layer.
-        if tracing::subscriber::set_global_default(subscriber).is_err() {
-            // Another subscriber already owns the global default.
-        }
-    });
-}
-
-/// Held for the whole body of a `db_test!(…, log_sql, …)` so only one logging pool
-/// can emit while another test is capturing counts.
-pub type SqlLogPoolGuard = std::sync::MutexGuard<'static, ()>;
-
-pub fn acquire_sql_log_pool_gate() -> SqlLogPoolGuard {
-    ensure_sqlx_layer();
-    SQL_LOG_POOL_GATE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Count sqlx statements while `f` runs. Use inside a `log_sql` db_test.
+/// Count sqlx statements while `f` runs. Use from `current_thread` tests with `set_default`.
 pub async fn with_sqlx_count<F, Fut, T>(f: F) -> (T, u64)
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = T>,
 {
-    ensure_sqlx_layer();
-    SQLX_COUNT.store(0, Ordering::SeqCst);
-    SQLX_CAPTURE.store(1, Ordering::SeqCst);
+    static LOG_TRACER: std::sync::Once = std::sync::Once::new();
+    LOG_TRACER.call_once(|| {
+        let _ = tracing_log::LogTracer::builder()
+            .with_max_level(log::LevelFilter::Debug)
+            .init();
+    });
+    let counter = Arc::new(AtomicU64::new(0));
+    let subscriber = tracing_subscriber::registry()
+        .with(SqlxCountLayer(counter.clone()))
+        .with(tracing_subscriber::filter::filter_fn(|meta| {
+            meta.target().starts_with("sqlx::query")
+        }));
+    let _guard = tracing::subscriber::set_default(subscriber);
     let out = f().await;
-    SQLX_CAPTURE.store(0, Ordering::SeqCst);
-    (out, SQLX_COUNT.load(Ordering::SeqCst))
+    (out, counter.load(Ordering::Relaxed))
 }

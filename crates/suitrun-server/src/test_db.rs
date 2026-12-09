@@ -15,15 +15,6 @@ pub struct TestDb {
 
 impl TestDb {
     pub async fn new() -> Self {
-        Self::create(false).await
-    }
-
-    /// Pool emits `sqlx::query` tracing events for `with_sqlx_count` tests.
-    pub async fn with_sql_log() -> Self {
-        Self::create(true).await
-    }
-
-    async fn create(log_statements: bool) -> Self {
         let admin_url = std::env::var("DATABASE_URL")
             .unwrap_or_else(|_| "postgres://suitrun:suitrun@127.0.0.1:5432/suitrun".into());
         let name = format!("suitrun_it_{}", Uuid::new_v4().simple());
@@ -32,10 +23,13 @@ impl TestDb {
             "test database name must be a safe identifier"
         );
 
+        let mut admin_opts =
+            PgConnectOptions::from_str(&admin_url).expect("parse admin database url");
+        admin_opts = admin_opts.log_statements(log::LevelFilter::Off);
         let admin = PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(10))
-            .connect(&admin_url)
+            .connect_with(admin_opts)
             .await
             .expect("connect to admin database; set DATABASE_URL to a superuser Postgres");
 
@@ -47,12 +41,8 @@ impl TestDb {
 
         let url = url_with_database(&admin_url, &name);
         let mut opts = PgConnectOptions::from_str(&url).expect("parse test database url");
-        // sqlx defaults to Info statement logs; only counting tests opt into Debug.
-        opts = opts.log_statements(if log_statements {
-            log::LevelFilter::Debug
-        } else {
-            log::LevelFilter::Off
-        });
+        // Statement logs feed current_thread `with_sqlx_count` via tracing-log.
+        opts = opts.log_statements(log::LevelFilter::Debug);
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(10))
@@ -77,10 +67,13 @@ impl TestDb {
 
     pub async fn cleanup(self) {
         self.pool.close().await;
+        let mut admin_opts =
+            PgConnectOptions::from_str(&self.admin_url).expect("parse admin database url");
+        admin_opts = admin_opts.log_statements(log::LevelFilter::Off);
         let admin = PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(10))
-            .connect(&self.admin_url)
+            .connect_with(admin_opts)
             .await
             .expect("reconnect admin database");
         let _ = sqlx::query(
@@ -109,27 +102,10 @@ fn url_with_database(url: &str, database: &str) -> String {
 
 macro_rules! db_test {
     ($name:ident, |$pool:ident, $dir:ident| $body:expr) => {
-        db_test!($name, false, |$pool, $dir| $body);
-    };
-    ($name:ident, log_sql, |$pool:ident, $dir:ident| $body:expr) => {
-        db_test!($name, true, |$pool, $dir| $body);
-    };
-    ($name:ident, $log_sql:expr, |$pool:ident, $dir:ident| $body:expr) => {
         #[tokio::test]
-        #[allow(clippy::await_holding_lock)]
         async fn $name() {
             use futures::FutureExt;
-            // Exclusive lock for statement-logging pools so captures stay isolated.
-            let _sql_log_gate = if $log_sql {
-                Some($crate::test_support::acquire_sql_log_pool_gate())
-            } else {
-                None
-            };
-            let db = if $log_sql {
-                $crate::test_db::TestDb::with_sql_log().await
-            } else {
-                $crate::test_db::TestDb::new().await
-            };
+            let db = $crate::test_db::TestDb::new().await;
             let $pool = db.pool.clone();
             let $dir = db.attachment_dir.clone();
             let result = std::panic::AssertUnwindSafe(async move { $body })
