@@ -122,14 +122,13 @@ pub async fn bootstrap_admin(state: &AppState) -> AppResult<()> {
     }
 
     let password_hash = hash_password(&state.config.bootstrap_admin_password)?;
-    let email = state.config.bootstrap_admin_email.to_ascii_lowercase();
     sqlx::query(
         r#"
         INSERT INTO users (email, display_name, password_hash, global_role_id, auth_provider)
-        VALUES ($1, 'Admin', $2, '00000000-0000-4000-8000-000000000001', 'local')
+        VALUES (lower($1), 'Admin', $2, '00000000-0000-4000-8000-000000000001', 'local')
         "#,
     )
-    .bind(&email)
+    .bind(&state.config.bootstrap_admin_email)
     .bind(password_hash)
     .execute(&state.db)
     .await?;

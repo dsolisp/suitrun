@@ -64,13 +64,14 @@ fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
             s[7] as u8,
         ));
     }
-    // NAT64 64:ff9b:1::/48 — IPv4 in bits 48–79 (RFC 6052).
+    // NAT64 64:ff9b:1::/48 — RFC 6052: o0–o1 in s[3], u (zero) is high byte of s[4],
+    // o2 = low byte of s[4], o3 = high byte of s[5].
     if s[0] == 0x64 && s[1] == 0xff9b && s[2] == 0x1 {
         return Some(Ipv4Addr::new(
             (s[3] >> 8) as u8,
             s[3] as u8,
-            (s[4] >> 8) as u8,
-            s[4] as u8,
+            (s[4] & 0xff) as u8,
+            (s[5] >> 8) as u8,
         ));
     }
     // 6to4 2002::/16
@@ -174,6 +175,16 @@ pub fn validate_webhook_url(raw: &str) -> AppResult<url::Url> {
     Ok(url)
 }
 
+/// Pin every validated address so connect cannot rebind after DNS.
+fn pin_addrs(
+    builder: reqwest::ClientBuilder,
+    host: &str,
+    addrs: &[SocketAddr],
+) -> Result<reqwest::ClientBuilder, JobError> {
+    validate_resolved(addrs).map_err(JobError::permanent)?;
+    Ok(builder.resolve_to_addrs(host, addrs))
+}
+
 /// Resolve once, reject private answers, pin every checked IP so connect cannot rebind.
 async fn pinned_delivery_client(url: &url::Url) -> Result<reqwest::Client, JobError> {
     let mut builder = delivery_http_builder();
@@ -184,13 +195,23 @@ async fn pinned_delivery_client(url: &url::Url) -> Result<reqwest::Client, JobEr
             .await
             .map_err(|e| JobError::retry(format!("dns lookup failed: {e}")))?
             .collect();
-        validate_resolved(&addrs).map_err(JobError::permanent)?;
-        builder = builder.resolve_to_addrs(host, &addrs);
+        builder = pin_addrs(builder, host, &addrs)?;
     }
 
     builder
         .build()
         .map_err(|e| JobError::retry(format!("http client: {e}")))
+}
+
+fn classify_delivery_status(status: reqwest::StatusCode) -> Result<(), JobError> {
+    let code = i32::from(status.as_u16());
+    if status.is_success() {
+        Ok(())
+    } else if status.is_redirection() {
+        Err(JobError::permanent(format!("HTTP redirect {code}")))
+    } else {
+        Err(JobError::retry(format!("HTTP {code}")))
+    }
 }
 
 fn delivery_body(event: &str, payload: Value) -> Value {
@@ -362,16 +383,7 @@ async fn attempt_delivery(
     {
         Ok(resp) => {
             let code = i32::from(resp.status().as_u16());
-            if resp.status().is_success() {
-                (Ok(()), Some(code))
-            } else if resp.status().is_redirection() {
-                (
-                    Err(JobError::permanent(format!("HTTP redirect {code}"))),
-                    Some(code),
-                )
-            } else {
-                (Err(JobError::retry(format!("HTTP {code}"))), Some(code))
-            }
+            (classify_delivery_status(resp.status()), Some(code))
         }
         Err(e) => (Err(JobError::retry(e.to_string())), None),
     }
@@ -430,8 +442,9 @@ mod tests {
             // NAT64 64:ff9b::/96
             ("64:ff9b::7f00:1", true),
             ("64:ff9b::a00:1", true),
-            // NAT64 64:ff9b:1::/48
-            ("64:ff9b:1:7f00:1::", true),
+            // NAT64 64:ff9b:1::/48 (RFC 6052 layout)
+            ("64:ff9b:1:7f00:0:100::", true),
+            ("64:ff9b:1:a9fe:a9:fe00::", true),
             // 6to4 2002::/16
             ("2002:7f00:1::", true),
             ("2002:0a00:0001::", true),
@@ -529,6 +542,22 @@ mod tests {
             .unwrap();
         assert!(resp.status().is_redirection(), "{}", resp.status());
         assert!(!hit.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn pin_addrs_succeeds_with_public_stub() {
+        let addr: SocketAddr = "8.8.8.8:443".parse().unwrap();
+        let builder = pin_addrs(delivery_http_builder(), "hooks.test", &[addr]).unwrap();
+        assert!(builder.build().is_ok());
+    }
+
+    #[test]
+    fn redirect_status_is_permanent_job_error() {
+        let err = classify_delivery_status(reqwest::StatusCode::TEMPORARY_REDIRECT).unwrap_err();
+        assert!(matches!(err, JobError::Permanent(_)), "{err:?}");
+        assert!(classify_delivery_status(reqwest::StatusCode::OK).is_ok());
+        let retry = classify_delivery_status(reqwest::StatusCode::BAD_GATEWAY).unwrap_err();
+        assert!(matches!(retry, JobError::Retryable(_)), "{retry:?}");
     }
 
     #[tokio::test]

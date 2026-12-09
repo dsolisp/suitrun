@@ -28,6 +28,8 @@ The override keeps `db`, `app`, and `worker` from `docker-compose.yml`, stops pu
 
 If an older image ran as root and `suitrun_attachments` is still root-owned, fix once: `docker compose run --rm --user root --entrypoint chown app -R suitrun:suitrun /data/attachments`.
 
+Migration `20260101000016` adds a unique index on `lower(email)`. If startup fails with `users has case-duplicate emails`, find them with `SELECT lower(email), count(*) FROM users GROUP BY 1 HAVING count(*) > 1`, merge or rename the extras, then restart.
+
 `POSTGRES_PASSWORD` only applies when Postgres initializes an empty data volume. If you already ran the dev stack, `suitrun_pg` still has password `suitrun`—start with a fresh volume, or run `ALTER USER suitrun PASSWORD '…';` before switching.
 
 Compose uses `pgvector/pgvector:0.8.7-pg16` (Debian/glibc). Older local stacks used `postgres:16-alpine` (musl). Reusing an existing `suitrun_pg` volume across that switch can leave text indexes with the wrong collation. After the first start on the new image, run `REINDEX DATABASE suitrun;` once, or recreate the volume.

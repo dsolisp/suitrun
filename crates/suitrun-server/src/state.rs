@@ -22,8 +22,8 @@ pub struct RunEvent {
     pub payload: serde_json::Value,
 }
 
-pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-pub const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Shared outbound HTTP builder (AI labeling, embeddings). Timeouts required; issue #33.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
