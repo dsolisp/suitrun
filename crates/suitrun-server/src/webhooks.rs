@@ -1,5 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr};
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -12,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     jobs::{self, job_transition, JobContext, JobError},
-    state::AppState,
+    state::{self, AppState},
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -33,32 +32,114 @@ pub fn sign_payload(secret: &str, body: &[u8]) -> String {
 }
 
 fn is_blocked_v4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
     v4.is_loopback()
         || v4.is_private()
         || v4.is_link_local()
         || v4.is_unspecified()
         || v4.is_broadcast()
+        || v4.is_multicast()
+        // CGNAT 100.64.0.0/10
+        || (o[0] == 100 && o[1] >= 64 && o[1] <= 127)
+        // IETF protocol assignments 192.0.0.0/24
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        // Benchmarking 198.18.0.0/15
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        // Reserved 240.0.0.0/4
+        || o[0] >= 240
+}
+
+/// Extract IPv4 embedded in mapped, compatible, NAT64, 6to4, or SIIT forms.
+fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    if let Some(v4) = v6.to_ipv4() {
+        return Some(v4);
+    }
+    let s = v6.segments();
+    // NAT64 well-known prefix 64:ff9b::/96
+    if s[0] == 0x64 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        return Some(Ipv4Addr::new(
+            (s[6] >> 8) as u8,
+            s[6] as u8,
+            (s[7] >> 8) as u8,
+            s[7] as u8,
+        ));
+    }
+    // NAT64 64:ff9b:1::/48 — IPv4 in bits 48–79 (RFC 6052).
+    if s[0] == 0x64 && s[1] == 0xff9b && s[2] == 0x1 {
+        return Some(Ipv4Addr::new(
+            (s[3] >> 8) as u8,
+            s[3] as u8,
+            (s[4] >> 8) as u8,
+            s[4] as u8,
+        ));
+    }
+    // 6to4 2002::/16
+    if s[0] == 0x2002 {
+        return Some(Ipv4Addr::new(
+            (s[1] >> 8) as u8,
+            s[1] as u8,
+            (s[2] >> 8) as u8,
+            s[2] as u8,
+        ));
+    }
+    // SIIT IPv4-translated ::ffff:0:0:0/96
+    if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0xffff && s[5] == 0 {
+        return Some(Ipv4Addr::new(
+            (s[6] >> 8) as u8,
+            s[6] as u8,
+            (s[7] >> 8) as u8,
+            s[7] as u8,
+        ));
+    }
+    None
 }
 
 fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_blocked_v4(v4),
         IpAddr::V6(v6) => {
-            // Native IPv6 first: ::1 is also IPv4-compatible (::0.0.0.1) via to_ipv4().
+            // ::1 before to_ipv4(): it is also IPv4-compatible (::0.0.0.1).
             if v6.is_loopback()
                 || v6.is_unique_local()
                 || v6.is_unicast_link_local()
                 || v6.is_unspecified()
+                || v6.is_multicast()
             {
                 return true;
             }
-            // ::ffff:a.b.c.d and other embedded IPv4 forms count as their IPv4 address.
-            if let Some(v4) = v6.to_ipv4() {
+            let s = v6.segments();
+            // Deprecated site-local fec0::/10
+            if s[0] & 0xffc0 == 0xfec0 {
+                return true;
+            }
+            if let Some(v4) = embedded_ipv4(v6) {
                 return is_blocked_v4(v4);
             }
             false
         }
     }
+}
+
+fn validate_resolved(addrs: &[SocketAddr]) -> Result<(), String> {
+    if addrs.is_empty() {
+        return Err("webhook host resolved to no addresses".into());
+    }
+    for addr in addrs {
+        if is_blocked_ip(addr.ip()) {
+            return Err(format!(
+                "webhook host resolves to a private or loopback address ({})",
+                addr.ip()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Base delivery client: shared timeouts, no redirects, no HTTP(S)_PROXY bypass.
+fn delivery_http_builder() -> reqwest::ClientBuilder {
+    state::http_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
 }
 
 fn reject_blocked_host(url: &url::Url) -> Result<(), String> {
@@ -93,13 +174,9 @@ pub fn validate_webhook_url(raw: &str) -> AppResult<url::Url> {
     Ok(url)
 }
 
-/// Resolve once, reject private answers, pin the checked IP so connect cannot rebind.
+/// Resolve once, reject private answers, pin every checked IP so connect cannot rebind.
 async fn pinned_delivery_client(url: &url::Url) -> Result<reqwest::Client, JobError> {
-    crate::tls::ensure_crypto_provider();
-    let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(3))
-        .redirect(reqwest::redirect::Policy::none());
+    let mut builder = delivery_http_builder();
 
     if let Some(Host::Domain(host)) = url.host() {
         let port = url.port_or_known_default().unwrap_or(80);
@@ -107,18 +184,8 @@ async fn pinned_delivery_client(url: &url::Url) -> Result<reqwest::Client, JobEr
             .await
             .map_err(|e| JobError::retry(format!("dns lookup failed: {e}")))?
             .collect();
-        if addrs.is_empty() {
-            return Err(JobError::permanent("webhook host resolved to no addresses"));
-        }
-        for addr in &addrs {
-            if is_blocked_ip(addr.ip()) {
-                return Err(JobError::permanent(format!(
-                    "webhook host resolves to a private or loopback address ({})",
-                    addr.ip()
-                )));
-            }
-        }
-        builder = builder.resolve(host, addrs[0]);
+        validate_resolved(&addrs).map_err(JobError::permanent)?;
+        builder = builder.resolve_to_addrs(host, &addrs);
     }
 
     builder
@@ -297,6 +364,11 @@ async fn attempt_delivery(
             let code = i32::from(resp.status().as_u16());
             if resp.status().is_success() {
                 (Ok(()), Some(code))
+            } else if resp.status().is_redirection() {
+                (
+                    Err(JobError::permanent(format!("HTTP redirect {code}"))),
+                    Some(code),
+                )
             } else {
                 (Err(JobError::retry(format!("HTTP {code}"))), Some(code))
             }
@@ -348,19 +420,50 @@ mod tests {
     }
 
     #[test]
-    fn blocks_mapped_and_embedded_ipv4() {
-        for raw in [
-            "::ffff:127.0.0.1",
-            "::ffff:10.0.0.1",
-            "::ffff:169.254.169.254",
-            "::ffff:192.168.0.1",
-            "::127.0.0.1",
-        ] {
+    fn blocks_ssrf_special_ranges() {
+        let cases = [
+            // mapped / compatible
+            ("::ffff:127.0.0.1", true),
+            ("::ffff:10.0.0.1", true),
+            ("::ffff:169.254.169.254", true),
+            ("::127.0.0.1", true),
+            // NAT64 64:ff9b::/96
+            ("64:ff9b::7f00:1", true),
+            ("64:ff9b::a00:1", true),
+            // NAT64 64:ff9b:1::/48
+            ("64:ff9b:1:7f00:1::", true),
+            // 6to4 2002::/16
+            ("2002:7f00:1::", true),
+            ("2002:0a00:0001::", true),
+            // SIIT ::ffff:0:0:0/96
+            ("::ffff:0:7f00:1", true),
+            // site-local + multicast
+            ("fec0::1", true),
+            ("ff02::1", true),
+            // extra IPv4 ranges
+            ("100.64.0.1", true),
+            ("192.0.0.1", true),
+            ("198.18.0.1", true),
+            ("224.0.0.1", true),
+            ("240.0.0.1", true),
+            // public
+            ("8.8.8.8", false),
+            ("2001:4860:4860::8888", false),
+        ];
+        for (raw, blocked) in cases {
             let ip: IpAddr = raw.parse().unwrap();
-            assert!(is_blocked_ip(ip), "{raw}");
+            assert_eq!(is_blocked_ip(ip), blocked, "{raw}");
         }
-        assert!(!is_blocked_ip("8.8.8.8".parse().unwrap()));
-        assert!(!is_blocked_ip("2001:4860:4860::8888".parse().unwrap()));
+    }
+
+    #[test]
+    fn validate_resolved_rejects_private_and_mixed() {
+        let private: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let public: SocketAddr = "8.8.8.8:443".parse().unwrap();
+        assert!(validate_resolved(&[private]).is_err());
+        assert!(validate_resolved(&[public, private]).is_err());
+        assert!(validate_resolved(&[public]).is_ok());
+        assert!(validate_resolved(&[]).is_err());
     }
 
     #[test]
@@ -374,6 +477,7 @@ mod tests {
             "http://[::1]/hook",
             "http://[::ffff:127.0.0.1]/hook",
             "http://[::ffff:169.254.169.254]/latest",
+            "http://[64:ff9b::7f00:1]/hook",
             "ftp://example.com/hook",
             "not-a-url",
         ] {
@@ -388,7 +492,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delivery_client_does_not_follow_redirect_to_loopback() {
+    async fn delivery_builder_does_not_follow_redirect_to_loopback() {
         let hit = Arc::new(AtomicBool::new(false));
         let hit_priv = hit.clone();
         let private = Router::new().route(
@@ -417,12 +521,7 @@ mod tests {
         let pub_addr = pub_listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(pub_listener, public).await.unwrap() });
 
-        crate::tls::ensure_crypto_provider();
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
+        let client = delivery_http_builder().build().unwrap();
         let resp = client
             .post(format!("http://{pub_addr}/hook"))
             .send()
@@ -443,6 +542,26 @@ mod tests {
             msg.contains("private") || msg.contains("loopback"),
             "{err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn pinned_client_connects_to_resolved_addrs() {
+        let app = Router::new().route("/ok", get(|| async { "ok" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = delivery_http_builder()
+            .resolve_to_addrs("hooks.test", &[addr])
+            .build()
+            .unwrap();
+        let resp = client
+            .get("http://hooks.test/ok")
+            .send()
+            .await
+            .expect("connect via pinned resolve");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(resp.text().await.unwrap(), "ok");
     }
 
     async fn seed_webhook(pool: &sqlx::PgPool, url: &str, events: &[&str]) -> Uuid {

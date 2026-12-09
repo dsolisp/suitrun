@@ -11,5 +11,6 @@
       "onAutoForward": "openBrowser"
     }
   },
-  "postStartCommand": "docker compose up -d --build"
+  "postCreateCommand": "docker compose build",
+  "postStartCommand": "docker compose up -d"
 }

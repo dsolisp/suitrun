@@ -350,7 +350,7 @@ async fn create_oidc_user(
         RETURNING id
         "#,
     )
-    .bind(email)
+    .bind(email.to_ascii_lowercase())
     .bind(display_name)
     .bind(DEFAULT_OIDC_ROLE_ID)
     .bind(issuer)

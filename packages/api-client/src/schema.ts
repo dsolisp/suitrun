@@ -303,7 +303,7 @@ export interface components {
       env?: string | null;
       /** @description Optional fingerprint. Clustering fills this later when omitted. */
       error_signature?: string | null;
-      raw_failure?: null | components["schemas"]["RawFailure"];
+      raw_failure?: components["schemas"]["RawFailure"] | null;
       status: string;
       /** Format: uuid */
       test_id?: string | null;
@@ -417,10 +417,10 @@ export interface components {
     ClusterDetail: {
       artifacts: components["schemas"]["ClusterArtifactRef"][];
       cluster: components["schemas"]["ClusterRecord"];
-      defect?: null | components["schemas"]["ClusterDefect"];
-      defect_suggestion?: null | components["schemas"]["ClusterDefectSuggestion"];
+      defect?: components["schemas"]["ClusterDefect"] | null;
+      defect_suggestion?: components["schemas"]["ClusterDefectSuggestion"] | null;
       members: components["schemas"]["ClusterMemberRecord"][];
-      quarantine?: null | components["schemas"]["QuarantineSuggestion"];
+      quarantine?: components["schemas"]["QuarantineSuggestion"] | null;
       /** @description Active human-approved quarantine entries for this cluster's cases/signature. */
       quarantines: components["schemas"]["QuarantineRecord"][];
     };
@@ -430,18 +430,18 @@ export interface components {
       case_title: string;
       error_signature?: string | null;
       external_key: string;
-      raw_failure?: null | components["schemas"]["RawFailure"];
+      raw_failure?: components["schemas"]["RawFailure"] | null;
       /** Format: uuid */
       result_id: string;
       status: string;
       /** Format: uuid */
       test_id: string;
-      visual?: null | components["schemas"]["VisualTriage"];
+      visual?: components["schemas"]["VisualTriage"] | null;
     };
     ClusterRecord: {
       /** Format: date-time */
       created_at: string;
-      effective_label?: null | components["schemas"]["Label"];
+      effective_label?: components["schemas"]["Label"] | null;
       /** @description Data-only flake summary. Never gates CI. */
       flake_stats: components["schemas"]["FlakeStats"];
       /** Format: uuid */
@@ -451,7 +451,7 @@ export interface components {
       label_evidence?: string[] | null;
       label_model?: string | null;
       label_rationale?: string | null;
-      label_source?: null | components["schemas"]["LabelSource"];
+      label_source?: components["schemas"]["LabelSource"] | null;
       /** @description `labeled`, `pending`, or `shadow` (model-only prediction hidden from default). */
       label_status: components["schemas"]["LabelStatus"];
       /** Format: uuid */
@@ -464,7 +464,7 @@ export interface components {
       signature: string;
       /** Format: int32 */
       size: number;
-      suggested_action?: null | components["schemas"]["SuggestedAction"];
+      suggested_action?: components["schemas"]["SuggestedAction"] | null;
     };
     ConfigGroup: {
       /** Format: uuid */
@@ -580,7 +580,7 @@ export interface components {
       env?: string | null;
       /** @description Optional fingerprint. Clustering fills this later when omitted. */
       error_signature?: string | null;
-      raw_failure?: null | components["schemas"]["RawFailure"];
+      raw_failure?: components["schemas"]["RawFailure"] | null;
       status: string;
     };
     CreateRun: {
@@ -864,7 +864,7 @@ export interface components {
       items: ({
           /** Format: date-time */
           created_at: string;
-          effective_label?: null | components["schemas"]["Label"];
+          effective_label?: components["schemas"]["Label"] | null;
           /** @description Data-only flake summary. Never gates CI. */
           flake_stats: components["schemas"]["FlakeStats"];
           /** Format: uuid */
@@ -874,7 +874,7 @@ export interface components {
           label_evidence?: string[] | null;
           label_model?: string | null;
           label_rationale?: string | null;
-          label_source?: null | components["schemas"]["LabelSource"];
+          label_source?: components["schemas"]["LabelSource"] | null;
           /** @description `labeled`, `pending`, or `shadow` (model-only prediction hidden from default). */
           label_status: components["schemas"]["LabelStatus"];
           /** Format: uuid */
@@ -887,7 +887,7 @@ export interface components {
           signature: string;
           /** Format: int32 */
           size: number;
-          suggested_action?: null | components["schemas"]["SuggestedAction"];
+          suggested_action?: components["schemas"]["SuggestedAction"] | null;
         })[];
       /** Format: int64 */
       limit: number;
@@ -1228,7 +1228,7 @@ export interface components {
       run_id?: string | null;
     };
     RecommendResult: {
-      recall?: null | components["schemas"]["Recall"];
+      recall?: components["schemas"]["Recall"] | null;
       recommendations: components["schemas"]["Recommendation"][];
       risk_notes: string[];
     };
@@ -1292,13 +1292,13 @@ export interface components {
       error_signature?: string | null;
       /** Format: uuid */
       id: string;
-      raw_failure?: null | components["schemas"]["RawFailure"];
+      raw_failure?: components["schemas"]["RawFailure"] | null;
       /** Format: uuid */
       reporter_id?: string | null;
       status: string;
       /** Format: uuid */
       test_id: string;
-      visual?: null | components["schemas"]["VisualTriage"];
+      visual?: components["schemas"]["VisualTriage"] | null;
     };
     Run: {
       build_label: string;
@@ -1448,12 +1448,12 @@ export interface components {
     VisualTriage: {
       /** Format: double */
       diff_ratio: number;
-      effective_verdict?: null | components["schemas"]["VisualVerdict"];
+      effective_verdict?: components["schemas"]["VisualVerdict"] | null;
       model?: string | null;
       model_rationale: string;
-      model_verdict?: null | components["schemas"]["VisualVerdict"];
+      model_verdict?: components["schemas"]["VisualVerdict"] | null;
       override_rationale: string;
-      override_verdict?: null | components["schemas"]["VisualVerdict"];
+      override_verdict?: components["schemas"]["VisualVerdict"] | null;
     };
     /** @enum {string} */
     VisualVerdict: "no_change" | "regression" | "noise";

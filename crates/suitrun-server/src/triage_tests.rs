@@ -242,12 +242,12 @@ db_test!(
         assert_eq!(kept_id, cluster_id);
 
         let orphan: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM result_clusters WHERE run_id = $1 AND signature = 'orphan-signature'",
-    )
-    .bind(run)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+            "SELECT count(*) FROM result_clusters WHERE run_id = $1 AND signature = 'orphan-signature'",
+        )
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(orphan, 0);
 
         let label: String = sqlx::query_scalar(
@@ -268,13 +268,13 @@ db_test!(
         assert_eq!(defect_url, "https://bugs.example/keep");
 
         let quarantine: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM cluster_quarantine_suggestions WHERE cluster_id = $1 AND reason = $2",
-    )
-    .bind(cluster_id)
-    .bind("keep quarantine")
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+            "SELECT count(*) FROM cluster_quarantine_suggestions WHERE cluster_id = $1 AND reason = $2",
+        )
+        .bind(cluster_id)
+        .bind("keep quarantine")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(quarantine, 1);
     }
 );

@@ -28,7 +28,7 @@
 
 ## Quick start
 
-**Try it in the browser (no local Docker):** open a [Codespace](https://codespaces.new/dsolisp/suitrun). The devcontainer runs `docker compose up -d --build` (db, app, worker) and forwards port **8080**. Sign in with `admin@suitrun.local` / `adminadmin`.
+**Try it in the browser (no local Docker):** open a [Codespace](https://codespaces.new/dsolisp/suitrun). The first create builds the image (a few minutes); later starts only run `docker compose up -d` (db, app, worker) and forward port **8080**. Sign in with `admin@suitrun.local` / `adminadmin`.
 
 ```bash
 docker compose up --build

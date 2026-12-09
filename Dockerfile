@@ -11,7 +11,7 @@ COPY apps/web apps/web
 COPY packages/api-client packages/api-client
 RUN npm run build -w suitrun-web
 
-FROM rust:1.88-bookworm AS builder
+FROM rust:1.89-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates
@@ -26,7 +26,7 @@ WORKDIR /app
 COPY --from=builder /src/target/release/suitrun /usr/local/bin/suitrun
 COPY --from=builder /src/target/release/suitrun-cli /usr/local/bin/suitrun-cli
 COPY --from=web /src/apps/web/dist /app/web
-RUN mkdir -p /data/attachments && chown -R suitrun:suitrun /app /data/attachments
+RUN mkdir -p /data/attachments && chown -R suitrun:suitrun /data/attachments
 ENV SUITRUN_WEB_DIST=/app/web
 ENV SUITRUN_ATTACHMENT_DIR=/data/attachments
 USER suitrun

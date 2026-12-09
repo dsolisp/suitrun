@@ -61,7 +61,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const acceptSession = useCallback((tokenValue: string) => {
     localStorage.setItem('suitrun.token', tokenValue)
-    localStorage.removeItem('suitrun.csrf')
     setToken(tokenValue)
   }, [])
 
@@ -73,7 +72,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     localStorage.removeItem('suitrun.token')
-    localStorage.removeItem('suitrun.csrf')
     setToken(null)
     setUser(null)
   }, [])

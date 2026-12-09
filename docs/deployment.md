@@ -26,6 +26,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
 
 The override keeps `db`, `app`, and `worker` from `docker-compose.yml`, stops publishing Postgres/`app` ports on the host, and adds Caddy on 80/443. The **worker** service must stay running: closing a run enqueues triage jobs that only the worker claims.
 
+If an older image ran as root and `suitrun_attachments` is still root-owned, fix once: `docker compose run --rm --user root --entrypoint chown app -R suitrun:suitrun /data/attachments`.
+
 `POSTGRES_PASSWORD` only applies when Postgres initializes an empty data volume. If you already ran the dev stack, `suitrun_pg` still has password `suitrun`—start with a fresh volume, or run `ALTER USER suitrun PASSWORD '…';` before switching.
 
 Compose uses `pgvector/pgvector:0.8.7-pg16` (Debian/glibc). Older local stacks used `postgres:16-alpine` (musl). Reusing an existing `suitrun_pg` volume across that switch can leave text indexes with the wrong collation. After the first start on the new image, run `REINDEX DATABASE suitrun;` once, or recreate the volume.
