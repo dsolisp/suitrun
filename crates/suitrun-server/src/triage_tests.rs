@@ -5,8 +5,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::jobs;
+use crate::labeling::{self, Label};
 use crate::state;
-use crate::test_support::{auth, boot, send};
+use crate::test_support::{auth, boot, seed_failed_run, send};
+use crate::triage;
 
 db_test!(
     triage_clusters_flake_redacts_and_is_idempotent,
@@ -172,5 +174,107 @@ db_test!(
             .await
             .unwrap();
         assert_eq!(n, arr.len() as i64);
+    }
+);
+
+db_test!(
+    retriage_preserves_human_labels_defects_quarantine,
+    |pool, dir| {
+        let (state, app, token) = boot(pool.clone(), &dir, Default::default()).await;
+        let run = seed_failed_run(&app, &token).await;
+        triage::triage_run(&pool, run).await.unwrap();
+
+        let cluster_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
+                .bind(run)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let project_id: Uuid = sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind("admin@suitrun.local")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        labeling::override_label(&pool, cluster_id, admin, Label::ProductBug, "keep me")
+            .await
+            .unwrap();
+        let (st, defect) = send(
+            &app,
+            auth(
+                "POST",
+                &format!("/clusters/{cluster_id}/defects"),
+                &token,
+                Some(r#"{"url":"https://bugs.example/keep","title":"kept"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{defect}");
+        crate::api::runs::suggest_quarantine(&state, admin, cluster_id, "keep quarantine")
+            .await
+            .unwrap();
+
+        // Orphan signature must disappear on re-triage without touching the live cluster.
+        sqlx::query(
+            r#"
+        INSERT INTO result_clusters (run_id, project_id, signature, size, representative_text)
+        VALUES ($1, $2, 'orphan-signature', 0, 'gone')
+        "#,
+        )
+        .bind(run)
+        .bind(project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        triage::triage_run(&pool, run).await.unwrap();
+
+        let kept_id: Uuid = sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept_id, cluster_id);
+
+        let orphan: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM result_clusters WHERE run_id = $1 AND signature = 'orphan-signature'",
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+        assert_eq!(orphan, 0);
+
+        let label: String = sqlx::query_scalar(
+            "SELECT label FROM cluster_labels WHERE cluster_id = $1 AND source = 'human'",
+        )
+        .bind(cluster_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(label, "product_bug");
+
+        let defect_url: String =
+            sqlx::query_scalar("SELECT url FROM result_defects WHERE cluster_id = $1")
+                .bind(cluster_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(defect_url, "https://bugs.example/keep");
+
+        let quarantine: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cluster_quarantine_suggestions WHERE cluster_id = $1 AND reason = $2",
+    )
+    .bind(cluster_id)
+    .bind("keep quarantine")
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+        assert_eq!(quarantine, 1);
     }
 );
