@@ -25,7 +25,6 @@ jobs:
       DATABASE_URL: postgres://suitrun:suitrun@localhost:5432/suitrun
       SUITRUN_ENV: test
       SUITRUN_BIND: 127.0.0.1:8080
-      SUITRUN_JWT_SECRET: ci-action-secret
       SUITRUN_ATTACHMENT_DIR: /tmp/suitrun-attachments
       SUITRUN_ADMIN_EMAIL: admin@suitrun.local
       SUITRUN_ADMIN_PASSWORD: adminadmin

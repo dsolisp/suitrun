@@ -71,9 +71,6 @@ export interface paths {
     get: operations["list_configurations"];
     post: operations["create_configuration"];
   };
-  "/api/v1/docs/saml": {
-    get: operations["saml_docs"];
-  };
   "/api/v1/folders/{id}": {
     put: operations["update_folder"];
     delete: operations["delete_folder"];
@@ -713,7 +710,6 @@ export interface components {
       password: string;
     };
     LoginResponse: {
-      csrf_token: string;
       token: string;
       user: components["schemas"]["AuthUser"];
     };
@@ -2012,14 +2008,6 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["ConfigurationCreated"];
         };
-      };
-    };
-  };
-  saml_docs: {
-    responses: {
-      /** @description SAML docs stub JSON */
-      200: {
-        content: never;
       };
     };
   };

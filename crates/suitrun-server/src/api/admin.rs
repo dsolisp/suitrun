@@ -223,15 +223,6 @@ pub(crate) async fn oidc_status(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-#[utoipa::path(get, path = "/api/v1/docs/saml", tag = "integrations", responses((status = 200, description = "SAML docs stub JSON")))]
-pub(crate) async fn saml_docs() -> Json<Value> {
-    Json(json!({
-        "status": "planned",
-        "docs": "https://docs.suitrun.dev/integrations/saml",
-        "message": "SAML SSO is documented; enable via enterprise config when available."
-    }))
-}
-
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct AiDraftRequest {
     pub title: String,

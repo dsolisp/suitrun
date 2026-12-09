@@ -233,9 +233,8 @@ pub async fn oidc_callback(
 
 fn session_redirect_url(public_url: &str, session: &LoginResponse) -> String {
     format!(
-        "{public_url}/login#token={}&csrf_token={}",
+        "{public_url}/login#token={}",
         urlencoding_encode(&session.token),
-        urlencoding_encode(&session.csrf_token),
     )
 }
 

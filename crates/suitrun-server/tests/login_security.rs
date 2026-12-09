@@ -18,7 +18,6 @@ fn test_config() -> Config {
     Config {
         database_url: "postgres://unused".into(),
         bind_addr: "127.0.0.1:0".into(),
-        jwt_secret: "test-secret".into(),
         attachment_dir: dir,
         web_dist: None,
         public_url: None,
@@ -64,4 +63,31 @@ async fn login_rate_limit_returns_429(pool: PgPool) {
         assert_eq!(code, StatusCode::UNAUTHORIZED, "unexpected {code}");
     }
     assert!(saw_429, "expected HTTP 429 after repeated failed logins");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn login_email_is_case_insensitive(pool: PgPool) {
+    let state = AppState::new(pool, test_config());
+    auth::bootstrap_admin(&state).await.unwrap();
+    let app = api::router(state);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"email":"Admin@Suitrun.Local","password":"adminadmin"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["user"]["email"], "admin@suitrun.local");
+    assert!(v["token"].as_str().is_some_and(|t| !t.is_empty()));
+    assert!(v.get("csrf_token").is_none());
 }

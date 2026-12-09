@@ -1176,19 +1176,6 @@
         ]
       }
     },
-    "/api/v1/docs/saml": {
-      "get": {
-        "tags": [
-          "integrations"
-        ],
-        "operationId": "saml_docs",
-        "responses": {
-          "200": {
-            "description": "SAML docs stub JSON"
-          }
-        }
-      }
-    },
     "/api/v1/folders/{id}": {
       "put": {
         "tags": [
@@ -5598,13 +5585,9 @@
         "type": "object",
         "required": [
           "user",
-          "token",
-          "csrf_token"
+          "token"
         ],
         "properties": {
-          "csrf_token": {
-            "type": "string"
-          },
           "token": {
             "type": "string"
           },

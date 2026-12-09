@@ -175,10 +175,15 @@ fn with_mcp(state: AppState, api: Router<AppState>) -> Router {
 
 /// HTTP API used by tests (login is not rate-limited).
 pub fn router(state: AppState) -> Router {
-    with_mcp(state, routes().route("/auth/login", post(auth_login)))
+    with_mcp(
+        state,
+        routes()
+            .route("/auth/login", post(auth_login))
+            .route("/auth/oidc/login", get(crate::oidc::oidc_login)),
+    )
 }
 
-/// Production API: login is rate-limited per client IP (`tower_governor`).
+/// Production API: password and OIDC login are rate-limited per client IP.
 pub fn serve_router(state: AppState) -> Router {
     use std::sync::Arc;
     use tower_governor::{
@@ -195,10 +200,15 @@ pub fn serve_router(state: AppState) -> Router {
     );
     with_mcp(
         state,
-        routes().route(
-            "/auth/login",
-            post(auth_login).layer(GovernorLayer::new(limiter)),
-        ),
+        routes()
+            .route(
+                "/auth/login",
+                post(auth_login).layer(GovernorLayer::new(limiter.clone())),
+            )
+            .route(
+                "/auth/oidc/login",
+                get(crate::oidc::oidc_login).layer(GovernorLayer::new(limiter)),
+            ),
     )
 }
 
@@ -260,7 +270,6 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/imports/testlink-xml",
         "/imports/testrail-csv",
         "/integrations/oidc",
-        "/docs/saml",
         "/ai/draft-case",
         "/projects/{project_id}/recommend",
     ]
@@ -405,13 +414,11 @@ fn routes() -> Router<AppState> {
         .route("/imports/testlink-xml", post(admin::import_testlink_xml))
         .route("/imports/testrail-csv", post(admin::import_testrail_csv))
         .route("/integrations/oidc", get(admin::oidc_status))
-        .route("/docs/saml", get(admin::saml_docs))
         .route("/ai/draft-case", post(admin::ai_draft_case))
         .route(
             "/projects/{project_id}/recommend",
             post(cases::recommend_cases),
         )
-        .route("/auth/oidc/login", get(crate::oidc::oidc_login))
         .route("/auth/oidc/callback", get(crate::oidc::oidc_callback))
 }
 

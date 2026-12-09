@@ -43,7 +43,6 @@ pub struct LoginRequest {
 pub struct LoginResponse {
     pub user: AuthUser,
     pub token: String,
-    pub csrf_token: String,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -142,19 +141,19 @@ pub async fn bootstrap_admin(state: &AppState) -> AppResult<()> {
 }
 
 pub async fn login(state: &AppState, req: LoginRequest) -> AppResult<LoginResponse> {
-    let row: Option<(Uuid, String, Option<String>, String)> = sqlx::query_as(
+    let row: Option<(Uuid, String, String, Option<String>, String)> = sqlx::query_as(
         r#"
-        SELECT u.id, u.display_name, u.password_hash, r.name
+        SELECT u.id, u.email, u.display_name, u.password_hash, r.name
         FROM users u
         JOIN roles r ON r.id = u.global_role_id
-        WHERE u.email = $1 AND u.is_active
+        WHERE lower(u.email) = lower($1) AND u.is_active
         "#,
     )
     .bind(&req.email)
     .fetch_optional(&state.db)
     .await?;
 
-    let Some((id, display_name, password_hash, role)) = row else {
+    let Some((id, email, display_name, password_hash, role)) = row else {
         return Err(AppError::Unauthorized);
     };
     let Some(password_hash) = password_hash else {
@@ -169,7 +168,7 @@ pub async fn login(state: &AppState, req: LoginRequest) -> AppResult<LoginRespon
         state,
         AuthUser {
             id,
-            email: req.email,
+            email,
             display_name,
             global_role: role,
             permissions,
@@ -182,28 +181,22 @@ pub async fn login(state: &AppState, req: LoginRequest) -> AppResult<LoginRespon
 /// Issue a normal browser session (shared by password and OIDC login).
 pub async fn create_session(state: &AppState, user: AuthUser) -> AppResult<LoginResponse> {
     let raw = random_token();
-    let csrf = random_token();
     let token_hash = hash_token(&raw);
     let expires = Utc::now() + Duration::days(14);
 
     sqlx::query(
         r#"
-        INSERT INTO sessions (user_id, token_hash, csrf_token, expires_at)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO sessions (user_id, token_hash, expires_at)
+        VALUES ($1, $2, $3)
         "#,
     )
     .bind(user.id)
     .bind(&token_hash)
-    .bind(&csrf)
     .bind(expires)
     .execute(&state.db)
     .await?;
 
-    Ok(LoginResponse {
-        user,
-        token: raw,
-        csrf_token: csrf,
-    })
+    Ok(LoginResponse { user, token: raw })
 }
 
 pub async fn user_from_bearer(state: &AppState, bearer: &str) -> AppResult<AuthUser> {

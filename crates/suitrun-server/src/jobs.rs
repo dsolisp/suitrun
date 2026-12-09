@@ -977,7 +977,6 @@ mod tests {
         Config {
             database_url: "postgres://unused".into(),
             bind_addr: "127.0.0.1:0".into(),
-            jwt_secret: "test-secret".into(),
             attachment_dir: std::env::temp_dir(),
             web_dist: None,
             public_url: None,

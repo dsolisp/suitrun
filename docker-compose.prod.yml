@@ -3,7 +3,6 @@
 #   export SUITRUN_DOMAIN=suitrun.example
 #   export SUITRUN_PUBLIC_URL=https://suitrun.example
 #   export SUITRUN_ADMIN_PASSWORD='…'   # ≥12 chars, not the bootstrap default
-#   export SUITRUN_JWT_SECRET='…'       # not the repo default
 #   export POSTGRES_PASSWORD='…'
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
 #
@@ -20,7 +19,6 @@ services:
     environment:
       SUITRUN_ENV: production
       SUITRUN_ADMIN_PASSWORD: ${SUITRUN_ADMIN_PASSWORD:?set SUITRUN_ADMIN_PASSWORD}
-      SUITRUN_JWT_SECRET: ${SUITRUN_JWT_SECRET:?set SUITRUN_JWT_SECRET}
       SUITRUN_PUBLIC_URL: ${SUITRUN_PUBLIC_URL:?set SUITRUN_PUBLIC_URL}
       DATABASE_URL: postgres://suitrun:${POSTGRES_PASSWORD}@db:5432/suitrun
 

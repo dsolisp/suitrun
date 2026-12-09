@@ -27,7 +27,6 @@ services:
       DATABASE_URL: postgres://suitrun:suitrun@db:5432/suitrun
       SUITRUN_BIND: 0.0.0.0:8080
       SUITRUN_ENV: dev
-      SUITRUN_JWT_SECRET: change-me-in-production
       SUITRUN_ATTACHMENT_DIR: /data/attachments
       SUITRUN_WEB_DIST: /app/web
       SUITRUN_ADMIN_EMAIL: admin@suitrun.local

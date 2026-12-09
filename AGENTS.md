@@ -48,7 +48,7 @@ npm run lint               # oxlint
 npm install && npm run generate && npm run typecheck
 ```
 
-CI jobs that must stay green: `rust`, `web`, `api-client`.
+CI jobs that must stay green: `rust`, `web`, `docker`.
 
 ## Testing
 
@@ -61,7 +61,7 @@ CI jobs that must stay green: `rust`, `web`, `api-client`.
 
 - One issue per PR. Put `Closes #N` in the body.
 - `main` is protected: work on a branch and open a PR. Do not push to `main`.
-- CI green on `rust`, `web`, and `api-client` before asking for review.
+- CI green on `rust`, `web`, and `docker` before asking for review.
 - PR body states the diff size (files / lines) and what was deliberately deferred. Note deferred work on the tracking issue, not only in chat.
 
 ## Pointers

@@ -13,7 +13,6 @@ Requires [Docker Compose](https://docs.docker.com/compose/) **v2.24.4 or later**
 export SUITRUN_DOMAIN=suitrun.example
 export SUITRUN_PUBLIC_URL=https://suitrun.example
 export SUITRUN_ADMIN_PASSWORD='choose-a-long-password'
-export SUITRUN_JWT_SECRET='choose-a-long-secret'
 export POSTGRES_PASSWORD='choose-a-db-password'
 ```
 
@@ -39,9 +38,8 @@ Verified against `crates/suitrun-server/src/config.rs`:
 
 | Variable | Production requirement |
 |----------|------------------------|
-| `SUITRUN_ENV` | Not `dev` / `test`. The override sets `production`. Outside `dev`/`test`, `suitrun serve` refuses a default or short admin password and a default JWT secret. |
+| `SUITRUN_ENV` | Not `dev` / `test`. The override sets `production`. Outside `dev`/`test`, `suitrun serve` refuses a default or short admin password. |
 | `SUITRUN_ADMIN_PASSWORD` | Non-default, at least 12 characters (not `adminadmin`). |
-| `SUITRUN_JWT_SECRET` | Non-default (not `dev-only-change-me-suitrun-secret` / `change-me-in-production`). |
 | `SUITRUN_PUBLIC_URL` | Public `https://…` base URL (no trailing slash). Required for OIDC callbacks; set it to the same origin users and CI reach. |
 | `POSTGRES_PASSWORD` | Replaces the compose default `suitrun` password on first init; wired into `DATABASE_URL` for `app` and `worker`. |
 | `SUITRUN_DOMAIN` | Hostname Caddy uses for ACME certificates (usually the host part of `SUITRUN_PUBLIC_URL`). |
