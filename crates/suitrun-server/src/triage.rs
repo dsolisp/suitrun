@@ -262,26 +262,17 @@ fn compute_flake(rows: &[Hist], now: DateTime<Utc>) -> FlakeStats {
     }
 }
 
-/// Batch flake lookup: one history SQL round-trip for all `case_ids`.
-#[derive(Debug, Default)]
-pub(crate) struct FlakeBatch {
-    pub by_case: HashMap<Uuid, FlakeStats>,
-    /// Always 0 or 1; tests assert batching via this (no global query counters).
-    #[allow(dead_code)]
-    pub history_queries: usize,
-}
-
-/// One history query for every case in the run (`= ANY($ids)`), then flake in memory.
-/// Caps at 2000 rows per case so memory stays bounded for long-lived projects.
+/// One history query for every case (`= ANY($ids)`), then flake in memory.
+/// Memory is bounded by `case_ids.len() × 2000` history rows.
 pub(crate) async fn flake_for_cases(
     pool: &PgPool,
     project_id: Uuid,
     case_ids: &[Uuid],
     now: DateTime<Utc>,
-) -> Result<FlakeBatch, sqlx::Error> {
+) -> Result<HashMap<Uuid, FlakeStats>, sqlx::Error> {
     let mut out: HashMap<Uuid, FlakeStats> = HashMap::new();
     if case_ids.is_empty() {
-        return Ok(FlakeBatch::default());
+        return Ok(out);
     }
 
     let rows: Vec<HistRow> = sqlx::query_as(
@@ -319,13 +310,11 @@ pub(crate) async fn flake_for_cases(
             created_at: row.created_at,
         });
     }
-    for (case_id, hist) in by_case {
-        out.insert(case_id, compute_flake(&hist, now));
-    }
-    Ok(FlakeBatch {
-        by_case: out,
-        history_queries: 1,
-    })
+    out = by_case
+        .into_iter()
+        .map(|(case_id, hist)| (case_id, compute_flake(&hist, now)))
+        .collect();
+    Ok(out)
 }
 
 /// Cluster a run's failures and write flake_stats. Idempotent for a run.
@@ -393,10 +382,9 @@ pub async fn triage_run(pool: &PgPool, run_id: Uuid) -> Result<(), JobError> {
         let signature = signature_from_raw(&raw)
             .unwrap_or_else(|| hash_canonical(&format!("result:{}", row.id)));
         let flake = flakes
-            .by_case
             .get(&row.case_id)
             .cloned()
-            .expect("flake_for_cases covers every case_id");
+            .unwrap_or_else(|| compute_flake(&[], now));
         members.push(Member {
             id: row.id,
             signature,

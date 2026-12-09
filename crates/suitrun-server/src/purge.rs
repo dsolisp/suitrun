@@ -4,13 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use anyhow::{Context, Result};
 use sqlx::PgPool;
 use tokio::fs;
 
-use crate::jobs::JobError;
-
 /// Skip files/dirs newer than this so in-flight `store_bytes` uploads are not deleted.
-const ORPHAN_GRACE: Duration = Duration::from_secs(3600);
+pub(crate) const ORPHAN_GRACE: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PurgeStats {
@@ -22,18 +21,18 @@ pub struct PurgeStats {
 }
 
 /// Delete expired / aged rows, then remove attachment files with no DB row.
-pub async fn run_purge(pool: &PgPool, attachment_dir: &Path) -> Result<PurgeStats, JobError> {
+pub async fn run_purge(pool: &PgPool, attachment_dir: &Path) -> Result<PurgeStats> {
     let sessions = sqlx::query("DELETE FROM sessions WHERE expires_at < now()")
         .execute(pool)
         .await
-        .map_err(|e| JobError::retry(format!("purge sessions: {e}")))?
+        .context("purge sessions")?
         .rows_affected();
 
     let idempotency_keys =
         sqlx::query("DELETE FROM idempotency_keys WHERE created_at < now() - interval '24 hours'")
             .execute(pool)
             .await
-            .map_err(|e| JobError::retry(format!("purge idempotency_keys: {e}")))?
+            .context("purge idempotency_keys")?
             .rows_affected();
 
     let jobs = sqlx::query(
@@ -43,7 +42,7 @@ pub async fn run_purge(pool: &PgPool, attachment_dir: &Path) -> Result<PurgeStat
     )
     .execute(pool)
     .await
-    .map_err(|e| JobError::retry(format!("purge job_queue: {e}")))?
+    .context("purge job_queue")?
     .rows_affected();
 
     let webhook_deliveries = sqlx::query(
@@ -53,7 +52,7 @@ pub async fn run_purge(pool: &PgPool, attachment_dir: &Path) -> Result<PurgeStat
     )
     .execute(pool)
     .await
-    .map_err(|e| JobError::retry(format!("purge webhook_deliveries: {e}")))?
+    .context("purge webhook_deliveries")?
     .rows_affected();
 
     let orphan_files = clean_orphan_files(pool, attachment_dir).await?;
@@ -66,19 +65,16 @@ pub async fn run_purge(pool: &PgPool, attachment_dir: &Path) -> Result<PurgeStat
     })
 }
 
-async fn referenced_keys(pool: &PgPool) -> Result<std::collections::HashSet<String>, JobError> {
-    let mut keys = std::collections::HashSet::new();
-    let attach: Vec<String> = sqlx::query_scalar("SELECT storage_key FROM attachments")
-        .fetch_all(pool)
-        .await
-        .map_err(|e| JobError::retry(format!("list attachments: {e}")))?;
-    keys.extend(attach);
-    let artifacts: Vec<String> = sqlx::query_scalar("SELECT storage_key FROM result_artifacts")
-        .fetch_all(pool)
-        .await
-        .map_err(|e| JobError::retry(format!("list result_artifacts: {e}")))?;
-    keys.extend(artifacts);
-    Ok(keys)
+async fn referenced_keys(pool: &PgPool) -> Result<std::collections::HashSet<String>> {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT storage_key FROM attachments \
+         UNION \
+         SELECT storage_key FROM result_artifacts",
+    )
+    .fetch_all(pool)
+    .await
+    .context("list referenced storage keys")?;
+    Ok(keys.into_iter().collect())
 }
 
 fn older_than_grace(modified: SystemTime, now: SystemTime) -> bool {
@@ -87,8 +83,13 @@ fn older_than_grace(modified: SystemTime, now: SystemTime) -> bool {
         .unwrap_or(true)
 }
 
+/// True when an I/O error is a vanished path (skip and continue).
+pub(crate) fn io_not_found(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::NotFound
+}
+
 /// Delete files under `attachment_dir` that no row references and are older than [`ORPHAN_GRACE`].
-pub async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> Result<u64, JobError> {
+pub(crate) async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> Result<u64> {
     if !attachment_dir.exists() {
         return Ok(0);
     }
@@ -101,23 +102,23 @@ pub async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> Result<
     while let Some(dir) = stack.pop() {
         let mut entries = match fs::read_dir(&dir).await {
             Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if io_not_found(&e) => continue,
             Err(e) => {
-                return Err(JobError::retry(format!("read {}: {e}", dir.display())));
+                return Err(e).with_context(|| format!("read {}", dir.display()));
             }
         };
         loop {
             let entry = match entries.next_entry().await {
                 Ok(Some(e)) => e,
                 Ok(None) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(JobError::retry(format!("readdir: {e}"))),
+                Err(e) if io_not_found(&e) => break,
+                Err(e) => return Err(e).context("readdir"),
             };
             let path = entry.path();
             let meta = match entry.metadata().await {
                 Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(JobError::retry(format!("metadata: {e}"))),
+                Err(e) if io_not_found(&e) => continue,
+                Err(e) => return Err(e).context("metadata"),
             };
             if meta.is_dir() {
                 stack.push(path.clone());
@@ -131,9 +132,12 @@ pub async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> Result<
             if !older_than_grace(modified, now) {
                 continue;
             }
-            let rel = match path.strip_prefix(attachment_dir) {
-                Ok(r) => r.to_string_lossy().replace('\\', "/"),
-                Err(_) => continue,
+            let Some(rel) = path
+                .strip_prefix(attachment_dir)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+            else {
+                continue;
             };
             candidates.push((path, rel));
         }
@@ -147,7 +151,7 @@ pub async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> Result<
         }
         match fs::remove_file(&path).await {
             Ok(()) => removed += 1,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if io_not_found(&e) => {}
             Err(e) => {
                 tracing::warn!(error = %e, path = %path.display(), "orphan unlink failed")
             }
@@ -158,23 +162,30 @@ pub async fn clean_orphan_files(pool: &PgPool, attachment_dir: &Path) -> Result<
     for dir in dirs {
         let meta = match fs::metadata(&dir).await {
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if io_not_found(&e) => continue,
             Err(_) => continue,
         };
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         if !older_than_grace(modified, now) {
             continue;
         }
-        let _ = fs::remove_dir(&dir).await;
+        match fs::remove_dir(&dir).await {
+            Ok(()) => {}
+            Err(e) if io_not_found(&e) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(e) => {
+                tracing::warn!(error = %e, path = %dir.display(), "orphan rmdir failed")
+            }
+        }
     }
     Ok(removed)
 }
 
 /// Remove `{attachment_dir}/{project_id}` after the project row is gone.
-pub async fn remove_project_attachment_dir(attachment_dir: &Path, project_id: uuid::Uuid) {
+pub(crate) async fn remove_project_attachment_dir(attachment_dir: &Path, project_id: uuid::Uuid) {
     let dir = attachment_dir.join(project_id.to_string());
     if let Err(e) = fs::remove_dir_all(&dir).await {
-        if e.kind() != std::io::ErrorKind::NotFound {
+        if !io_not_found(&e) {
             tracing::warn!(
                 error = %e,
                 path = %dir.display(),
@@ -185,6 +196,14 @@ pub async fn remove_project_attachment_dir(attachment_dir: &Path, project_id: uu
 }
 
 #[cfg(test)]
-pub(crate) fn orphan_grace() -> Duration {
-    ORPHAN_GRACE
+mod tests {
+    use super::io_not_found;
+
+    #[test]
+    fn not_found_is_skippable() {
+        let err = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+        assert!(io_not_found(&err));
+        let other = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "nope");
+        assert!(!io_not_found(&other));
+    }
 }

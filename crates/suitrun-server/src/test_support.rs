@@ -1,6 +1,8 @@
 //! Shared HTTP helpers for crate integration tests.
 
+use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -12,6 +14,9 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
+use tracing::Subscriber;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+use tracing_subscriber::registry::LookupSpan;
 use uuid::Uuid;
 
 use crate::api;
@@ -250,8 +255,6 @@ pub struct SeededCase {
     pub case_id: Uuid,
     pub test_id: Uuid,
     pub external_key: String,
-    #[allow(dead_code)]
-    pub title: String,
 }
 
 #[derive(Debug, Clone)]
@@ -286,8 +289,7 @@ pub async fn seed_run_with_cases(app: &Router, token: &str, titles: &[&str]) -> 
     )
     .await;
     let folder = folders["items"][0]["id"].as_str().unwrap();
-    let mut case_ids = Vec::new();
-    let mut case_meta = Vec::new();
+    let mut cases = Vec::with_capacity(titles.len());
     for title in titles {
         let (st, case) = send(
             app,
@@ -303,11 +305,11 @@ pub async fn seed_run_with_cases(app: &Router, token: &str, titles: &[&str]) -> 
         )
         .await;
         assert_eq!(st, StatusCode::CREATED, "{case}");
-        case_ids.push(Uuid::parse_str(case["id"].as_str().unwrap()).unwrap());
-        case_meta.push((
-            case["external_key"].as_str().unwrap().to_string(),
-            case["title"].as_str().unwrap().to_string(),
-        ));
+        cases.push(SeededCase {
+            case_id: Uuid::parse_str(case["id"].as_str().unwrap()).unwrap(),
+            test_id: Uuid::nil(),
+            external_key: case["external_key"].as_str().unwrap().to_string(),
+        });
     }
     let (_, run) = send(
         app,
@@ -326,15 +328,8 @@ pub async fn seed_run_with_cases(app: &Router, token: &str, titles: &[&str]) -> 
     )
     .await;
     let items = tests["items"].as_array().unwrap();
-    let mut cases = Vec::with_capacity(titles.len());
-    for (i, (external_key, title)) in case_meta.into_iter().enumerate() {
-        let test_id = Uuid::parse_str(items[i]["id"].as_str().unwrap()).unwrap();
-        cases.push(SeededCase {
-            case_id: case_ids[i],
-            test_id,
-            external_key,
-            title,
-        });
+    for (i, c) in cases.iter_mut().enumerate() {
+        c.test_id = Uuid::parse_str(items[i]["id"].as_str().unwrap()).unwrap();
     }
     SeededRunFixture {
         project_id,
@@ -345,52 +340,7 @@ pub async fn seed_run_with_cases(app: &Router, token: &str, titles: &[&str]) -> 
 
 /// One case + open run + failed result via the HTTP API. Returns `run_id`.
 pub async fn seed_failed_run(app: &Router, token: &str) -> Uuid {
-    let key = format!("t{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let (_, project) = send(
-        app,
-        auth(
-            "POST",
-            "/projects",
-            token,
-            Some(&format!(r#"{{"key":"{key}","name":"T"}}"#)),
-        ),
-    )
-    .await;
-    let pid = project["id"].as_str().unwrap();
-    let (_, folders) = send(
-        app,
-        auth("GET", &format!("/projects/{pid}/folders"), token, None),
-    )
-    .await;
-    let folder = folders["items"][0]["id"].as_str().unwrap();
-    let (st, _) = send(
-        app,
-        auth(
-            "POST",
-            &format!("/projects/{pid}/cases"),
-            token,
-            Some(&format!(r#"{{"folder_id":"{folder}","title":"login"}}"#)),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
-    let (_, run) = send(
-        app,
-        auth(
-            "POST",
-            &format!("/projects/{pid}/runs"),
-            token,
-            Some(r#"{"name":"n","include_all":true}"#),
-        ),
-    )
-    .await;
-    let run_id = run["id"].as_str().unwrap();
-    let (_, tests) = send(
-        app,
-        auth("GET", &format!("/runs/{run_id}/tests"), token, None),
-    )
-    .await;
-    let tid = tests["items"][0]["id"].as_str().unwrap();
+    let fx = seed_run_with_cases(app, token, &["login"]).await;
     let body = json!({
         "status": "failed",
         "raw_failure": {
@@ -403,12 +353,72 @@ pub async fn seed_failed_run(app: &Router, token: &str) -> Uuid {
         app,
         auth(
             "POST",
-            &format!("/tests/{tid}/results"),
+            &format!("/tests/{}/results", fx.cases[0].test_id),
             token,
             Some(&body.to_string()),
         ),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{res}");
-    Uuid::parse_str(run_id).unwrap()
+    fx.run_id
+}
+
+pub async fn count(pool: &sqlx::PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+static SQLX_CAPTURE: AtomicU64 = AtomicU64::new(0); // 0 = off, else accumulating
+static SQLX_COUNT: AtomicU64 = AtomicU64::new(0);
+static SQLX_LAYER: std::sync::Once = std::sync::Once::new();
+static SQL_LOG_POOL_GATE: Mutex<()> = Mutex::new(());
+
+struct SqlxCountLayer;
+
+impl<S> Layer<S> for SqlxCountLayer
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        if SQLX_CAPTURE.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        if event.metadata().target().starts_with("sqlx::query") {
+            SQLX_COUNT.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn ensure_sqlx_layer() {
+    SQLX_LAYER.call_once(|| {
+        let subscriber = tracing_subscriber::registry().with(SqlxCountLayer).with(
+            tracing_subscriber::filter::filter_fn(|meta| meta.target().starts_with("sqlx::query")),
+        );
+        // Best-effort global install so pool worker threads share the layer.
+        if tracing::subscriber::set_global_default(subscriber).is_err() {
+            // Another subscriber already owns the global default.
+        }
+    });
+}
+
+/// Held for the whole body of a `db_test!(…, log_sql, …)` so only one logging pool
+/// can emit while another test is capturing counts.
+pub type SqlLogPoolGuard = std::sync::MutexGuard<'static, ()>;
+
+pub fn acquire_sql_log_pool_gate() -> SqlLogPoolGuard {
+    ensure_sqlx_layer();
+    SQL_LOG_POOL_GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Count sqlx statements while `f` runs. Use inside a `log_sql` db_test.
+pub async fn with_sqlx_count<F, Fut, T>(f: F) -> (T, u64)
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
+{
+    ensure_sqlx_layer();
+    SQLX_COUNT.store(0, Ordering::SeqCst);
+    SQLX_CAPTURE.store(1, Ordering::SeqCst);
+    let out = f().await;
+    SQLX_CAPTURE.store(0, Ordering::SeqCst);
+    (out, SQLX_COUNT.load(Ordering::SeqCst))
 }

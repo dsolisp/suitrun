@@ -160,25 +160,21 @@ async fn run_worker(config: Config, interval_secs: u64) -> anyhow::Result<()> {
     );
 
     // At most hourly; no config knob (issue #84).
+    const PURGE_INTERVAL: Duration = Duration::from_secs(3600);
     let mut last_purge = Instant::now()
-        .checked_sub(Duration::from_secs(3600))
+        .checked_sub(PURGE_INTERVAL)
         .unwrap_or_else(Instant::now);
     loop {
-        if last_purge.elapsed() >= Duration::from_secs(3600) {
-            match suitrun::purge::run_purge(&state.db, &state.config.attachment_dir).await {
-                Ok(stats) => {
-                    tracing::info!(
-                        sessions = stats.sessions,
-                        idempotency_keys = stats.idempotency_keys,
-                        jobs = stats.jobs,
-                        webhook_deliveries = stats.webhook_deliveries,
-                        orphan_files = stats.orphan_files,
-                        "purge finished"
-                    );
-                    last_purge = Instant::now();
+        if last_purge.elapsed() >= PURGE_INTERVAL {
+            last_purge = Instant::now();
+            let pool = state.db.clone();
+            let dir = state.config.attachment_dir.clone();
+            tokio::spawn(async move {
+                match suitrun::purge::run_purge(&pool, &dir).await {
+                    Ok(stats) => tracing::info!(?stats, "purge finished"),
+                    Err(error) => tracing::error!(error = ?error, "purge failed"),
                 }
-                Err(error) => tracing::error!(error = ?error, "purge failed"),
-            }
+            });
         }
         let clients = jobs::WorkerClients::from_state(&state);
         if let Err(error) = jobs::run_once(&state.db, &clients, 10).await {

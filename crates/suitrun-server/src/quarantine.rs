@@ -73,36 +73,15 @@ pub async fn effective_status(
     }
 }
 
-/// Outcome of bulk auto-release (also used by single-case [`note_pass`]).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct NotePassStats {
-    /// Cases that still had an active quarantine (history only loaded for these).
-    pub active_cases: usize,
-    /// 1 when the results history query ran, else 0.
-    pub history_queries: usize,
-    pub released: u64,
-}
-
-/// After a pass, release active entries for the case when the last N results are passes.
-pub async fn note_pass(
-    pool: &PgPool,
-    project_id: Uuid,
-    case_id: Uuid,
-    actor_id: Uuid,
-) -> AppResult<()> {
-    let _ = note_pass_many(pool, project_id, &[case_id], actor_id).await?;
-    Ok(())
-}
-
-/// Set-based auto-release for many cases after bulk ingest.
-pub async fn note_pass_many(
+/// Set-based auto-release for many cases after bulk ingest (also used for a single pass).
+pub(crate) async fn note_pass_many(
     pool: &PgPool,
     project_id: Uuid,
     case_ids: &[Uuid],
     actor_id: Uuid,
-) -> AppResult<NotePassStats> {
+) -> AppResult<()> {
     if case_ids.is_empty() {
-        return Ok(NotePassStats::default());
+        return Ok(());
     }
     let active: Vec<Uuid> = sqlx::query_scalar(
         r#"
@@ -121,7 +100,7 @@ pub async fn note_pass_many(
     .fetch_all(pool)
     .await?;
     if active.is_empty() {
-        return Ok(NotePassStats::default());
+        return Ok(());
     }
 
     #[derive(sqlx::FromRow)]
@@ -165,11 +144,7 @@ pub async fn note_pass_many(
         })
         .collect();
     if release.is_empty() {
-        return Ok(NotePassStats {
-            active_cases: active.len(),
-            history_queries: 1,
-            released: 0,
-        });
+        return Ok(());
     }
 
     let mut tx = pool.begin().await?;
@@ -202,11 +177,7 @@ pub async fn note_pass_many(
         .await?;
     }
     tx.commit().await?;
-    Ok(NotePassStats {
-        active_cases: active.len(),
-        history_queries: 1,
-        released: ids.len() as u64,
-    })
+    Ok(())
 }
 
 pub async fn create_for_cluster(
@@ -330,11 +301,7 @@ pub async fn active_for_cluster(
 }
 
 /// Failed tests on a run that are not quarantined (blocking for strict CI when policy on).
-pub async fn blocking_failure_count(pool: &PgPool, run_id: Uuid) -> AppResult<i64> {
-    blocking_failure_count_on(pool, run_id).await
-}
-
-pub async fn blocking_failure_count_on<'e, E>(executor: E, run_id: Uuid) -> AppResult<i64>
+pub async fn blocking_failure_count<'e, E>(executor: E, run_id: Uuid) -> AppResult<i64>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
