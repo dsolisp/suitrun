@@ -363,7 +363,7 @@ impl<'a> Probe<'a> {
         body: Option<Value>,
     ) {
         let bound_fut = json(self.app, req(method, path, Some(self.bound), body.clone()));
-        let (st, resp) = tokio::time::timeout(Duration::from_secs(30), bound_fut)
+        let (st, resp) = tokio::time::timeout(Duration::from_secs(2), bound_fut)
             .await
             .unwrap_or_else(|_| {
                 panic!("bound {method} {path} ({tmpl}) hung instead of returning 403")
@@ -374,12 +374,16 @@ impl<'a> Probe<'a> {
             "bound {method} {path} ({tmpl}): {resp}"
         );
         self.probed.insert((tmpl, method));
-        let open_ended = tmpl == "/webhooks/{id}/ping"
-            || tmpl == "/projects/{project_id}/recommend"
-            || tmpl == "/runs/{id}/events";
+        // SSE succeeds into an infinite stream; probing unbound would wait out the
+        // timeout, hold the sqlx pool open, and race test-DB drop under load (401s).
+        if tmpl == "/runs/{id}/events" {
+            return;
+        }
+        let open_ended =
+            tmpl == "/webhooks/{id}/ping" || tmpl == "/projects/{project_id}/recommend";
         if open_ended {
             if let Ok((st_u, resp_u)) = tokio::time::timeout(
-                Duration::from_secs(30),
+                Duration::from_secs(2),
                 json(self.app, req(method, path, Some(self.unbound), body)),
             )
             .await
@@ -408,7 +412,7 @@ impl<'a> Probe<'a> {
         body: Option<Value>,
     ) -> Value {
         let bound_fut = json(self.app, req(method, path, Some(self.bound), body));
-        let (st, resp) = tokio::time::timeout(Duration::from_secs(30), bound_fut)
+        let (st, resp) = tokio::time::timeout(Duration::from_secs(2), bound_fut)
             .await
             .unwrap_or_else(|_| {
                 panic!("bound {method} {path} ({tmpl}) hung instead of returning 200")
