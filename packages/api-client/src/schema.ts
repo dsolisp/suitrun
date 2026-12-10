@@ -8,6 +8,9 @@ export interface paths {
   "/api/v1/admin/users": {
     get: operations["list_users"];
   };
+  "/api/v1/admin/users/{id}": {
+    patch: operations["patch_user"];
+  };
   "/api/v1/ai/draft-case": {
     post: operations["ai_draft_case"];
   };
@@ -241,6 +244,8 @@ export interface components {
       /** Format: uuid */
       id: string;
       name: string;
+      /** Format: uuid */
+      project_id?: string | null;
       /** Format: date-time */
       revoked_at?: string | null;
       scopes: string[];
@@ -261,6 +266,11 @@ export interface components {
       /** Format: uuid */
       id: string;
       permissions: string[];
+      /**
+       * Format: uuid
+       * @description When set, API token may only access this project (#85).
+       */
+      token_project_id?: string | null;
       /** @description Present when authenticated via API token; scopes constrain `require`. */
       token_scopes?: string[] | null;
     };
@@ -494,13 +504,21 @@ export interface components {
     };
     CreateApiTokenRequest: {
       name?: string;
+      /**
+       * Format: uuid
+       * @description When set, the token is rejected on other projects' routes.
+       */
+      project_id?: string | null;
       scopes?: string[];
     };
     CreateApiTokenResponse: {
       /** Format: uuid */
       id: string;
       name: string;
+      /** Format: uuid */
+      project_id?: string | null;
       scopes: string[];
+      /** @description Raw secret; shown once. Stored only as SHA-256 hash. */
       token: string;
     };
     CreateCase: {
@@ -673,6 +691,11 @@ export interface components {
       /** Format: uuid */
       project_id: string;
     };
+    /**
+     * @description System roles assignable via admin PATCH (OpenAPI enum → web schema).
+     * @enum {string}
+     */
+    GlobalRole: "admin" | "lead" | "tester" | "viewer";
     HealthResponse: {
       service: string;
       status: string;
@@ -785,6 +808,8 @@ export interface components {
           /** Format: uuid */
           id: string;
           name: string;
+          /** Format: uuid */
+          project_id?: string | null;
           /** Format: date-time */
           revoked_at?: string | null;
           scopes: string[];
@@ -1134,6 +1159,10 @@ export interface components {
       offset: number;
       /** Format: int64 */
       total: number;
+    };
+    PatchUser: {
+      is_active?: boolean | null;
+      role?: components["schemas"]["GlobalRole"] | null;
     };
     Plan: {
       /** Format: date-time */
@@ -1498,6 +1527,45 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["Page_AdminUser"];
+        };
+      };
+    };
+  };
+  patch_user: {
+    parameters: {
+      path: {
+        /** @description User id */
+        id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PatchUser"];
+      };
+    };
+    responses: {
+      /** @description Updated user */
+      200: {
+        content: {
+          "application/json": components["schemas"]["AdminUser"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
         };
       };
     };

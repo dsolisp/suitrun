@@ -184,4 +184,4 @@ curl -sS -X POST "$SUITRUN_URL/api/v1/results/$RESULT_ID/artifacts" \
 
 `GET /api/v1/results/{id}/artifacts` lists them. `GET /api/v1/results/{id}/artifacts/{artifact_id}` downloads one. `DELETE` on that URL removes the row and the stored bytes.
 
-Case and step uploads are unchanged: `POST /api/v1/attachments` with `owner_type` `case` or `step`.
+Case, step, and result uploads use `POST /api/v1/attachments` with `owner_type` `case`, `step`, or `result`.

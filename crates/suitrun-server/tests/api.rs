@@ -2,80 +2,22 @@
 //! Needs `DATABASE_URL` (CI sets it; Compose user can CREATE DATABASE).
 //! Evidence/artifacts and run-close enqueue live in unit tests already on main.
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
-use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use tower::ServiceExt;
 use uuid::Uuid;
 
+use common::{config, json, req};
 use suitrun::api;
-use suitrun::auth;
-use suitrun::config::Config;
 use suitrun::state::AppState;
 
-fn config() -> Config {
-    let dir = std::env::temp_dir().join(format!("suitrun-api-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    Config {
-        database_url: "postgres://unused".into(),
-        bind_addr: "127.0.0.1:0".into(),
-        attachment_dir: dir,
-        web_dist: None,
-        public_url: None,
-        oidc_issuer: None,
-        oidc_client_id: None,
-        oidc_client_secret: None,
-        bootstrap_admin_email: "admin@suitrun.local".into(),
-        bootstrap_admin_password: "adminadmin".into(),
-        ai: Default::default(),
-    }
-}
-
-async fn json(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
-    let res = app.clone().oneshot(req).await.unwrap();
-    let status = res.status();
-    let bytes = BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-    };
-    (status, body)
-}
-
-fn req(method: &str, uri: &str, token: Option<&str>, body: Option<Value>) -> Request<Body> {
-    let mut b = Request::builder().method(method).uri(uri);
-    if let Some(t) = token {
-        b = b.header("authorization", format!("Bearer {t}"));
-    }
-    match body {
-        Some(v) => b
-            .header("content-type", "application/json")
-            .body(Body::from(serde_json::to_vec(&v).unwrap()))
-            .unwrap(),
-        None => b.body(Body::empty()).unwrap(),
-    }
-}
-
 async fn boot(pool: PgPool) -> (Router, String) {
-    let state = AppState::new(pool, config());
-    auth::bootstrap_admin(&state).await.unwrap();
-    let app = api::router(state);
-    let (status, login) = json(
-        &app,
-        req(
-            "POST",
-            "/auth/login",
-            None,
-            Some(json!({"email":"admin@suitrun.local","password":"adminadmin"})),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{login}");
-    (app, login["token"].as_str().unwrap().to_string())
+    let (app, _state, token) = common::boot(pool).await;
+    (app, token)
 }
 
 async fn seed(app: &Router, session: &str) -> (String, String, String, String) {

@@ -29,12 +29,34 @@ pub struct AdminUser {
     pub created_at: DateTime<Utc>,
 }
 
+/// System roles assignable via admin PATCH (OpenAPI enum → web schema).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum GlobalRole {
+    Admin,
+    Lead,
+    Tester,
+    Viewer,
+}
+
+impl GlobalRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Lead => "lead",
+            Self::Tester => "tester",
+            Self::Viewer => "viewer",
+        }
+    }
+}
+
 pub(crate) async fn ensure_import_folder(
     state: &AppState,
     project_id: Uuid,
     folder_id: Option<Uuid>,
 ) -> AppResult<Uuid> {
     if let Some(fid) = folder_id {
+        ensure_in_project(&state.db, Owned::Folder, fid, project_id).await?;
         return Ok(fid);
     }
     sqlx::query_scalar(
@@ -178,6 +200,7 @@ pub(crate) async fn import_testlink_xml(
     user: CasesEdit,
     Json(body): Json<ImportBody>,
 ) -> AppResult<Json<ImportResult>> {
+    user.require_project(body.project_id)?;
     let cases = parse_testlink_xml(&body.content)?;
     let folder_id = ensure_import_folder(&state, body.project_id, body.folder_id).await?;
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
@@ -190,6 +213,7 @@ pub(crate) async fn import_testrail_csv(
     user: CasesEdit,
     Json(body): Json<ImportBody>,
 ) -> AppResult<Json<ImportResult>> {
+    user.require_project(body.project_id)?;
     let cases = parse_testrail_csv(&body.content)?;
     let folder_id = ensure_import_folder(&state, body.project_id, body.folder_id).await?;
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
@@ -199,15 +223,123 @@ pub(crate) async fn import_testrail_csv(
     responses((status = 200, description = "Users", body = Page<AdminUser>)))]
 pub(crate) async fn list_users(
     State(state): State<AppState>,
-    _user: UsersManage,
+    user: UsersManage,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<AdminUser>>> {
+    user.require_unbound()?;
     Ok(Json(
         list_page(
             &state.db,
             r#"SELECT u.id, u.email, u.display_name, r.name AS role, u.is_active, u.created_at FROM users u JOIN roles r ON r.id = u.global_role_id ORDER BY u.email LIMIT $1 OFFSET $2"#,
             "SELECT count(*) FROM users",
             q,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct PatchUser {
+    #[serde(default)]
+    pub role: Option<GlobalRole>,
+    #[serde(default)]
+    pub is_active: Option<bool>,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/users/{id}",
+    tag = "admin",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "User id")),
+    request_body = PatchUser,
+    responses(
+        (status = 200, description = "Updated user", body = AdminUser),
+        (status = 400, description = "Bad request", body = crate::error::ErrorBody),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorBody),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn patch_user(
+    State(state): State<AppState>,
+    actor: UsersManage,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PatchUser>,
+) -> AppResult<Json<AdminUser>> {
+    actor.require_unbound()?;
+    if body.role.is_none() && body.is_active.is_none() {
+        return Err(AppError::BadRequest("provide role and/or is_active".into()));
+    }
+    if body.is_active == Some(false) && id == actor.id {
+        return Err(AppError::BadRequest(
+            "cannot deactivate your own account".into(),
+        ));
+    }
+
+    let role_id: Option<Uuid> = if let Some(role) = body.role {
+        let rid: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM roles WHERE name = $1 AND is_system")
+                .bind(role.as_str())
+                .fetch_optional(&state.db)
+                .await?;
+        Some(rid.ok_or_else(|| AppError::BadRequest(format!("unknown role '{}'", role.as_str())))?)
+    } else {
+        None
+    };
+
+    let demote = body.role.is_some_and(|r| r != GlobalRole::Admin);
+    let deactivate = body.is_active == Some(false);
+    let mut tx = state.db.begin().await?;
+
+    // Lock active admins so concurrent demotions cannot wipe the last admin.
+    let active_admins: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT u.id FROM users u
+        JOIN roles r ON r.id = u.global_role_id
+        WHERE r.name = 'admin' AND u.is_active
+        ORDER BY u.id
+        FOR UPDATE OF u
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let target_is_admin = active_admins.contains(&id);
+    if target_is_admin && (demote || deactivate) {
+        let remaining = active_admins.iter().filter(|uid| **uid != id).count();
+        if remaining == 0 {
+            return Err(AppError::BadRequest(
+                "cannot remove the last active admin".into(),
+            ));
+        }
+    }
+
+    let n = sqlx::query(
+        r#"
+        UPDATE users SET
+            global_role_id = COALESCE($2, global_role_id),
+            is_active = COALESCE($3, is_active),
+            updated_at = now()
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .bind(role_id)
+    .bind(body.is_active)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+
+    Ok(Json(
+        fetch_one(
+            &state.db,
+            r#"SELECT u.id, u.email, u.display_name, r.name AS role, u.is_active, u.created_at
+               FROM users u JOIN roles r ON r.id = u.global_role_id WHERE u.id = $1"#,
+            id,
         )
         .await?,
     ))
@@ -248,13 +380,17 @@ pub struct AiDraftRequest {
 )]
 pub(crate) async fn ai_draft_case(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Json(body): Json<AiDraftRequest>,
 ) -> AppResult<Json<crate::labeling::DraftCase>> {
     if !state.config.ai.enabled {
         return Err(AppError::Unavailable(
             "AI adapter is not configured; set SUITRUN_AI_ENABLED=true".into(),
         ));
+    }
+    if let Some(id) = body.requirement_id {
+        user.require_owned(&state.db, Owned::Requirement, id)
+            .await?;
     }
     let requirement = match body.requirement_id {
         Some(id) => {

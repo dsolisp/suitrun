@@ -46,33 +46,57 @@ pub struct FolderCreated {
     pub parent_id: Option<Uuid>,
 }
 
-pub(crate) async fn projects_list(state: &AppState, q: ListQuery) -> AppResult<Page<Project>> {
-    list_page(
-        &state.db,
-        r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at FROM projects ORDER BY name LIMIT $1 OFFSET $2"#,
-        "SELECT count(*) FROM projects",
-        q,
+pub(crate) async fn projects_list(
+    state: &AppState,
+    q: ListQuery,
+    bound_project_id: Option<Uuid>,
+) -> AppResult<Page<Project>> {
+    let (limit, offset) = q.bounds();
+    let items: Vec<Project> = sqlx::query_as(
+        r#"
+        SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at
+        FROM projects
+        WHERE ($1::uuid IS NULL OR id = $1)
+        ORDER BY name
+        LIMIT $2 OFFSET $3
+        "#,
     )
-    .await
+    .bind(bound_project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM projects WHERE ($1::uuid IS NULL OR id = $1)")
+            .bind(bound_project_id)
+            .fetch_one(&state.db)
+            .await?;
+    Ok(Page {
+        items,
+        total,
+        limit,
+        offset,
+    })
 }
 
 #[utoipa::path(get, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])), params(ListQuery),
     responses((status = 200, description = "Project list", body = Page<Project>)))]
 pub(crate) async fn list_projects(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Project>>> {
-    Ok(Json(projects_list(&state, q).await?))
+    Ok(Json(projects_list(&state, q, user.token_project_id).await?))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])), request_body = CreateProject,
     responses((status = 201, description = "Created", body = ProjectCreated)))]
 pub(crate) async fn create_project(
     State(state): State<AppState>,
-    _user: ProjectManage,
+    user: ProjectManage,
     Json(body): Json<CreateProject>,
 ) -> AppResult<(StatusCode, Json<ProjectCreated>)> {
+    user.require_unbound()?;
     let row: ProjectCreated = sqlx::query_as(
         r#"INSERT INTO projects (key, name, description) VALUES ($1, $2, $3) RETURNING id, key, name"#,
     )
@@ -109,9 +133,10 @@ pub(crate) async fn load_project(state: &AppState, id: Uuid) -> AppResult<Projec
     responses((status = 200, description = "Project", body = Project)))]
 pub(crate) async fn get_project(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Project>> {
+    user.require_project(id)?;
     Ok(Json(load_project(&state, id).await?))
 }
 
@@ -127,10 +152,11 @@ pub struct UpdateProject {
     responses((status = 200, description = "Updated", body = Project)))]
 pub(crate) async fn update_project(
     State(state): State<AppState>,
-    _user: ProjectManage,
+    user: ProjectManage,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateProject>,
 ) -> AppResult<Json<Project>> {
+    user.require_project(id)?;
     ensure_affected(
         sqlx::query(
             r#"UPDATE projects SET
@@ -157,9 +183,10 @@ pub(crate) async fn update_project(
     responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_project(
     State(state): State<AppState>,
-    _user: ProjectManage,
+    user: ProjectManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    user.require_project(id)?;
     let status = delete_id(&state.db, "DELETE FROM projects WHERE id = $1", id).await?;
     crate::purge::remove_project_attachment_dir(&state.config.attachment_dir, id).await;
     Ok(status)
@@ -177,10 +204,11 @@ pub struct CreateFolder {
     responses((status = 200, description = "Folders", body = Page<Folder>)))]
 pub(crate) async fn list_folders(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Folder>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -197,10 +225,14 @@ pub(crate) async fn list_folders(
     responses((status = 201, description = "Created", body = FolderCreated)))]
 pub(crate) async fn create_folder(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateFolder>,
 ) -> AppResult<(StatusCode, Json<FolderCreated>)> {
+    user.require_project(project_id)?;
+    if let Some(parent_id) = body.parent_id {
+        ensure_in_project(&state.db, Owned::Folder, parent_id, project_id).await?;
+    }
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO folders (project_id, parent_id, name, position) VALUES ($1, $2, $3, $4) RETURNING id"#,
     )
@@ -232,10 +264,14 @@ pub struct UpdateFolder {
     responses((status = 200, description = "Updated", body = IdUpdated)))]
 pub(crate) async fn update_folder(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateFolder>,
 ) -> AppResult<Json<IdUpdated>> {
+    let project_id = user.require_owned(&state.db, Owned::Folder, id).await?;
+    if let Some(parent_id) = body.parent_id {
+        ensure_in_project(&state.db, Owned::Folder, parent_id, project_id).await?;
+    }
     ensure_affected(
         sqlx::query(
             r#"UPDATE folders SET name = COALESCE($2, name), parent_id = COALESCE($3, parent_id), position = COALESCE($4, position) WHERE id = $1"#,
@@ -255,8 +291,9 @@ pub(crate) async fn update_folder(
     responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_folder(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    user.require_owned(&state.db, Owned::Folder, id).await?;
     delete_id(&state.db, "DELETE FROM folders WHERE id = $1", id).await
 }

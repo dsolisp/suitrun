@@ -282,6 +282,14 @@ export const api = {
       }),
     ),
 
+  patchUser: (id: string, body: Schemas['PatchUser']) =>
+    unwrap(
+      client.PATCH('/api/v1/admin/users/{id}', {
+        params: { path: { id } },
+        body,
+      }),
+    ),
+
   oidcStatus: () =>
     unwrap(client.GET('/api/v1/integrations/oidc')),
 }

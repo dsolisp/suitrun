@@ -65,6 +65,27 @@ fn env_flag(name: &str) -> bool {
     )
 }
 
+fn parse_domain_list(raw: Option<String>) -> Vec<String> {
+    raw.map(|s| {
+        s.split(',')
+            .map(|d| d.trim().trim_start_matches('@').to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) fn oidc_email_domain_allowed(email: &str, allowed: &[String]) -> bool {
+    if allowed.is_empty() {
+        return true;
+    }
+    let Some((_, domain)) = email.rsplit_once('@') else {
+        return false;
+    };
+    let domain = domain.trim().to_ascii_lowercase();
+    !domain.is_empty() && allowed.iter().any(|d| d == &domain)
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub database_url: String,
@@ -78,6 +99,8 @@ pub struct Config {
     pub oidc_client_id: Option<String>,
     /// Optional. Omit for public clients (PKCE-only).
     pub oidc_client_secret: Option<String>,
+    /// When non-empty, first-time OIDC users must have a verified email in one of these domains.
+    pub oidc_allowed_domains: Vec<String>,
     pub bootstrap_admin_email: String,
     pub bootstrap_admin_password: String,
     pub ai: AiConfig,
@@ -100,6 +123,7 @@ impl Config {
                 .map(|u| u.trim_end_matches('/').into()),
             oidc_client_id: env_nonempty("SUITRUN_OIDC_CLIENT_ID"),
             oidc_client_secret: env_nonempty("SUITRUN_OIDC_CLIENT_SECRET"),
+            oidc_allowed_domains: parse_domain_list(env_nonempty("SUITRUN_OIDC_ALLOWED_DOMAINS")),
             bootstrap_admin_email: std::env::var("SUITRUN_ADMIN_EMAIL")
                 .unwrap_or_else(|_| "admin@suitrun.local".into()),
             bootstrap_admin_password: std::env::var("SUITRUN_ADMIN_PASSWORD")
@@ -110,6 +134,11 @@ impl Config {
 
     pub fn oidc_enabled(&self) -> bool {
         self.oidc_issuer.is_some() && self.oidc_client_id.is_some() && self.public_url.is_some()
+    }
+
+    /// True when allowlist is empty or `email`'s domain matches (case-insensitive).
+    pub fn oidc_email_allowed(&self, email: &str) -> bool {
+        oidc_email_domain_allowed(email, &self.oidc_allowed_domains)
     }
 
     /// Call from `serve` only. Defaults are allowed when `SUITRUN_ENV` is `dev` or `test`.
@@ -139,6 +168,25 @@ pub fn check_serve_secrets(env: &str, password: &str) -> Result<(), &'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oidc_domain_allowlist() {
+        assert!(oidc_email_domain_allowed("a@x.com", &[]));
+        let allowed = ["example.com".to_string()];
+        assert!(oidc_email_domain_allowed("a@ExAmPle.com", &allowed));
+        assert!(!oidc_email_domain_allowed("a@other.com", &allowed));
+        assert!(!oidc_email_domain_allowed("nodomain", &allowed));
+        let acme = ["acme.io".to_string()];
+        assert!(oidc_email_domain_allowed("dev@acme.io", &acme));
+        assert!(!oidc_email_domain_allowed("x@evil-acme.io", &acme));
+        assert!(!oidc_email_domain_allowed("x@acme.io.evil.com", &acme));
+        assert!(!oidc_email_domain_allowed("x@sub.acme.io", &acme));
+        assert!(!oidc_email_domain_allowed("x@acme.io.", &acme));
+        assert_eq!(
+            parse_domain_list(Some(" @Acme.IO, beta.com ,".into())),
+            vec!["acme.io".to_string(), "beta.com".to_string()]
+        );
+    }
 
     #[test]
     fn check_serve_secrets_table() {

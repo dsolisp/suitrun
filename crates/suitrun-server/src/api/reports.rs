@@ -85,9 +85,10 @@ fn like_pattern(raw: &str) -> String {
     responses((status = 200, description = "Summary", body = ProjectReportSummary)))]
 pub(crate) async fn report_summary(
     State(state): State<AppState>,
-    _user: ReportsView,
+    user: ReportsView,
     Path(project_id): Path<Uuid>,
 ) -> AppResult<Json<ProjectReportSummary>> {
+    user.require_project(project_id)?;
     let case_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cases WHERE project_id = $1")
         .bind(project_id)
         .fetch_one(&state.db)
@@ -114,9 +115,10 @@ pub(crate) async fn report_summary(
     responses((status = 200, description = "Run summary", body = RunReportSummary)))]
 pub(crate) async fn run_report_summary(
     State(state): State<AppState>,
-    _user: ReportsView,
+    user: ReportsView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<RunReportSummary>> {
+    user.require_owned(&state.db, Owned::Run, id).await?;
     let status_rows = list_scoped::<StatusCount>(
         &state.db,
         r#"SELECT latest_status, COUNT(*) AS count FROM tests WHERE run_id = $1 GROUP BY latest_status"#,
@@ -146,16 +148,21 @@ pub struct SearchQuery {
     responses((status = 200, description = "Results", body = SearchOut)))]
 pub(crate) async fn search(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Query(q): Query<SearchQuery>,
 ) -> AppResult<Json<SearchOut>> {
+    let scoped_project = match (user.token_project_id, q.project_id) {
+        (Some(bound), Some(pid)) if pid != bound => return Err(AppError::Forbidden),
+        (Some(bound), _) => Some(bound),
+        (None, pid) => pid,
+    };
     let (limit, offset) = ListQuery {
         limit: q.limit,
         offset: q.offset,
     }
     .bounds();
     let pattern = like_pattern(&q.q);
-    let (items, total) = if let Some(pid) = q.project_id {
+    let (items, total) = if let Some(pid) = scoped_project {
         let items = sqlx::query_as(
             r#"
             SELECT 'case' AS type, id, project_id, external_key, title
@@ -223,9 +230,10 @@ pub(crate) async fn search(
     responses((status = 200, description = "Ping dispatched")))]
 pub(crate) async fn ping_webhook_handler(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
+    user.require_owned(&state.db, Owned::Webhook, id).await?;
     Ok(Json(ping_webhook(&state, id).await?))
 }
 
@@ -248,10 +256,11 @@ fn default_true() -> bool {
     responses((status = 200, description = "Webhooks", body = Page<Webhook>)))]
 pub(crate) async fn list_webhooks(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Webhook>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -268,10 +277,11 @@ pub(crate) async fn list_webhooks(
     responses((status = 201, description = "Created", body = WebhookCreated)))]
 pub(crate) async fn create_webhook(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateWebhook>,
 ) -> AppResult<(StatusCode, Json<WebhookCreated>)> {
+    user.require_project(project_id)?;
     validate_webhook_url(&body.url)?;
     let row = sqlx::query_as(
         r#"INSERT INTO webhooks (project_id, url, secret, events, is_active) VALUES ($1, $2, $3, $4, $5) RETURNING id, url, events"#,
@@ -290,10 +300,11 @@ pub(crate) async fn create_webhook(
     responses((status = 200, description = "Updated", body = IdUpdated)))]
 pub(crate) async fn update_webhook(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(id): Path<Uuid>,
     Json(body): Json<CreateWebhook>,
 ) -> AppResult<Json<IdUpdated>> {
+    user.require_owned(&state.db, Owned::Webhook, id).await?;
     validate_webhook_url(&body.url)?;
     ensure_affected(
         sqlx::query(
@@ -315,8 +326,9 @@ pub(crate) async fn update_webhook(
     responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_webhook(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    user.require_owned(&state.db, Owned::Webhook, id).await?;
     delete_id(&state.db, "DELETE FROM webhooks WHERE id = $1", id).await
 }

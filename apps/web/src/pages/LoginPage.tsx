@@ -10,14 +10,15 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuth } from '@/lib/auth'
 
-function readOidcHash(): { token: string } | null {
+function readOidcHash(): { token?: string; error?: string } | null {
   if (typeof window === 'undefined') return null
   const raw = window.location.hash.replace(/^#/, '')
   if (!raw) return null
   const params = new URLSearchParams(raw)
-  const token = params.get('token')
-  if (!token) return null
-  return { token }
+  const token = params.get('token') ?? undefined
+  const error = params.get('error') ?? undefined
+  if (!token && !error) return null
+  return { token, error }
 }
 
 export function LoginPage() {
@@ -35,10 +36,15 @@ export function LoginPage() {
   useEffect(() => {
     const oidc = readOidcHash()
     if (!oidc) return
-    acceptSession(oidc.token)
     window.history.replaceState(null, '', window.location.pathname)
+    if (oidc.error === 'domain_not_allowed') {
+      setError(t('login.domainNotAllowed'))
+      return
+    }
+    if (!oidc.token) return
+    acceptSession(oidc.token)
     void router.invalidate().then(() => navigate({ to: '/' }))
-  }, [acceptSession, navigate, router])
+  }, [acceptSession, navigate, router, t])
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()

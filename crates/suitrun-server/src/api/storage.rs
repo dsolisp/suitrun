@@ -3,7 +3,6 @@ use axum::http::{header, StatusCode};
 use axum::response::Response;
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use tokio::io::AsyncWriteExt;
 
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
@@ -76,10 +75,8 @@ pub(crate) async fn store_bytes(
             .await
             .map_err(|e| AppError::Anyhow(e.into()))?;
     }
-    let mut file = tokio::fs::File::create(&path)
-        .await
-        .map_err(|e| AppError::Anyhow(e.into()))?;
-    file.write_all(data)
+    // Await the full write before returning so the next read sees the whole file.
+    tokio::fs::write(&path, data)
         .await
         .map_err(|e| AppError::Anyhow(e.into()))?;
     Ok(StoredBytes {

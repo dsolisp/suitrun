@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::api::RawFailure;
 use crate::audit;
 use crate::config::AiConfig;
-use crate::error::{AppError, AppResult};
+use crate::error::AppError;
 use crate::triage;
 
 pub const PROMPT_VERSION: &str = "v1";
@@ -472,18 +472,6 @@ async fn label_one(
     Ok(())
 }
 
-/// Resolve `project_id` for a cluster, or `NotFound`.
-pub async fn cluster_project_id<'e, E>(ex: E, cluster_id: Uuid) -> AppResult<Uuid>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
-    sqlx::query_scalar("SELECT project_id FROM result_clusters WHERE id = $1")
-        .bind(cluster_id)
-        .fetch_optional(ex)
-        .await?
-        .ok_or(AppError::NotFound)
-}
-
 pub async fn override_label(
     pool: &PgPool,
     cluster_id: Uuid,
@@ -492,7 +480,8 @@ pub async fn override_label(
     rationale: &str,
 ) -> Result<Uuid, AppError> {
     let mut tx = pool.begin().await?;
-    let project_id = cluster_project_id(&mut *tx, cluster_id).await?;
+    let project_id =
+        crate::api::project_of(&mut *tx, crate::api::Owned::Cluster, cluster_id).await?;
     let label_id: Uuid = sqlx::query_scalar(
         "INSERT INTO cluster_labels \
            (cluster_id,source,label,confidence,evidence,rationale,suggested_action,created_by,shadow) \
@@ -527,7 +516,8 @@ pub async fn suggest_label(
     rationale: &str,
 ) -> Result<Uuid, AppError> {
     let mut tx = pool.begin().await?;
-    let project_id = cluster_project_id(&mut *tx, cluster_id).await?;
+    let project_id =
+        crate::api::project_of(&mut *tx, crate::api::Owned::Cluster, cluster_id).await?;
     let label_id: Uuid = sqlx::query_scalar(
         "INSERT INTO cluster_labels \
            (cluster_id,source,label,confidence,evidence,rationale,suggested_action,model,created_by,shadow) \

@@ -11,8 +11,8 @@ use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::api::results::result_project_id;
 use crate::api::storage::read_stored;
+use crate::api::{project_of, Owned};
 use crate::audit;
 use crate::config::AiConfig;
 use crate::error::{AppError, AppResult};
@@ -233,7 +233,7 @@ async fn commit_with_audit(
     action: &str,
     details: Value,
 ) -> AppResult<()> {
-    let project_id = result_project_id(&mut *tx, result_id).await?;
+    let project_id = project_of(&mut *tx, Owned::Result, result_id).await?;
     audit::insert_event(
         &mut *tx,
         actor_id,

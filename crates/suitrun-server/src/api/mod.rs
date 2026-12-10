@@ -1,6 +1,6 @@
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -157,6 +157,93 @@ pub(crate) fn ensure_affected(n: u64) -> AppResult<()> {
     }
 }
 
+/// Entity kinds whose owning `project_id` can be resolved for authz.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Owned {
+    Case,
+    CaseStep,
+    Folder,
+    Run,
+    Plan,
+    Milestone,
+    Requirement,
+    SharedStep,
+    ConfigGroup,
+    Webhook,
+    Attachment,
+    Artifact,
+    Result,
+    Cluster,
+}
+
+impl Owned {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Case => "SELECT project_id FROM cases WHERE id = $1",
+            Self::CaseStep => {
+                r#"
+                SELECT c.project_id
+                FROM case_steps cs
+                JOIN case_versions cv ON cv.id = cs.case_version_id
+                JOIN cases c ON c.id = cv.case_id
+                WHERE cs.id = $1
+                "#
+            }
+            Self::Folder => "SELECT project_id FROM folders WHERE id = $1",
+            Self::Run => "SELECT project_id FROM runs WHERE id = $1",
+            Self::Plan => "SELECT project_id FROM plans WHERE id = $1",
+            Self::Milestone => "SELECT project_id FROM milestones WHERE id = $1",
+            Self::Requirement => "SELECT project_id FROM requirements WHERE id = $1",
+            Self::SharedStep => "SELECT project_id FROM shared_steps WHERE id = $1",
+            Self::ConfigGroup => "SELECT project_id FROM configuration_groups WHERE id = $1",
+            Self::Webhook => "SELECT project_id FROM webhooks WHERE id = $1",
+            Self::Attachment => "SELECT project_id FROM attachments WHERE id = $1",
+            Self::Artifact => "SELECT project_id FROM result_artifacts WHERE id = $1",
+            Self::Result => {
+                r#"
+                SELECT r.project_id
+                FROM results res
+                JOIN tests t ON t.id = res.test_id
+                JOIN runs r ON r.id = t.run_id
+                WHERE res.id = $1
+                "#
+            }
+            Self::Cluster => "SELECT project_id FROM result_clusters WHERE id = $1",
+        }
+    }
+}
+
+/// Owning project for an entity id (404 when missing).
+pub(crate) async fn project_of<'e, E>(ex: E, kind: Owned, id: Uuid) -> AppResult<Uuid>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    sqlx::query_scalar(kind.sql())
+        .bind(id)
+        .fetch_optional(ex)
+        .await?
+        .ok_or(crate::error::AppError::NotFound)
+}
+
+/// Body / FK ids must belong to the route's project (400 when missing or foreign).
+pub(crate) async fn ensure_in_project<'e, E>(
+    ex: E,
+    kind: Owned,
+    id: Uuid,
+    project_id: Uuid,
+) -> AppResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    match project_of(ex, kind, id).await {
+        Ok(pid) if pid == project_id => Ok(()),
+        Ok(_) | Err(crate::error::AppError::NotFound) => Err(crate::error::AppError::BadRequest(
+            format!("{kind:?} not found in project"),
+        )),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) async fn list_scoped<T>(
     db: &sqlx::PgPool,
     sql: &'static str,
@@ -267,6 +354,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/webhooks/{id}",
         "/webhooks/{id}/ping",
         "/admin/users",
+        "/admin/users/{id}",
         "/imports/testlink-xml",
         "/imports/testrail-csv",
         "/integrations/oidc",
@@ -415,6 +503,7 @@ fn routes() -> Router<AppState> {
         )
         .route("/webhooks/{id}/ping", post(reports::ping_webhook_handler))
         .route("/admin/users", get(admin::list_users))
+        .route("/admin/users/{id}", patch(admin::patch_user))
         .route("/imports/testlink-xml", post(admin::import_testlink_xml))
         .route("/imports/testrail-csv", post(admin::import_testrail_csv))
         .route("/integrations/oidc", get(admin::oidc_status))

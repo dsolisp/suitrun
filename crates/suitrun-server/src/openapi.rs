@@ -92,6 +92,7 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::reports::delete_webhook,
         crate::api::reports::ping_webhook_handler,
         crate::api::admin::list_users,
+        crate::api::admin::patch_user,
         crate::api::admin::import_testlink_xml,
         crate::api::admin::import_testrail_csv,
         crate::api::admin::oidc_status,
@@ -116,6 +117,9 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::results::OverrideVisualResponse,
         crate::quarantine::QuarantineRecord,
         crate::api::runs::CreateClusterQuarantine,
+        crate::api::admin::GlobalRole,
+        crate::api::admin::PatchUser,
+        crate::api::admin::AdminUser,
     )),
     tags(
         (name = "health", description = "Liveness"),
@@ -188,9 +192,15 @@ pub fn openapi_json() -> String {
 #[cfg(test)]
 mod routes_test {
     use super::ApiDoc;
-    use crate::api::router_path_templates;
+    use crate::api::{router, router_path_templates};
+    use crate::state::AppState;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
     use std::collections::BTreeSet;
+    use std::path::Path;
+    use tower::ServiceExt;
     use utoipa::OpenApi;
+    use uuid::Uuid;
 
     #[test]
     fn openapi_documents_every_router_path() {
@@ -218,5 +228,63 @@ mod routes_test {
             orphans.is_empty(),
             "OpenAPI paths not in router: {orphans:?}"
         );
+    }
+
+    /// Routed methods return non-405 (auth extractors yield 401). Unrouted methods are 405.
+    #[tokio::test]
+    async fn openapi_documents_every_router_method() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://unused").unwrap();
+        let app = router(AppState::new(
+            pool,
+            crate::test_support::cfg(Path::new("/tmp"), Default::default()),
+        ));
+        let spec = ApiDoc::openapi();
+        let nil = Uuid::nil().to_string();
+        for tmpl in router_path_templates() {
+            let path = tmpl
+                .replace("{id}", &nil)
+                .replace("{project_id}", &nil)
+                .replace("{group_id}", &nil)
+                .replace("{artifact_id}", &nil);
+            let mut routed = BTreeSet::new();
+            for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                let res = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(&path)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                if res.status() != StatusCode::METHOD_NOT_ALLOWED {
+                    routed.insert(method);
+                }
+            }
+            let mut documented = BTreeSet::new();
+            if let Some(item) = spec.paths.paths.get(&format!("/api/v1{tmpl}")) {
+                if item.get.is_some() {
+                    documented.insert("GET");
+                }
+                if item.post.is_some() {
+                    documented.insert("POST");
+                }
+                if item.put.is_some() {
+                    documented.insert("PUT");
+                }
+                if item.patch.is_some() {
+                    documented.insert("PATCH");
+                }
+                if item.delete.is_some() {
+                    documented.insert("DELETE");
+                }
+            }
+            assert_eq!(
+                routed, documented,
+                "method set mismatch for {tmpl}: routed={routed:?} documented={documented:?}"
+            );
+        }
     }
 }

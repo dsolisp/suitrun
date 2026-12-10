@@ -35,6 +35,7 @@ pub fn cfg(dir: &Path, ai: AiConfig) -> Config {
         oidc_issuer: None,
         oidc_client_id: None,
         oidc_client_secret: None,
+        oidc_allowed_domains: vec![],
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
         ai,

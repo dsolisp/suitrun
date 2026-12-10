@@ -218,7 +218,7 @@ pub async fn oidc_callback(
         .or_else(|| email.clone())
         .unwrap_or_else(|| subject.clone());
 
-    let user = find_or_create_oidc_user(
+    let user = match find_or_create_oidc_user(
         &state,
         settings.issuer,
         &subject,
@@ -226,7 +226,17 @@ pub async fn oidc_callback(
         email_verified,
         &display_name,
     )
-    .await?;
+    .await
+    {
+        Err(AppError::Forbidden) => {
+            return Ok(Redirect::temporary(&format!(
+                "{}/login#error=domain_not_allowed",
+                settings.public_url.trim_end_matches('/')
+            ))
+            .into_response());
+        }
+        other => other?,
+    };
     let session = create_session(&state, user).await?;
     Ok(Redirect::temporary(&session_redirect_url(settings.public_url, &session)).into_response())
 }
@@ -263,6 +273,9 @@ async fn find_or_create_oidc_user(
     if let Some(id) = find_user_id_by_email(state, email).await? {
         link_oidc_identity(state, id, issuer, subject).await?;
         return load_user_by_id(state, id).await;
+    }
+    if !state.config.oidc_email_allowed(email) {
+        return Err(AppError::Forbidden);
     }
     create_oidc_user(state, issuer, subject, email, display_name).await
 }
@@ -312,6 +325,7 @@ async fn load_user_by_id(state: &AppState, id: Uuid) -> AppResult<AuthUser> {
         global_role: row.3,
         permissions: load_permissions(state, row.0).await?,
         token_scopes: None,
+        token_project_id: None,
     })
 }
 

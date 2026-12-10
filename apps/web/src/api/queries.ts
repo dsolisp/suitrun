@@ -365,6 +365,19 @@ export function useUsers() {
   })
 }
 
+export function usePatchUser() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...body
+    }: { id: string } & Schemas['PatchUser']) => api.patchUser(id, body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.users })
+    },
+  })
+}
+
 export function useOidcStatus() {
   return useQuery({
     queryKey: keys.oidc,
