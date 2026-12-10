@@ -647,6 +647,52 @@
         ]
       }
     },
+    "/api/v1/cases/{id}/history": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "case_history",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Case id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recent results with pass rate and p50 duration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseHistory"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/cases/{id}/steps": {
       "get": {
         "tags": [
@@ -4379,6 +4425,78 @@
             "format": "uuid"
           },
           "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CaseHistory": {
+        "type": "object",
+        "required": [
+          "case_id",
+          "items",
+          "pass_rate",
+          "limit"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CaseHistoryItem"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "p50_elapsed_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Median `elapsed_ms` over non-null values in the window."
+          },
+          "pass_rate": {
+            "type": "number",
+            "format": "double",
+            "description": "Passed / total over the returned window (0 when empty)."
+          }
+        }
+      },
+      "CaseHistoryItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "commit_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "elapsed_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
             "type": "string"
           }
         }

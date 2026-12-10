@@ -55,6 +55,13 @@ export const api = {
       }),
     ),
 
+  getCaseHistory: (id: string, query?: { limit?: number }) =>
+    unwrap(
+      client.GET('/api/v1/cases/{id}/history', {
+        params: { path: { id }, query },
+      }),
+    ),
+
   updateCase: (caseId: string, body: Schemas['UpdateCase']) =>
     unwrap(
       client.PUT('/api/v1/cases/{id}', {

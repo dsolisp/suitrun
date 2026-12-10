@@ -487,6 +487,7 @@ fn methods_and_body(
                 Some(json!({"title": "c2", "folder_id": own.folder_id})),
             ),
         ],
+        "/cases/{id}/history" => vec![("GET", None)],
         "/cases/{id}/versions" => vec![
             ("GET", None),
             ("POST", Some(json!({"summary": "s", "preconditions": ""}))),

@@ -47,6 +47,9 @@ export interface paths {
     put: operations["update_case"];
     delete: operations["delete_case"];
   };
+  "/api/v1/cases/{id}/history": {
+    get: operations["case_history"];
+  };
   "/api/v1/cases/{id}/steps": {
     get: operations["list_case_steps"];
     put: operations["replace_case_steps"];
@@ -353,6 +356,33 @@ export interface components {
       /** Format: uuid */
       project_id: string;
       title: string;
+    };
+    CaseHistory: {
+      /** Format: uuid */
+      case_id: string;
+      items: components["schemas"]["CaseHistoryItem"][];
+      /** Format: int64 */
+      limit: number;
+      /**
+       * Format: int32
+       * @description Median `elapsed_ms` over non-null values in the window.
+       */
+      p50_elapsed_ms?: number | null;
+      /**
+       * Format: double
+       * @description Passed / total over the returned window (0 when empty).
+       */
+      pass_rate: number;
+    };
+    CaseHistoryItem: {
+      commit_sha?: string | null;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: int32 */
+      elapsed_ms?: number | null;
+      /** Format: uuid */
+      id: string;
+      status: string;
     };
     CaseRef: {
       /** Format: uuid */
@@ -1811,6 +1841,25 @@ export interface operations {
       /** @description Deleted */
       204: {
         content: never;
+      };
+    };
+  };
+  case_history: {
+    parameters: {
+      query?: {
+        limit?: number;
+      };
+      path: {
+        /** @description Case id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Recent results with pass rate and p50 duration */
+      200: {
+        content: {
+          "application/json": components["schemas"]["CaseHistory"];
+        };
       };
     };
   };
