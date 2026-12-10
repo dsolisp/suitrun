@@ -85,9 +85,10 @@ fn like_pattern(raw: &str) -> String {
     responses((status = 200, description = "Summary", body = ProjectReportSummary)))]
 pub(crate) async fn report_summary(
     State(state): State<AppState>,
-    _user: ReportsView,
+    user: ReportsView,
     Path(project_id): Path<Uuid>,
 ) -> AppResult<Json<ProjectReportSummary>> {
+    user.require_project(project_id)?;
     let case_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cases WHERE project_id = $1")
         .bind(project_id)
         .fetch_one(&state.db)
@@ -248,10 +249,11 @@ fn default_true() -> bool {
     responses((status = 200, description = "Webhooks", body = Page<Webhook>)))]
 pub(crate) async fn list_webhooks(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Webhook>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -268,10 +270,11 @@ pub(crate) async fn list_webhooks(
     responses((status = 201, description = "Created", body = WebhookCreated)))]
 pub(crate) async fn create_webhook(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateWebhook>,
 ) -> AppResult<(StatusCode, Json<WebhookCreated>)> {
+    user.require_project(project_id)?;
     validate_webhook_url(&body.url)?;
     let row = sqlx::query_as(
         r#"INSERT INTO webhooks (project_id, url, secret, events, is_active) VALUES ($1, $2, $3, $4, $5) RETURNING id, url, events"#,

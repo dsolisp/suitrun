@@ -77,6 +77,9 @@ enum AuthCmd {
         name: String,
         #[arg(long, default_value = "results.write,runs.write")]
         scopes: String,
+        /// Optional project bind; token is rejected on other projects' routes.
+        #[arg(long)]
+        project_id: Option<Uuid>,
     },
 }
 
@@ -199,8 +202,13 @@ async fn main() -> Result<()> {
     let client = ApiClient::new(&cli.url, &cli.token);
     match cli.command {
         Commands::Auth {
-            command: AuthCmd::CreateToken { name, scopes },
-        } => create_token(&client, &name, &scopes).await?,
+            command:
+                AuthCmd::CreateToken {
+                    name,
+                    scopes,
+                    project_id,
+                },
+        } => create_token(&client, &name, &scopes, project_id).await?,
         Commands::Results {
             command: ResultsCmd::ImportJunit(args),
         } => run_import(&client, args, ReportKind::Junit).await?,
@@ -320,18 +328,23 @@ async fn recommend(
     Ok(())
 }
 
-async fn create_token(client: &ApiClient, name: &str, scopes: &str) -> Result<()> {
+async fn create_token(
+    client: &ApiClient,
+    name: &str,
+    scopes: &str,
+    project_id: Option<Uuid>,
+) -> Result<()> {
     let scopes: Vec<String> = scopes
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
+    let mut body = serde_json::json!({ "name": name, "scopes": scopes });
+    if let Some(pid) = project_id {
+        body["project_id"] = serde_json::json!(pid);
+    }
     let (status, body) = client
-        .post_json_text(
-            "/api/v1/auth/tokens",
-            &serde_json::json!({ "name": name, "scopes": scopes }),
-            &[],
-        )
+        .post_json_text("/api/v1/auth/tokens", &body, &[])
         .await
         .context("POST /auth/tokens")?;
     if !status.is_success() {

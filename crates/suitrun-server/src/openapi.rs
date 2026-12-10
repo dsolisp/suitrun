@@ -92,6 +92,7 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::reports::delete_webhook,
         crate::api::reports::ping_webhook_handler,
         crate::api::admin::list_users,
+        crate::api::admin::patch_user,
         crate::api::admin::import_testlink_xml,
         crate::api::admin::import_testrail_csv,
         crate::api::admin::oidc_status,

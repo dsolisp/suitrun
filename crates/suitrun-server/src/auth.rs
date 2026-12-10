@@ -31,6 +31,9 @@ pub struct AuthUser {
     /// Present when authenticated via API token; scopes constrain `require`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_scopes: Option<Vec<String>>,
+    /// When set, API token may only access this project (#85).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_project_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -51,6 +54,9 @@ pub struct CreateApiTokenRequest {
     pub name: String,
     #[serde(default)]
     pub scopes: Vec<String>,
+    /// When set, the token is rejected on other projects' routes.
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
 }
 
 fn default_token_name() -> String {
@@ -62,6 +68,9 @@ pub struct CreateApiTokenResponse {
     pub id: Uuid,
     pub name: String,
     pub scopes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
+    /// Raw secret; shown once. Stored only as SHA-256 hash.
     pub token: String,
 }
 
@@ -70,6 +79,7 @@ pub struct ApiTokenInfo {
     pub id: Uuid,
     pub name: String,
     pub scopes: Vec<String>,
+    pub project_id: Option<Uuid>,
     pub created_at: chrono::DateTime<Utc>,
     pub expires_at: Option<chrono::DateTime<Utc>>,
     pub revoked_at: Option<chrono::DateTime<Utc>>,
@@ -173,6 +183,7 @@ pub async fn login(state: &AppState, req: LoginRequest) -> AppResult<LoginRespon
             global_role: role,
             permissions,
             token_scopes: None,
+            token_project_id: None,
         },
     )
     .await
@@ -223,13 +234,23 @@ pub async fn user_from_bearer(state: &AppState, bearer: &str) -> AppResult<AuthU
             global_role: role,
             permissions,
             token_scopes: None,
+            token_project_id: None,
         });
     }
 
-    // API token path (include scopes)
-    let row: Option<(Uuid, String, String, String, Vec<String>)> = sqlx::query_as(
+    // API token path (include scopes + optional project bind)
+    #[derive(sqlx::FromRow)]
+    struct TokenAuthRow {
+        id: Uuid,
+        email: String,
+        display_name: String,
+        role: String,
+        scopes: Vec<String>,
+        project_id: Option<Uuid>,
+    }
+    let row: Option<TokenAuthRow> = sqlx::query_as(
         r#"
-        SELECT u.id, u.email, u.display_name, r.name, t.scopes
+        SELECT u.id, u.email, u.display_name, r.name AS role, t.scopes, t.project_id
         FROM api_tokens t
         JOIN users u ON u.id = t.user_id
         JOIN roles r ON r.id = u.global_role_id
@@ -243,9 +264,17 @@ pub async fn user_from_bearer(state: &AppState, bearer: &str) -> AppResult<AuthU
     .fetch_optional(&state.db)
     .await?;
 
-    let Some((id, email, display_name, role, scopes)) = row else {
+    let Some(row) = row else {
         return Err(AppError::Unauthorized);
     };
+    let TokenAuthRow {
+        id,
+        email,
+        display_name,
+        role,
+        scopes,
+        project_id,
+    } = row;
     let permissions = load_permissions(state, id).await?;
     let scopes: Vec<String> = scopes.into_iter().map(|s| normalize_scope(&s)).collect();
 
@@ -256,6 +285,7 @@ pub async fn user_from_bearer(state: &AppState, bearer: &str) -> AppResult<AuthU
         global_role: role,
         permissions,
         token_scopes: Some(scopes),
+        token_project_id: project_id,
     })
 }
 
@@ -275,6 +305,14 @@ impl AuthUser {
             }
         }
         Ok(())
+    }
+
+    /// Project-bound API tokens may not touch another project (#85).
+    pub fn require_project(&self, project_id: Uuid) -> AppResult<()> {
+        match self.token_project_id {
+            Some(bound) if bound != project_id => Err(AppError::Forbidden),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -315,12 +353,23 @@ pub async fn create_api_token(
     let scopes =
         validate_requested_scopes(&requested, &user.permissions).map_err(AppError::BadRequest)?;
 
+    if let Some(pid) = body.project_id {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)")
+                .bind(pid)
+                .fetch_one(&state.db)
+                .await?;
+        if !exists {
+            return Err(AppError::BadRequest("project_id not found".into()));
+        }
+    }
+
     let raw = random_token();
     let token_hash = hash_token(&raw);
     let id: Uuid = sqlx::query_scalar(
         r#"
-        INSERT INTO api_tokens (user_id, name, token_hash, scopes)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO api_tokens (user_id, name, token_hash, scopes, project_id)
+        VALUES ($1, $2, $3, $4, $5)
         RETURNING id
         "#,
     )
@@ -328,6 +377,7 @@ pub async fn create_api_token(
     .bind(&body.name)
     .bind(&token_hash)
     .bind(&scopes)
+    .bind(body.project_id)
     .fetch_one(&state.db)
     .await?;
 
@@ -337,6 +387,7 @@ pub async fn create_api_token(
             id,
             name: body.name,
             scopes,
+            project_id: body.project_id,
             token: raw,
         }),
     ))
@@ -353,7 +404,7 @@ pub async fn list_api_tokens(
         crate::api::list_scoped_page(
             &state.db,
             r#"
-            SELECT id, name, scopes, created_at, expires_at, revoked_at
+            SELECT id, name, scopes, project_id, created_at, expires_at, revoked_at
             FROM api_tokens
             WHERE user_id = $1
             ORDER BY created_at DESC

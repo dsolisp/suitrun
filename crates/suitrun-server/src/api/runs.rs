@@ -89,10 +89,11 @@ pub(crate) async fn runs_list(
     responses((status = 200, description = "Paginated runs", body = Page<Run>)))]
 pub(crate) async fn list_runs(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Run>>> {
+    user.require_project(project_id)?;
     Ok(Json(runs_list(&state, project_id, q).await?))
 }
 
@@ -104,6 +105,7 @@ pub(crate) async fn create_run(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateRun>,
 ) -> AppResult<(StatusCode, Json<RunCreated>)> {
+    user.require_project(project_id)?;
     let mut tx = state.db.begin().await?;
 
     let run_id: Uuid = sqlx::query_scalar(
@@ -200,10 +202,12 @@ pub(crate) async fn run_get(state: &AppState, id: Uuid) -> AppResult<Run> {
     responses((status = 200, description = "Run", body = Run)))]
 pub(crate) async fn get_run(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Run>> {
-    Ok(Json(run_get(&state, id).await?))
+    let run = run_get(&state, id).await?;
+    user.require_project(run.project_id)?;
+    Ok(Json(run))
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -218,10 +222,12 @@ pub struct UpdateRun {
     responses((status = 200, description = "Updated", body = Run)))]
 pub(crate) async fn update_run(
     State(state): State<AppState>,
-    _user: RunsManage,
+    user: RunsManage,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateRun>,
 ) -> AppResult<Json<Run>> {
+    let existing = run_get(&state, id).await?;
+    user.require_project(existing.project_id)?;
     let status = body.status.as_deref();
     let mut tx = state.db.begin().await?;
     let project_id: Option<Uuid> =

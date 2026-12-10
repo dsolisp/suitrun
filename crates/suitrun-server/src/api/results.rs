@@ -227,6 +227,7 @@ pub(crate) async fn create_result(
     else {
         return Err(AppError::NotFound);
     };
+    user.require_project(project_id)?;
 
     let status = crate::quarantine::effective_status(
         &state.db,
@@ -544,6 +545,9 @@ pub async fn ingest_bulk(
         .bind(run_id)
         .fetch_optional(&state.db)
         .await?;
+        if let Some((project_id, _)) = run_meta {
+            user.require_project(project_id)?;
+        }
         let tests: Vec<RunTestRow> = if run_meta.is_some() {
             sqlx::query_as(
                 r#"
@@ -630,6 +634,7 @@ pub async fn ingest_bulk(
     let Some((project_id, policy_enabled)) = run_meta else {
         return Err(AppError::NotFound);
     };
+    user.require_project(project_id)?;
     let tests: Vec<RunTestRow> = sqlx::query_as(
         r#"
         SELECT t.id, t.case_id, c.external_key, c.title
@@ -878,6 +883,7 @@ pub(crate) async fn upload_result_artifact(
     mut multipart: Multipart,
 ) -> AppResult<(StatusCode, Json<ResultArtifactRecord>)> {
     let project_id = result_project_id(&state.db, result_id).await?;
+    user.require_project(project_id)?;
 
     let mut kind_raw: Option<String> = None;
     let mut filename = String::from("upload.bin");
@@ -1146,6 +1152,7 @@ pub(crate) async fn upload_attachment(
     let owner_id = owner_id.ok_or_else(|| AppError::BadRequest("owner_id required".into()))?;
     let project_id =
         project_id.ok_or_else(|| AppError::BadRequest("project_id required".into()))?;
+    user.require_project(project_id)?;
     if data.is_empty() {
         return Err(AppError::BadRequest("file required".into()));
     }

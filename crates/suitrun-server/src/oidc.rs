@@ -242,7 +242,7 @@ fn urlencoding_encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-async fn find_or_create_oidc_user(
+pub(crate) async fn find_or_create_oidc_user(
     state: &AppState,
     issuer: &str,
     subject: &str,
@@ -263,6 +263,9 @@ async fn find_or_create_oidc_user(
     if let Some(id) = find_user_id_by_email(state, email).await? {
         link_oidc_identity(state, id, issuer, subject).await?;
         return load_user_by_id(state, id).await;
+    }
+    if !state.config.oidc_email_allowed(email) {
+        return Err(AppError::Forbidden);
     }
     create_oidc_user(state, issuer, subject, email, display_name).await
 }
@@ -312,6 +315,7 @@ async fn load_user_by_id(state: &AppState, id: Uuid) -> AppResult<AuthUser> {
         global_role: row.3,
         permissions: load_permissions(state, row.0).await?,
         token_scopes: None,
+        token_project_id: None,
     })
 }
 
@@ -364,4 +368,46 @@ async fn create_oidc_user(
         other => AppError::from(other),
     })?;
     load_user_by_id(state, id).await
+}
+
+#[cfg(test)]
+mod allowlist_tests {
+    use super::find_or_create_oidc_user;
+    use crate::auth;
+    use crate::error::AppError;
+    use crate::state::AppState;
+    use crate::test_support::cfg;
+
+    db_test!(
+        oidc_allowlist_rejects_other_domains_on_first_login,
+        |pool, dir| {
+            let mut conf = cfg(&dir, Default::default());
+            conf.oidc_allowed_domains = vec!["acme.io".into()];
+            let state = AppState::new(pool, conf);
+            auth::bootstrap_admin(&state).await.unwrap();
+
+            let err = find_or_create_oidc_user(
+                &state,
+                "http://idp.example",
+                "sub-evil",
+                Some("spy@evil.com"),
+                true,
+                "Spy",
+            )
+            .await;
+            assert!(matches!(err, Err(AppError::Forbidden)));
+
+            let user = find_or_create_oidc_user(
+                &state,
+                "http://idp.example",
+                "sub-ok",
+                Some("dev@acme.io"),
+                true,
+                "Dev",
+            )
+            .await
+            .unwrap();
+            assert_eq!(user.email, "dev@acme.io");
+        }
+    );
 }

@@ -74,7 +74,8 @@ Clients that do not offer `X25519MLKEM768` still fall back to classical `X25519`
 **Quantum-resistant in Suitrun itself (algorithm choice, not a formal PQ claim):**
 
 - Passwords: Argon2 (`auth.rs`).
-- Session and API token storage: SHA-256 hashes of random tokens (`hash_token`).
+- Session and API token storage: SHA-256 hashes of random tokens (`hash_token`). Raw API token secrets are shown once at creation.
+- Multi-team: API tokens may set optional `project_id`; bound tokens get HTTP 403 on other projects' routes. Unbound tokens keep global access.
 - Webhook delivery signatures: HMAC-SHA256 (`webhooks.rs`).
 
 **Depends on how you deploy:**

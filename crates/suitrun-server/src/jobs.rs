@@ -983,6 +983,7 @@ mod tests {
             oidc_issuer: None,
             oidc_client_id: None,
             oidc_client_secret: None,
+            oidc_allowed_domains: vec![],
             bootstrap_admin_email: "admin@suitrun.local".into(),
             bootstrap_admin_password: "adminadmin".into(),
             ai: Default::default(),

@@ -1,6 +1,6 @@
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -267,6 +267,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/webhooks/{id}",
         "/webhooks/{id}/ping",
         "/admin/users",
+        "/admin/users/{id}",
         "/imports/testlink-xml",
         "/imports/testrail-csv",
         "/integrations/oidc",
@@ -415,6 +416,7 @@ fn routes() -> Router<AppState> {
         )
         .route("/webhooks/{id}/ping", post(reports::ping_webhook_handler))
         .route("/admin/users", get(admin::list_users))
+        .route("/admin/users/{id}", patch(admin::patch_user))
         .route("/imports/testlink-xml", post(admin::import_testlink_xml))
         .route("/imports/testrail-csv", post(admin::import_testrail_csv))
         .route("/integrations/oidc", get(admin::oidc_status))

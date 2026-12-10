@@ -20,6 +20,7 @@ SUITRUN_OIDC_CLIENT_ID=suitrun
 | `SUITRUN_OIDC_ISSUER` | yes | IdP issuer URL used for discovery (`/.well-known/openid-configuration`). |
 | `SUITRUN_OIDC_CLIENT_ID` | yes | OIDC client id registered at the IdP. |
 | `SUITRUN_OIDC_CLIENT_SECRET` | no | Set for confidential clients; omit for public clients (PKCE-only). |
+| `SUITRUN_OIDC_ALLOWED_DOMAINS` | no | Comma-separated email domains allowed for **first-time** OIDC account creation (e.g. `acme.com,corp.io`). Empty = any verified email. Existing users can still link OIDC. |
 
 Register the derived callback URL as the redirect URI on the IdP.
 
@@ -37,6 +38,7 @@ Status: `GET /api/v1/integrations/oidc` returns `{ enabled, issuer, client_id, l
 - Preferred key: IdP `iss` + `sub` (stored as `users.oidc_issuer` / `users.oidc_subject`).
 - A verified email from the IdP (`email_verified=true`) links to an existing local account with the same email, including the bootstrap admin. Only point Suitrun at an IdP you trust to verify emails.
 - First login requires a verified email claim to create an account. New OIDC users get the **tester** global role. There is no IdP group → Suitrun role mapping.
+- When `SUITRUN_OIDC_ALLOWED_DOMAINS` is set, first-time provisioning rejects verified emails outside that list (HTTP 403).
 
 Recommended IdPs: Keycloak, Authentik, Auth0, Okta.
 
@@ -50,4 +52,4 @@ Suitrun does **not** implement a native SAML or LDAP stack. Use an IdP bridge:
 
 ## Roles
 
-New OIDC users start as `tester`. Assign other Suitrun roles (`admin`, `lead`, `viewer`) via project memberships after first login. IdP groups are not mapped automatically.
+New OIDC users start as `tester`. Change global roles or deactivate users with `PATCH /api/v1/admin/users/{id}` (requires `users.manage`), or from the Admin UI. IdP groups are not mapped automatically.

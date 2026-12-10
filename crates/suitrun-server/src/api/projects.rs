@@ -109,9 +109,10 @@ pub(crate) async fn load_project(state: &AppState, id: Uuid) -> AppResult<Projec
     responses((status = 200, description = "Project", body = Project)))]
 pub(crate) async fn get_project(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Project>> {
+    user.require_project(id)?;
     Ok(Json(load_project(&state, id).await?))
 }
 
@@ -127,10 +128,11 @@ pub struct UpdateProject {
     responses((status = 200, description = "Updated", body = Project)))]
 pub(crate) async fn update_project(
     State(state): State<AppState>,
-    _user: ProjectManage,
+    user: ProjectManage,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateProject>,
 ) -> AppResult<Json<Project>> {
+    user.require_project(id)?;
     ensure_affected(
         sqlx::query(
             r#"UPDATE projects SET
@@ -157,9 +159,10 @@ pub(crate) async fn update_project(
     responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_project(
     State(state): State<AppState>,
-    _user: ProjectManage,
+    user: ProjectManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    user.require_project(id)?;
     let status = delete_id(&state.db, "DELETE FROM projects WHERE id = $1", id).await?;
     crate::purge::remove_project_attachment_dir(&state.config.attachment_dir, id).await;
     Ok(status)
@@ -177,10 +180,11 @@ pub struct CreateFolder {
     responses((status = 200, description = "Folders", body = Page<Folder>)))]
 pub(crate) async fn list_folders(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Folder>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -197,10 +201,11 @@ pub(crate) async fn list_folders(
     responses((status = 201, description = "Created", body = FolderCreated)))]
 pub(crate) async fn create_folder(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateFolder>,
 ) -> AppResult<(StatusCode, Json<FolderCreated>)> {
+    user.require_project(project_id)?;
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO folders (project_id, parent_id, name, position) VALUES ($1, $2, $3, $4) RETURNING id"#,
     )

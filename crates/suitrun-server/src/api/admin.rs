@@ -178,6 +178,7 @@ pub(crate) async fn import_testlink_xml(
     user: CasesEdit,
     Json(body): Json<ImportBody>,
 ) -> AppResult<Json<ImportResult>> {
+    user.require_project(body.project_id)?;
     let cases = parse_testlink_xml(&body.content)?;
     let folder_id = ensure_import_folder(&state, body.project_id, body.folder_id).await?;
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
@@ -190,6 +191,7 @@ pub(crate) async fn import_testrail_csv(
     user: CasesEdit,
     Json(body): Json<ImportBody>,
 ) -> AppResult<Json<ImportResult>> {
+    user.require_project(body.project_id)?;
     let cases = parse_testrail_csv(&body.content)?;
     let folder_id = ensure_import_folder(&state, body.project_id, body.folder_id).await?;
     import_cases_into_project(&state, &user, body.project_id, folder_id, cases).await
@@ -208,6 +210,84 @@ pub(crate) async fn list_users(
             r#"SELECT u.id, u.email, u.display_name, r.name AS role, u.is_active, u.created_at FROM users u JOIN roles r ON r.id = u.global_role_id ORDER BY u.email LIMIT $1 OFFSET $2"#,
             "SELECT count(*) FROM users",
             q,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct PatchUser {
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub is_active: Option<bool>,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/users/{id}",
+    tag = "admin",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "User id")),
+    request_body = PatchUser,
+    responses(
+        (status = 200, description = "Updated user", body = AdminUser),
+        (status = 400, description = "Bad request", body = crate::error::ErrorBody),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorBody),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody),
+    )
+)]
+pub(crate) async fn patch_user(
+    State(state): State<AppState>,
+    actor: UsersManage,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PatchUser>,
+) -> AppResult<Json<AdminUser>> {
+    if body.role.is_none() && body.is_active.is_none() {
+        return Err(AppError::BadRequest("provide role and/or is_active".into()));
+    }
+    if body.is_active == Some(false) && id == actor.id {
+        return Err(AppError::BadRequest(
+            "cannot deactivate your own account".into(),
+        ));
+    }
+
+    let role_id: Option<Uuid> = if let Some(ref name) = body.role {
+        let rid: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM roles WHERE name = $1 AND is_system")
+                .bind(name)
+                .fetch_optional(&state.db)
+                .await?;
+        Some(rid.ok_or_else(|| AppError::BadRequest(format!("unknown role '{name}'")))?)
+    } else {
+        None
+    };
+
+    let n = sqlx::query(
+        r#"
+        UPDATE users SET
+            global_role_id = COALESCE($2, global_role_id),
+            is_active = COALESCE($3, is_active),
+            updated_at = now()
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .bind(role_id)
+    .bind(body.is_active)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+
+    Ok(Json(
+        fetch_one(
+            &state.db,
+            r#"SELECT u.id, u.email, u.display_name, r.name AS role, u.is_active, u.created_at
+               FROM users u JOIN roles r ON r.id = u.global_role_id WHERE u.id = $1"#,
+            id,
         )
         .await?,
     ))

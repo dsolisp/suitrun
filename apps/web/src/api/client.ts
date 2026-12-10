@@ -282,6 +282,17 @@ export const api = {
       }),
     ),
 
+  patchUser: (
+    id: string,
+    body: { role?: string; is_active?: boolean },
+  ) =>
+    unwrap(
+      client.PATCH('/api/v1/admin/users/{id}', {
+        params: { path: { id } },
+        body,
+      }),
+    ),
+
   oidcStatus: () =>
     unwrap(client.GET('/api/v1/integrations/oidc')),
 }

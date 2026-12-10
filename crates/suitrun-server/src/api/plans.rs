@@ -105,10 +105,11 @@ pub struct LinkedCount {
     responses((status = 200, description = "Plans", body = Page<Plan>)))]
 pub(crate) async fn list_plans(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Plan>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -129,6 +130,7 @@ pub(crate) async fn create_plan(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreatePlan>,
 ) -> AppResult<(StatusCode, Json<PlanCreated>)> {
+    user.require_project(project_id)?;
     let row = sqlx::query_as(
         r#"INSERT INTO plans (project_id, milestone_id, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, name, project_id"#,
     )
@@ -193,10 +195,11 @@ pub struct NamedBody {
     responses((status = 200, description = "Groups", body = Page<ConfigGroup>)))]
 pub(crate) async fn list_config_groups(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<ConfigGroup>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -213,10 +216,11 @@ pub(crate) async fn list_config_groups(
     responses((status = 201, description = "Created", body = ConfigGroupCreated)))]
 pub(crate) async fn create_config_group(
     State(state): State<AppState>,
-    _user: ProjectManage,
+    user: ProjectManage,
     Path(project_id): Path<Uuid>,
     Json(body): Json<NamedBody>,
 ) -> AppResult<(StatusCode, Json<ConfigGroupCreated>)> {
+    user.require_project(project_id)?;
     let row = sqlx::query_as(
         r#"INSERT INTO configuration_groups (project_id, name) VALUES ($1, $2) RETURNING id, name"#,
     )
@@ -279,10 +283,11 @@ pub struct CreateMilestone {
     responses((status = 200, description = "Milestones", body = Page<Milestone>)))]
 pub(crate) async fn list_milestones(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Milestone>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -299,10 +304,11 @@ pub(crate) async fn list_milestones(
     responses((status = 201, description = "Created", body = MilestoneCreated)))]
 pub(crate) async fn create_milestone(
     State(state): State<AppState>,
-    _user: ProjectManage,
+    user: ProjectManage,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateMilestone>,
 ) -> AppResult<(StatusCode, Json<MilestoneCreated>)> {
+    user.require_project(project_id)?;
     let row = sqlx::query_as(
         r#"INSERT INTO milestones (project_id, parent_id, name, description, start_on, due_on) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, project_id"#,
     )
@@ -381,10 +387,11 @@ pub struct CreateRequirement {
     responses((status = 200, description = "Requirements", body = Page<Requirement>)))]
 pub(crate) async fn list_requirements(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Requirement>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -401,10 +408,11 @@ pub(crate) async fn list_requirements(
     responses((status = 201, description = "Created", body = RequirementCreated)))]
 pub(crate) async fn create_requirement(
     State(state): State<AppState>,
-    _user: RequirementsManage,
+    user: RequirementsManage,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateRequirement>,
 ) -> AppResult<(StatusCode, Json<RequirementCreated>)> {
+    user.require_project(project_id)?;
     let row = sqlx::query_as(
         r#"INSERT INTO requirements (project_id, parent_id, external_key, title, description) VALUES ($1, $2, $3, $4, $5) RETURNING id, external_key, title"#,
     )

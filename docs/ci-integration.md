@@ -72,10 +72,11 @@ suitrun-cli auth create-token \
   --url http://localhost:8080 \
   --token "$SESSION" \
   --name github-actions \
-  --scopes results.write,runs.write,cases.read
+  --scopes results.write,runs.write,cases.read \
+  --project-id "$PROJECT_ID"
 ```
 
-Store the returned `token` as `SUITRUN_TOKEN`. A token with only `results.write` can ingest results and cannot delete projects. Creating/closing runs needs `runs.write`.
+Store the returned `token` as `SUITRUN_TOKEN`. The raw secret is shown once and stored only as a SHA-256 hash. Prefer `--project-id` so the token cannot call other projects' routes (multi-team deployments). Omit `--project-id` for a global token (legacy behavior). A token with only `results.write` can ingest results and cannot delete projects. Creating/closing runs needs `runs.write`.
 
 ## 2. Create a run (CLI)
 

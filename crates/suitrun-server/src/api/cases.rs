@@ -175,10 +175,11 @@ pub(crate) async fn cases_list(
     responses((status = 200, description = "Paginated cases", body = Page<Case>)))]
 pub(crate) async fn list_cases(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListCasesQuery>,
 ) -> AppResult<Json<Page<Case>>> {
+    user.require_project(project_id)?;
     Ok(Json(cases_list(&state, project_id, q).await?))
 }
 
@@ -274,6 +275,7 @@ pub(crate) async fn create_case(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateCase>,
 ) -> AppResult<(StatusCode, Json<CaseCreated>)> {
+    user.require_project(project_id)?;
     Ok((
         StatusCode::CREATED,
         Json(insert_case(&state, user.id, project_id, &body).await?),
@@ -310,10 +312,12 @@ async fn load_case(state: &AppState, id: Uuid) -> AppResult<Case> {
     responses((status = 200, description = "Case detail", body = Case)))]
 pub(crate) async fn get_case(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Case>> {
-    Ok(Json(load_case(&state, id).await?))
+    let case = load_case(&state, id).await?;
+    user.require_project(case.project_id)?;
+    Ok(Json(case))
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -499,10 +503,11 @@ pub struct CreateSharedStep {
     responses((status = 200, description = "Shared steps", body = Page<SharedStep>)))]
 pub(crate) async fn list_shared_steps(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<SharedStep>>> {
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -519,10 +524,11 @@ pub(crate) async fn list_shared_steps(
     responses((status = 201, description = "Created", body = SharedStepCreated)))]
 pub(crate) async fn create_shared_step(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateSharedStep>,
 ) -> AppResult<(StatusCode, Json<SharedStepCreated>)> {
+    user.require_project(project_id)?;
     let content = if body.content.is_null() {
         json!([])
     } else {
@@ -602,10 +608,11 @@ pub struct RecommendRequest {
     responses((status = 200, description = "Shadow-mode ranked cases", body = crate::recommend::RecommendResult)))]
 pub(crate) async fn recommend_cases(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(project_id): Path<Uuid>,
     Json(body): Json<RecommendRequest>,
 ) -> AppResult<Json<crate::recommend::RecommendResult>> {
+    user.require_project(project_id)?;
     Ok(Json(
         crate::recommend::recommend(&state, project_id, &body.changed_files, body.run_id).await?,
     ))

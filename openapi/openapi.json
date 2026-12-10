@@ -55,6 +55,83 @@
         ]
       }
     },
+    "/api/v1/admin/users/{id}": {
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "patch_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUser"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/ai/draft-case": {
       "post": {
         "tags": [
@@ -3937,6 +4014,13 @@
           "name": {
             "type": "string"
           },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "revoked_at": {
             "type": [
               "string",
@@ -4009,6 +4093,14 @@
             "items": {
               "type": "string"
             }
+          },
+          "token_project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "When set, API token may only access this project (#85)."
           },
           "token_scopes": {
             "type": [
@@ -4835,6 +4927,14 @@
           "name": {
             "type": "string"
           },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "When set, the token is rejected on other projects' routes."
+          },
           "scopes": {
             "type": "array",
             "items": {
@@ -4859,6 +4959,13 @@
           "name": {
             "type": "string"
           },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "scopes": {
             "type": "array",
             "items": {
@@ -4866,7 +4973,8 @@
             }
           },
           "token": {
-            "type": "string"
+            "type": "string",
+            "description": "Raw secret; shown once. Stored only as SHA-256 hash."
           }
         }
       },
@@ -5844,6 +5952,13 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
                 },
                 "revoked_at": {
                   "type": [
@@ -7017,6 +7132,23 @@
           "total": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "PatchUser": {
+        "type": "object",
+        "properties": {
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
