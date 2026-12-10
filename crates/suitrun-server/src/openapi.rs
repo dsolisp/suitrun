@@ -192,9 +192,16 @@ pub fn openapi_json() -> String {
 #[cfg(test)]
 mod routes_test {
     use super::ApiDoc;
-    use crate::api::router_path_templates;
+    use crate::api::{router, router_path_templates};
+    use crate::config::Config;
+    use crate::state::AppState;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
     use std::collections::BTreeSet;
+    use tower::ServiceExt;
     use utoipa::OpenApi;
+    use uuid::Uuid;
 
     #[test]
     fn openapi_documents_every_router_path() {
@@ -222,5 +229,80 @@ mod routes_test {
             orphans.is_empty(),
             "OpenAPI paths not in router: {orphans:?}"
         );
+    }
+
+    /// Routed methods return non-405 (auth extractors yield 401). Unrouted methods are 405.
+    #[tokio::test]
+    async fn openapi_documents_every_router_method() {
+        let dir = std::env::temp_dir().join(format!("suitrun-oa-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = sqlx::PgPool::connect_lazy("postgres://unused").unwrap();
+        let app = router(AppState::new(
+            pool,
+            Config {
+                database_url: "postgres://unused".into(),
+                bind_addr: "127.0.0.1:0".into(),
+                attachment_dir: dir,
+                web_dist: None,
+                public_url: None,
+                oidc_issuer: None,
+                oidc_client_id: None,
+                oidc_client_secret: None,
+                oidc_allowed_domains: vec![],
+                bootstrap_admin_email: "admin@suitrun.local".into(),
+                bootstrap_admin_password: "adminadmin".into(),
+                ai: Default::default(),
+            },
+        ));
+        let spec = ApiDoc::openapi();
+        let nil = Uuid::nil().to_string();
+        for tmpl in router_path_templates() {
+            let path = tmpl
+                .replace("{id}", &nil)
+                .replace("{project_id}", &nil)
+                .replace("{group_id}", &nil)
+                .replace("{artifact_id}", &nil);
+            let mut routed = 0u32;
+            for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                let res = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(&path)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = res.status();
+                // Drain body so the connection is released.
+                let _ = res.into_body().collect().await;
+                if status != StatusCode::METHOD_NOT_ALLOWED {
+                    routed += 1;
+                }
+            }
+            let documented = spec
+                .paths
+                .paths
+                .get(&format!("/api/v1{tmpl}"))
+                .map(|item| {
+                    [
+                        item.get.is_some(),
+                        item.post.is_some(),
+                        item.put.is_some(),
+                        item.patch.is_some(),
+                        item.delete.is_some(),
+                    ]
+                    .into_iter()
+                    .filter(|x| *x)
+                    .count()
+                })
+                .unwrap_or(0) as u32;
+            assert_eq!(
+                routed, documented,
+                "method count mismatch for {tmpl}: routed={routed} documented={documented}"
+            );
+        }
     }
 }

@@ -16,6 +16,8 @@ use suitrun::auth;
 use suitrun::config::Config;
 use suitrun::state::AppState;
 
+const MULTIPART_BOUNDARY: &str = "----suitrun-test";
+
 pub fn config() -> Config {
     let dir = std::env::temp_dir().join(format!("suitrun-it-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -61,21 +63,42 @@ pub fn req(method: &str, uri: &str, token: Option<&str>, body: Option<Value>) ->
     }
 }
 
+/// Multipart POST with text `fields` and an optional file part named `file`.
 pub fn multipart_post(
     uri: &str,
     token: &str,
-    boundary: &str,
-    body: impl Into<Vec<u8>>,
+    fields: &[(&str, &str)],
+    file: Option<(&str, &[u8])>,
 ) -> Request<Body> {
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend(
+            format!(
+                "--{MULTIPART_BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .into_bytes(),
+        );
+    }
+    if let Some((filename, data)) = file {
+        body.extend(
+            format!(
+                "--{MULTIPART_BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .into_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend(b"\r\n");
+    }
+    body.extend(format!("--{MULTIPART_BOUNDARY}--\r\n").into_bytes());
     Request::builder()
         .method("POST")
         .uri(uri)
         .header("authorization", format!("Bearer {token}"))
         .header(
             "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
+            format!("multipart/form-data; boundary={MULTIPART_BOUNDARY}"),
         )
-        .body(Body::from(body.into()))
+        .body(Body::from(body))
         .unwrap()
 }
 
