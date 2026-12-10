@@ -192,7 +192,7 @@ pub fn openapi_json() -> String {
 #[cfg(test)]
 mod routes_test {
     use super::ApiDoc;
-    use crate::api::router_path_templates;
+    use crate::api::{router_path_templates, router_route_methods};
     use std::collections::BTreeSet;
     use utoipa::OpenApi;
 
@@ -221,6 +221,16 @@ mod routes_test {
         assert!(
             orphans.is_empty(),
             "OpenAPI paths not in router: {orphans:?}"
+        );
+    }
+
+    #[test]
+    fn route_methods_cover_every_path_template() {
+        let templates: BTreeSet<&str> = router_path_templates().iter().copied().collect();
+        let method_paths: BTreeSet<&str> = router_route_methods().iter().map(|(p, _)| *p).collect();
+        assert_eq!(
+            templates, method_paths,
+            "router_path_templates and router_route_methods path sets differ"
         );
     }
 }
