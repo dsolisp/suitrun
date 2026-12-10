@@ -227,7 +227,7 @@ pub(crate) async fn create_result(
     else {
         return Err(AppError::NotFound);
     };
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Test, test_id).await?;
 
     let status = crate::quarantine::effective_status(
         &state.db,
@@ -330,8 +330,7 @@ pub(crate) async fn get_result(
     user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ResultRecord>> {
-    let project_id = result_project_id(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Result, id).await?;
     Ok(Json(load_result(&state, id).await?))
 }
 
@@ -841,25 +840,6 @@ pub(crate) fn parse_artifact_kind(raw: &str) -> AppResult<&'static str> {
         .map_err(|err| AppError::BadRequest(err.to_string()))
 }
 
-pub(crate) async fn result_project_id<'c, E>(executor: E, result_id: Uuid) -> AppResult<Uuid>
-where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
-{
-    let project_id: Option<Uuid> = sqlx::query_scalar(
-        r#"
-        SELECT r.project_id
-        FROM results res
-        JOIN tests t ON t.id = res.test_id
-        JOIN runs r ON r.id = t.run_id
-        WHERE res.id = $1
-        "#,
-    )
-    .bind(result_id)
-    .fetch_optional(executor)
-    .await?;
-    project_id.ok_or(AppError::NotFound)
-}
-
 #[derive(Debug, sqlx::FromRow)]
 struct StoredFile {
     filename: String,
@@ -884,8 +864,9 @@ pub(crate) async fn upload_result_artifact(
     Path(result_id): Path<Uuid>,
     mut multipart: Multipart,
 ) -> AppResult<(StatusCode, Json<ResultArtifactRecord>)> {
-    let project_id = result_project_id(&state.db, result_id).await?;
-    user.require_project(project_id)?;
+    let project_id = user
+        .require_owned(&state.db, Owned::Result, result_id)
+        .await?;
 
     let mut kind_raw: Option<String> = None;
     let mut filename = String::from("upload.bin");
@@ -992,8 +973,7 @@ pub(crate) async fn override_visual(
     Path(id): Path<Uuid>,
     Json(body): Json<OverrideVisual>,
 ) -> AppResult<Json<OverrideVisualResponse>> {
-    let project_id = result_project_id(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Result, id).await?;
     crate::visual::override_verdict(&state.db, id, user.id, body.verdict, &body.rationale).await?;
     Ok(Json(OverrideVisualResponse {
         result_id: id,
@@ -1009,8 +989,8 @@ pub(crate) async fn list_result_artifacts(
     Path(result_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<ResultArtifactRecord>>> {
-    let project_id = result_project_id(&state.db, result_id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Result, result_id)
+        .await?;
     let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM results WHERE id = $1")
         .bind(result_id)
         .fetch_optional(&state.db)
@@ -1043,8 +1023,8 @@ pub(crate) async fn download_result_artifact(
     user: CasesView,
     Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Response> {
-    let project_id = super::project_of_artifact(&state.db, artifact_id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Artifact, artifact_id)
+        .await?;
     let row: Option<StoredFile> = sqlx::query_as(
         r#"
         SELECT filename, content_type, storage_key
@@ -1075,8 +1055,8 @@ pub(crate) async fn delete_result_artifact(
     user: ResultsEdit,
     Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
-    let project_id = super::project_of_artifact(&state.db, artifact_id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Artifact, artifact_id)
+        .await?;
     let storage_key: Option<String> = sqlx::query_scalar(
         "SELECT storage_key FROM result_artifacts WHERE id = $1 AND result_id = $2",
     )
@@ -1163,6 +1143,16 @@ pub(crate) async fn upload_attachment(
     let project_id =
         project_id.ok_or_else(|| AppError::BadRequest("project_id required".into()))?;
     user.require_project(project_id)?;
+    let owner_kind = match owner_type.as_str() {
+        "case" => Owned::Case,
+        "result" => Owned::Result,
+        other => {
+            return Err(AppError::BadRequest(format!(
+                "unsupported owner_type '{other}'"
+            )))
+        }
+    };
+    ensure_in_project(&state.db, owner_kind, owner_id, project_id).await?;
     if data.is_empty() {
         return Err(AppError::BadRequest("file required".into()));
     }
@@ -1212,8 +1202,7 @@ pub(crate) async fn download_attachment(
     user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Response> {
-    let project_id = super::project_of_attachment(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Attachment, id).await?;
     let row: Option<StoredFile> = sqlx::query_as(
         r#"SELECT filename, content_type, storage_key FROM attachments WHERE id = $1"#,
     )
@@ -1239,8 +1228,7 @@ pub(crate) async fn delete_attachment(
     user: CasesEdit,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let project_id = super::project_of_attachment(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Attachment, id).await?;
     let storage_key: Option<String> =
         sqlx::query_scalar("SELECT storage_key FROM attachments WHERE id = $1")
             .bind(id)

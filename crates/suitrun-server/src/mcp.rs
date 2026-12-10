@@ -217,8 +217,8 @@ impl SuitrunMcp {
         Parameters(args): Parameters<RunIdPage>,
     ) -> Result<CallToolResult, McpError> {
         let user = user_from_parts(&parts)?;
-        let project_id = crate::api::project_of_run(&self.state.db, args.run_id).await?;
-        user.require_project(project_id)?;
+        user.require_owned(&self.state.db, crate::api::Owned::Run, args.run_id)
+            .await?;
         json_ok(runs::clusters_list(&self.state, args.run_id, args.page).await?)
     }
 
@@ -289,8 +289,8 @@ impl SuitrunMcp {
         Parameters(args): Parameters<SimilarFailuresArgs>,
     ) -> Result<CallToolResult, McpError> {
         let user = user_from_parts(&parts)?;
-        let project_id = labeling::cluster_project_id(&self.state.db, args.cluster_id).await?;
-        user.require_project(project_id)?;
+        user.require_owned(&self.state.db, crate::api::Owned::Cluster, args.cluster_id)
+            .await?;
         json_ok(runs::similar_list(&self.state, args.cluster_id, args.limit).await?)
     }
 
@@ -324,8 +324,8 @@ impl SuitrunMcp {
         Parameters(args): Parameters<SuggestLabelArgs>,
     ) -> Result<CallToolResult, McpError> {
         let user = user_from_parts(&parts)?;
-        let project_id = labeling::cluster_project_id(&self.state.db, args.cluster_id).await?;
-        user.require_project(project_id)?;
+        user.require_owned(&self.state.db, crate::api::Owned::Cluster, args.cluster_id)
+            .await?;
         let label_id = labeling::suggest_label(
             &self.state.db,
             args.cluster_id,
@@ -351,8 +351,8 @@ impl SuitrunMcp {
         Parameters(args): Parameters<SuggestDefectArgs>,
     ) -> Result<CallToolResult, McpError> {
         let user = user_from_parts(&parts)?;
-        let project_id = labeling::cluster_project_id(&self.state.db, args.cluster_id).await?;
-        user.require_project(project_id)?;
+        user.require_owned(&self.state.db, crate::api::Owned::Cluster, args.cluster_id)
+            .await?;
         json_ok(
             runs::suggest_defect(
                 &self.state,
@@ -374,8 +374,8 @@ impl SuitrunMcp {
         Parameters(args): Parameters<SuggestQuarantineArgs>,
     ) -> Result<CallToolResult, McpError> {
         let user = user_from_parts(&parts)?;
-        let project_id = labeling::cluster_project_id(&self.state.db, args.cluster_id).await?;
-        user.require_project(project_id)?;
+        user.require_owned(&self.state.db, crate::api::Owned::Cluster, args.cluster_id)
+            .await?;
         json_ok(
             runs::suggest_quarantine(&self.state, user.id, args.cluster_id, &args.reason).await?,
         )

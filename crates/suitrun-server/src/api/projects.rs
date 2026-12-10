@@ -51,35 +51,32 @@ pub(crate) async fn projects_list(
     q: ListQuery,
     bound_project_id: Option<Uuid>,
 ) -> AppResult<Page<Project>> {
-    if let Some(pid) = bound_project_id {
-        let (limit, offset) = q.bounds();
-        let items: Vec<Project> = sqlx::query_as(
-            r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at
-               FROM projects WHERE id = $1 ORDER BY name LIMIT $2 OFFSET $3"#,
-        )
-        .bind(pid)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await?;
-        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE id = $1")
-            .bind(pid)
+    let (limit, offset) = q.bounds();
+    let items: Vec<Project> = sqlx::query_as(
+        r#"
+        SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at
+        FROM projects
+        WHERE ($1::uuid IS NULL OR id = $1)
+        ORDER BY name
+        LIMIT $2 OFFSET $3
+        "#,
+    )
+    .bind(bound_project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM projects WHERE ($1::uuid IS NULL OR id = $1)")
+            .bind(bound_project_id)
             .fetch_one(&state.db)
             .await?;
-        return Ok(Page {
-            items,
-            total,
-            limit,
-            offset,
-        });
-    }
-    list_page(
-        &state.db,
-        r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at FROM projects ORDER BY name LIMIT $1 OFFSET $2"#,
-        "SELECT count(*) FROM projects",
-        q,
-    )
-    .await
+    Ok(Page {
+        items,
+        total,
+        limit,
+        offset,
+    })
 }
 
 #[utoipa::path(get, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])), params(ListQuery),
@@ -268,8 +265,7 @@ pub(crate) async fn update_folder(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateFolder>,
 ) -> AppResult<Json<IdUpdated>> {
-    let project_id = super::project_of_folder(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Folder, id).await?;
     ensure_affected(
         sqlx::query(
             r#"UPDATE folders SET name = COALESCE($2, name), parent_id = COALESCE($3, parent_id), position = COALESCE($4, position) WHERE id = $1"#,
@@ -292,7 +288,6 @@ pub(crate) async fn delete_folder(
     user: CasesEdit,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let project_id = super::project_of_folder(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Folder, id).await?;
     delete_id(&state.db, "DELETE FROM folders WHERE id = $1", id).await
 }

@@ -131,6 +131,9 @@ pub(crate) async fn create_plan(
     Json(body): Json<CreatePlan>,
 ) -> AppResult<(StatusCode, Json<PlanCreated>)> {
     user.require_project(project_id)?;
+    if let Some(mid) = body.milestone_id {
+        ensure_in_project(&state.db, Owned::Milestone, mid, project_id).await?;
+    }
     let row = sqlx::query_as(
         r#"INSERT INTO plans (project_id, milestone_id, name, description, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, name, project_id"#,
     )
@@ -160,8 +163,7 @@ pub(crate) async fn get_plan(
     user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Plan>> {
-    let project_id = super::project_of_plan(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Plan, id).await?;
     Ok(Json(load_plan(&state, id).await?))
 }
 
@@ -173,8 +175,10 @@ pub(crate) async fn update_plan(
     Path(id): Path<Uuid>,
     Json(body): Json<CreatePlan>,
 ) -> AppResult<Json<Plan>> {
-    let project_id = super::project_of_plan(&state.db, id).await?;
-    user.require_project(project_id)?;
+    let project_id = user.require_owned(&state.db, Owned::Plan, id).await?;
+    if let Some(mid) = body.milestone_id {
+        ensure_in_project(&state.db, Owned::Milestone, mid, project_id).await?;
+    }
     ensure_affected(
         sqlx::query(
             r#"UPDATE plans SET name = $2, description = $3, milestone_id = $4 WHERE id = $1"#,
@@ -243,8 +247,8 @@ pub(crate) async fn list_configurations(
     Path(group_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Configuration>>> {
-    let project_id = super::project_of_config_group(&state.db, group_id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::ConfigGroup, group_id)
+        .await?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -265,8 +269,8 @@ pub(crate) async fn create_configuration(
     Path(group_id): Path<Uuid>,
     Json(body): Json<NamedBody>,
 ) -> AppResult<(StatusCode, Json<ConfigurationCreated>)> {
-    let project_id = super::project_of_config_group(&state.db, group_id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::ConfigGroup, group_id)
+        .await?;
     let row = sqlx::query_as(
         r#"INSERT INTO configurations (group_id, name) VALUES ($1, $2) RETURNING id, name, group_id"#,
     )
@@ -347,8 +351,7 @@ pub(crate) async fn get_milestone(
     user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Milestone>> {
-    let project_id = super::project_of_milestone(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Milestone, id).await?;
     Ok(Json(load_milestone(&state, id).await?))
 }
 
@@ -369,8 +372,7 @@ pub(crate) async fn update_milestone(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateMilestone>,
 ) -> AppResult<Json<Milestone>> {
-    let project_id = super::project_of_milestone(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Milestone, id).await?;
     ensure_affected(
         sqlx::query(r#"UPDATE milestones SET name = COALESCE($2, name), description = COALESCE($3, description), is_completed = COALESCE($4, is_completed), start_on = COALESCE($5, start_on), due_on = COALESCE($6, due_on) WHERE id = $1"#)
             .bind(id)
@@ -454,8 +456,8 @@ pub(crate) async fn get_requirement(
     user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Requirement>> {
-    let project_id = super::project_of_requirement(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Requirement, id)
+        .await?;
     Ok(Json(load_requirement(&state, id).await?))
 }
 
@@ -467,8 +469,8 @@ pub(crate) async fn update_requirement(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateRequirement>,
 ) -> AppResult<Json<Requirement>> {
-    let project_id = super::project_of_requirement(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Requirement, id)
+        .await?;
     ensure_affected(
         sqlx::query(r#"UPDATE requirements SET external_key = $2, title = $3, description = $4, parent_id = $5 WHERE id = $1"#)
             .bind(id)
@@ -490,8 +492,8 @@ pub(crate) async fn delete_requirement(
     user: RequirementsManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let project_id = super::project_of_requirement(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Requirement, id)
+        .await?;
     delete_id(&state.db, "DELETE FROM requirements WHERE id = $1", id).await
 }
 
@@ -508,9 +510,11 @@ pub(crate) async fn link_requirement_cases(
     Path(id): Path<Uuid>,
     Json(body): Json<LinkCases>,
 ) -> AppResult<Json<LinkedCount>> {
-    let project_id = super::project_of_requirement(&state.db, id).await?;
-    user.require_project(project_id)?;
+    let project_id = user
+        .require_owned(&state.db, Owned::Requirement, id)
+        .await?;
     for case_id in &body.case_ids {
+        ensure_in_project(&state.db, Owned::Case, *case_id, project_id).await?;
         sqlx::query(
             r#"INSERT INTO requirement_cases (requirement_id, case_id) VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
         )
@@ -537,8 +541,8 @@ pub(crate) async fn unlink_requirement_case(
     Path(id): Path<Uuid>,
     Query(q): Query<UnlinkCaseQuery>,
 ) -> AppResult<StatusCode> {
-    let project_id = super::project_of_requirement(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Requirement, id)
+        .await?;
     sqlx::query("DELETE FROM requirement_cases WHERE requirement_id = $1 AND case_id = $2")
         .bind(id)
         .bind(q.case_id)

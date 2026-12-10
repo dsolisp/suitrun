@@ -106,6 +106,12 @@ pub(crate) async fn create_run(
     Json(body): Json<CreateRun>,
 ) -> AppResult<(StatusCode, Json<RunCreated>)> {
     user.require_project(project_id)?;
+    if let Some(plan_id) = body.plan_id {
+        ensure_in_project(&state.db, Owned::Plan, plan_id, project_id).await?;
+    }
+    if let Some(milestone_id) = body.milestone_id {
+        ensure_in_project(&state.db, Owned::Milestone, milestone_id, project_id).await?;
+    }
     let mut tx = state.db.begin().await?;
 
     let run_id: Uuid = sqlx::query_scalar(
@@ -289,8 +295,7 @@ pub(crate) async fn run_events_sse(
     user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
-    let project_id = super::project_of_run(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Run, id).await?;
 
     let rx = state.run_events.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(move |msg| {
@@ -317,8 +322,7 @@ pub(crate) async fn list_tests(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<TestInRun>>> {
-    let project_id = super::project_of_run(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Run, id).await?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -591,8 +595,7 @@ pub(crate) async fn list_run_clusters(
     Path(run_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<ClusterRecord>>> {
-    let project_id = super::project_of_run(&state.db, run_id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Run, run_id).await?;
     Ok(Json(clusters_list(&state, run_id, q).await?))
 }
 
@@ -603,8 +606,7 @@ pub(crate) async fn get_cluster(
     user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ClusterDetail>> {
-    let project_id = labeling::cluster_project_id(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Cluster, id).await?;
     let Some(cluster) =
         sqlx::query_as::<_, ClusterRecord>(&format!("{CLUSTER_SELECT} WHERE c.id = $1"))
             .bind(id)
@@ -742,8 +744,7 @@ pub(crate) async fn list_similar_clusters(
     Path(id): Path<Uuid>,
     Query(q): Query<SimilarQuery>,
 ) -> AppResult<Json<SimilarClustersResponse>> {
-    let project_id = labeling::cluster_project_id(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Cluster, id).await?;
     Ok(Json(similar_list(&state, id, q.limit).await?))
 }
 
@@ -766,8 +767,7 @@ pub(crate) async fn override_cluster_label(
     Path(id): Path<Uuid>,
     Json(body): Json<OverrideClusterLabel>,
 ) -> AppResult<Json<OverrideClusterLabelResponse>> {
-    let project_id = labeling::cluster_project_id(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Cluster, id).await?;
     let label_id =
         labeling::override_label(&state.db, id, user.id, body.label, &body.rationale).await?;
     Ok(Json(OverrideClusterLabelResponse {
@@ -787,7 +787,7 @@ pub async fn suggest_defect(
 ) -> AppResult<ClusterDefectSuggestion> {
     let url = defect_url(url)?;
     let mut tx = state.db.begin().await?;
-    let project_id = labeling::cluster_project_id(&mut *tx, cluster_id).await?;
+    let project_id = project_of(&mut *tx, Owned::Cluster, cluster_id).await?;
     let suggestion = sqlx::query_as::<_, ClusterDefectSuggestion>(
         r#"
         INSERT INTO cluster_defect_suggestions (cluster_id, url, title, created_by)
@@ -838,11 +838,9 @@ pub(crate) async fn create_cluster_defect(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateClusterDefect>,
 ) -> AppResult<(StatusCode, Json<ClusterDefect>)> {
-    let project_id = labeling::cluster_project_id(&state.db, id).await?;
-    user.require_project(project_id)?;
+    let project_id = user.require_owned(&state.db, Owned::Cluster, id).await?;
     let url = defect_url(&body.url)?;
     let mut tx = state.db.begin().await?;
-    let project_id = labeling::cluster_project_id(&mut *tx, id).await?;
     let inserted = sqlx::query_as::<_, ClusterDefect>(
         r#"
         INSERT INTO result_defects (cluster_id, url, title, created_by)
@@ -888,7 +886,7 @@ pub async fn suggest_quarantine(
     reason: &str,
 ) -> AppResult<QuarantineSuggestion> {
     let mut tx = state.db.begin().await?;
-    let project_id = labeling::cluster_project_id(&mut *tx, cluster_id).await?;
+    let project_id = project_of(&mut *tx, Owned::Cluster, cluster_id).await?;
     let suggestion = sqlx::query_as::<_, QuarantineSuggestion>(
         r#"
         INSERT INTO cluster_quarantine_suggestions (cluster_id, reason, created_by)
@@ -937,8 +935,7 @@ pub(crate) async fn create_cluster_quarantine(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateClusterQuarantine>,
 ) -> AppResult<(StatusCode, Json<Vec<crate::quarantine::QuarantineRecord>>)> {
-    let project_id = labeling::cluster_project_id(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Cluster, id).await?;
     let rows = crate::quarantine::create_for_cluster(
         &state.db,
         user.id,

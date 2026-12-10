@@ -546,4 +546,27 @@ async fn oidc_allowlist_lookalikes_unverified_and_existing_link(pool: sqlx::PgPo
             .await
             .unwrap();
     assert_eq!(linked.as_deref(), Some("link-sub"));
+
+    // Allowed-domain first login provisions a new tester.
+    seed_state(&pool, "s-ok", "n-ok", "verifier").await;
+    put_code(
+        &idp,
+        "c-ok",
+        "n-ok",
+        TokenMode::Profile {
+            email: "dev@acme.io",
+            email_verified: true,
+            sub: "acme-dev",
+        },
+    );
+    let (status, loc, _) = callback(&app, "c-ok", "s-ok").await;
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT, "{loc:?}");
+    let dest = loc.expect("spa");
+    assert!(dest.contains("/login#token="), "{dest}");
+    let email: String =
+        sqlx::query_scalar("SELECT email FROM users WHERE oidc_subject = 'acme-dev'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(email, "dev@acme.io");
 }

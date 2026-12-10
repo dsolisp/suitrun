@@ -222,6 +222,7 @@ pub(crate) async fn insert_case(
     project_id: Uuid,
     body: &CreateCase,
 ) -> AppResult<CaseCreated> {
+    ensure_in_project(&state.db, Owned::Folder, body.folder_id, project_id).await?;
     let mut tx = state.db.begin().await?;
     let counter: i64 = sqlx::query_scalar(
         r#"UPDATE projects SET case_counter = case_counter + 1, updated_at = now() WHERE id = $1 RETURNING case_counter"#,
@@ -337,8 +338,10 @@ pub(crate) async fn update_case(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateCase>,
 ) -> AppResult<Json<Case>> {
-    let project_id = super::project_of_case(&state.db, id).await?;
-    user.require_project(project_id)?;
+    let project_id = user.require_owned(&state.db, Owned::Case, id).await?;
+    if let Some(folder_id) = body.folder_id {
+        ensure_in_project(&state.db, Owned::Folder, folder_id, project_id).await?;
+    }
     ensure_affected(
         sqlx::query(
             r#"UPDATE cases SET title = COALESCE($2, title), folder_id = COALESCE($3, folder_id), priority = COALESCE($4, priority), case_type = COALESCE($5, case_type), tags = COALESCE($6, tags), updated_at = now() WHERE id = $1"#,
@@ -363,8 +366,7 @@ pub(crate) async fn delete_case(
     user: CasesEdit,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let project_id = super::project_of_case(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Case, id).await?;
     delete_id(&state.db, "DELETE FROM cases WHERE id = $1", id).await
 }
 
@@ -376,8 +378,7 @@ pub(crate) async fn list_case_versions(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<CaseVersion>>> {
-    let project_id = super::project_of_case(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Case, id).await?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -440,8 +441,7 @@ pub(crate) async fn create_case_version(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateCaseVersion>,
 ) -> AppResult<(StatusCode, Json<CaseVersionCreated>)> {
-    let project_id = super::project_of_case(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Case, id).await?;
     Ok((
         StatusCode::CREATED,
         Json(insert_case_version(&state, user.id, id, body).await?),
@@ -456,8 +456,7 @@ pub(crate) async fn list_case_steps(
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<CaseStep>>> {
-    let project_id = super::project_of_case(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Case, id).await?;
     let version_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT cv.id FROM case_versions cv JOIN cases c ON c.id = cv.case_id AND c.current_version = cv.version WHERE c.id = $1"#,
     )
@@ -487,8 +486,7 @@ pub(crate) async fn replace_case_steps(
     Path(id): Path<Uuid>,
     Json(body): Json<Vec<CaseStepInput>>,
 ) -> AppResult<Json<CaseVersionCreated>> {
-    let project_id = super::project_of_case(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Case, id).await?;
     Ok(Json(
         insert_case_version(
             &state,
@@ -573,8 +571,7 @@ pub(crate) async fn get_shared_step(
     user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<SharedStep>> {
-    let project_id = super::project_of_shared_step(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::SharedStep, id).await?;
     Ok(Json(load_shared_step(&state, id).await?))
 }
 
@@ -586,8 +583,7 @@ pub(crate) async fn update_shared_step(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateSharedStep>,
 ) -> AppResult<Json<SharedStep>> {
-    let project_id = super::project_of_shared_step(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::SharedStep, id).await?;
     ensure_affected(
         sqlx::query(
             r#"UPDATE shared_steps SET name = $2, content = $3, updated_at = now() WHERE id = $1"#,
@@ -609,8 +605,7 @@ pub(crate) async fn delete_shared_step(
     user: CasesEdit,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let project_id = super::project_of_shared_step(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::SharedStep, id).await?;
     delete_id(&state.db, "DELETE FROM shared_steps WHERE id = $1", id).await
 }
 

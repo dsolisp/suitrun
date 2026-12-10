@@ -323,6 +323,21 @@ impl AuthUser {
             Ok(())
         }
     }
+
+    /// Resolve owning project for `id` and enforce the token binding. Returns the project id.
+    pub async fn require_owned<'e, E>(
+        &self,
+        ex: E,
+        kind: crate::api::Owned,
+        id: Uuid,
+    ) -> AppResult<Uuid>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        let project_id = crate::api::project_of(ex, kind, id).await?;
+        self.require_project(project_id)?;
+        Ok(project_id)
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {

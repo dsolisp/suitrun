@@ -118,8 +118,7 @@ pub(crate) async fn run_report_summary(
     user: ReportsView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<RunReportSummary>> {
-    let project_id = super::project_of_run(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Run, id).await?;
     let status_rows = list_scoped::<StatusCount>(
         &state.db,
         r#"SELECT latest_status, COUNT(*) AS count FROM tests WHERE run_id = $1 GROUP BY latest_status"#,
@@ -234,8 +233,7 @@ pub(crate) async fn ping_webhook_handler(
     user: IntegrationsManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let project_id = super::project_of_webhook(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Webhook, id).await?;
     Ok(Json(ping_webhook(&state, id).await?))
 }
 
@@ -306,8 +304,7 @@ pub(crate) async fn update_webhook(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateWebhook>,
 ) -> AppResult<Json<IdUpdated>> {
-    let project_id = super::project_of_webhook(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Webhook, id).await?;
     validate_webhook_url(&body.url)?;
     ensure_affected(
         sqlx::query(
@@ -332,7 +329,6 @@ pub(crate) async fn delete_webhook(
     user: IntegrationsManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let project_id = super::project_of_webhook(&state.db, id).await?;
-    user.require_project(project_id)?;
+    user.require_owned(&state.db, Owned::Webhook, id).await?;
     delete_id(&state.db, "DELETE FROM webhooks WHERE id = $1", id).await
 }

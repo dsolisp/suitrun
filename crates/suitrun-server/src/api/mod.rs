@@ -157,103 +157,119 @@ pub(crate) fn ensure_affected(n: u64) -> AppResult<()> {
     }
 }
 
-/// Owning project for an entity id (404 when missing). Used by ID-keyed routes
-/// before `AuthUser::require_project`.
-pub(crate) async fn project_of_case(db: &sqlx::PgPool, case_id: Uuid) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM cases WHERE id = $1")
-        .bind(case_id)
-        .fetch_optional(db)
+/// Entity kinds whose owning `project_id` can be resolved for authz.
+#[derive(Debug, Clone, Copy)]
+pub enum Owned {
+    Case,
+    Folder,
+    Run,
+    Plan,
+    Milestone,
+    Requirement,
+    SharedStep,
+    ConfigGroup,
+    Webhook,
+    Attachment,
+    Artifact,
+    Result,
+    Cluster,
+    Test,
+}
+
+impl Owned {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Case => "SELECT project_id FROM cases WHERE id = $1",
+            Self::Folder => "SELECT project_id FROM folders WHERE id = $1",
+            Self::Run => "SELECT project_id FROM runs WHERE id = $1",
+            Self::Plan => "SELECT project_id FROM plans WHERE id = $1",
+            Self::Milestone => "SELECT project_id FROM milestones WHERE id = $1",
+            Self::Requirement => "SELECT project_id FROM requirements WHERE id = $1",
+            Self::SharedStep => "SELECT project_id FROM shared_steps WHERE id = $1",
+            Self::ConfigGroup => "SELECT project_id FROM configuration_groups WHERE id = $1",
+            Self::Webhook => "SELECT project_id FROM webhooks WHERE id = $1",
+            Self::Attachment => "SELECT project_id FROM attachments WHERE id = $1",
+            Self::Artifact => "SELECT project_id FROM result_artifacts WHERE id = $1",
+            Self::Result => {
+                r#"
+                SELECT r.project_id
+                FROM results res
+                JOIN tests t ON t.id = res.test_id
+                JOIN runs r ON r.id = t.run_id
+                WHERE res.id = $1
+                "#
+            }
+            Self::Cluster => "SELECT project_id FROM result_clusters WHERE id = $1",
+            Self::Test => {
+                r#"
+                SELECT r.project_id
+                FROM tests t
+                JOIN runs r ON r.id = t.run_id
+                WHERE t.id = $1
+                "#
+            }
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Case => "case",
+            Self::Folder => "folder",
+            Self::Run => "run",
+            Self::Plan => "plan",
+            Self::Milestone => "milestone",
+            Self::Requirement => "requirement",
+            Self::SharedStep => "shared step",
+            Self::ConfigGroup => "configuration group",
+            Self::Webhook => "webhook",
+            Self::Attachment => "attachment",
+            Self::Artifact => "artifact",
+            Self::Result => "result",
+            Self::Cluster => "cluster",
+            Self::Test => "test",
+        }
+    }
+}
+
+/// Owning project for an entity id (404 when missing).
+pub async fn project_of<'e, E>(ex: E, kind: Owned, id: Uuid) -> AppResult<Uuid>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    sqlx::query_scalar(kind.sql())
+        .bind(id)
+        .fetch_optional(ex)
         .await?
         .ok_or(crate::error::AppError::NotFound)
 }
 
-pub(crate) async fn project_of_folder(db: &sqlx::PgPool, folder_id: Uuid) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM folders WHERE id = $1")
-        .bind(folder_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_run(db: &sqlx::PgPool, run_id: Uuid) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1")
-        .bind(run_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_plan(db: &sqlx::PgPool, plan_id: Uuid) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM plans WHERE id = $1")
-        .bind(plan_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_milestone(db: &sqlx::PgPool, milestone_id: Uuid) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM milestones WHERE id = $1")
-        .bind(milestone_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_requirement(
-    db: &sqlx::PgPool,
-    requirement_id: Uuid,
-) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM requirements WHERE id = $1")
-        .bind(requirement_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_shared_step(
-    db: &sqlx::PgPool,
-    shared_step_id: Uuid,
-) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM shared_steps WHERE id = $1")
-        .bind(shared_step_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_config_group(db: &sqlx::PgPool, group_id: Uuid) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM configuration_groups WHERE id = $1")
-        .bind(group_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_webhook(db: &sqlx::PgPool, webhook_id: Uuid) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM webhooks WHERE id = $1")
-        .bind(webhook_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_attachment(
-    db: &sqlx::PgPool,
-    attachment_id: Uuid,
-) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM attachments WHERE id = $1")
-        .bind(attachment_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
-}
-
-pub(crate) async fn project_of_artifact(db: &sqlx::PgPool, artifact_id: Uuid) -> AppResult<Uuid> {
-    sqlx::query_scalar("SELECT project_id FROM result_artifacts WHERE id = $1")
-        .bind(artifact_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(crate::error::AppError::NotFound)
+/// Body / FK ids must belong to the route's project (400 when missing or foreign).
+pub async fn ensure_in_project<'e, E>(
+    ex: E,
+    kind: Owned,
+    id: Uuid,
+    project_id: Uuid,
+) -> AppResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let owned = match project_of(ex, kind, id).await {
+        Ok(pid) => pid,
+        Err(crate::error::AppError::NotFound) => {
+            return Err(crate::error::AppError::BadRequest(format!(
+                "{} not found in project",
+                kind.label()
+            )));
+        }
+        Err(e) => return Err(e),
+    };
+    if owned != project_id {
+        return Err(crate::error::AppError::BadRequest(format!(
+            "{} not found in project",
+            kind.label()
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) async fn list_scoped<T>(

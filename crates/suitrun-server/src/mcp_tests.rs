@@ -416,98 +416,161 @@ db_test!(
     }
 );
 
-db_test!(
-    mcp_bound_token_filters_projects_and_forbids_foreign,
-    |pool, dir| {
-        let (_state, app, session) = boot(pool.clone(), &dir, AiConfig::default()).await;
+fn assert_mcp_forbidden(resp: &Value) {
+    let err = resp
+        .get("error")
+        .unwrap_or_else(|| panic!("expected JSON-RPC error, got {resp}"));
+    let msg = err["message"].as_str().unwrap_or("").to_ascii_lowercase();
+    assert!(
+        msg.contains("forbidden"),
+        "expected forbidden MCP error, got {resp}"
+    );
+}
 
-        let (st, proj_a) = send(
-            &app,
-            auth(
-                "POST",
-                "/projects",
-                &session,
-                Some(&json!({"key":"mcpA","name":"mcpA"}).to_string()),
+db_test!(mcp_bound_token_forbids_every_foreign_tool, |pool, dir| {
+    let (_state, app, session) = boot(pool.clone(), &dir, AiConfig::default()).await;
+
+    let (st, proj_a) = send(
+        &app,
+        auth(
+            "POST",
+            "/projects",
+            &session,
+            Some(&json!({"key":"mcpA","name":"mcpA"}).to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{proj_a}");
+    let a = proj_a["id"].as_str().unwrap().to_string();
+
+    let (st, proj_b) = send(
+        &app,
+        auth(
+            "POST",
+            "/projects",
+            &session,
+            Some(&json!({"key":"mcpB","name":"mcpB"}).to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{proj_b}");
+    let _ = proj_b;
+
+    let run_b = seed_failed_run(&app, &session).await;
+    let (_, run) = send(&app, auth("GET", &format!("/runs/{run_b}"), &session, None)).await;
+    let foreign_project = run["project_id"].as_str().unwrap().to_string();
+    triage::triage_run(&pool, run_b).await.unwrap();
+    let cluster_b: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1 LIMIT 1")
+            .bind(run_b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let (st, tok) = send(
+        &app,
+        auth(
+            "POST",
+            "/auth/tokens",
+            &session,
+            Some(
+                &json!({
+                    "name": "bound",
+                    "scopes": ["admin"],
+                    "project_id": a
+                })
+                .to_string(),
             ),
-        )
-        .await;
-        assert_eq!(st, StatusCode::CREATED, "{proj_a}");
-        let a = proj_a["id"].as_str().unwrap();
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{tok}");
+    let bound = tok["token"].as_str().unwrap();
 
-        let (st, proj_b) = send(
-            &app,
-            auth(
-                "POST",
-                "/projects",
-                &session,
-                Some(&json!({"key":"mcpB","name":"mcpB"}).to_string()),
-            ),
-        )
-        .await;
-        assert_eq!(st, StatusCode::CREATED, "{proj_b}");
-        let b = proj_b["id"].as_str().unwrap();
+    let (st, listed) = mcp_post(
+        &app,
+        bound,
+        "tools/call",
+        json!({ "name": "list_projects", "arguments": { "limit": 50 } }),
+        1,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    assert!(listed.get("error").is_none(), "{listed}");
+    let text = listed["result"]["content"][0]["text"].as_str().unwrap();
+    let page: Value = serde_json::from_str(text).unwrap();
+    let ids: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![a.as_str()]);
 
-        let (st, tok) = send(
-            &app,
-            auth(
-                "POST",
-                "/auth/tokens",
-                &session,
-                Some(
-                    &json!({
-                        "name": "bound",
-                        "scopes": ["cases.read"],
-                        "project_id": a
-                    })
-                    .to_string(),
-                ),
-            ),
-        )
-        .await;
-        assert_eq!(st, StatusCode::CREATED, "{tok}");
-        let bound = tok["token"].as_str().unwrap();
+    let foreign_calls: Vec<(&str, Value)> = vec![
+        (
+            "find_cases",
+            json!({ "project_id": foreign_project, "limit": 10 }),
+        ),
+        (
+            "list_runs",
+            json!({ "project_id": foreign_project, "limit": 10 }),
+        ),
+        ("get_run", json!({ "run_id": run_b })),
+        ("list_clusters", json!({ "run_id": run_b, "limit": 10 })),
+        ("triage_run", json!({ "run_id": run_b, "limit": 10 })),
+        (
+            "flaky_tests",
+            json!({ "project_id": foreign_project, "limit": 10 }),
+        ),
+        (
+            "get_requirement_coverage",
+            json!({ "project_id": foreign_project }),
+        ),
+        (
+            "recommend_cases_for_diff",
+            json!({ "project_id": foreign_project, "changed_files": ["a.rs"] }),
+        ),
+        (
+            "similar_failures",
+            json!({ "cluster_id": cluster_b, "limit": 5 }),
+        ),
+        (
+            "report_results",
+            json!({
+                "run_id": run_b,
+                "results": [{"case_title": "login", "status": "passed"}],
+                "dry_run": true
+            }),
+        ),
+        (
+            "suggest_cluster_label",
+            json!({ "cluster_id": cluster_b, "label": "flaky", "rationale": "t" }),
+        ),
+        (
+            "suggest_cluster_defect",
+            json!({
+                "cluster_id": cluster_b,
+                "url": "https://example.com/d",
+                "title": "d"
+            }),
+        ),
+        (
+            "suggest_cluster_quarantine",
+            json!({ "cluster_id": cluster_b, "reason": "flake" }),
+        ),
+    ];
 
-        let (st, listed) = mcp_post(
-            &app,
-            bound,
-            "tools/call",
-            json!({ "name": "list_projects", "arguments": { "limit": 50 } }),
-            1,
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{listed}");
-        assert!(listed.get("error").is_none(), "{listed}");
-        let text = listed["result"]["content"][0]["text"].as_str().unwrap();
-        let page: Value = serde_json::from_str(text).unwrap();
-        let ids: Vec<&str> = page["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|i| i["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, vec![a]);
-
+    for (i, (name, args)) in foreign_calls.into_iter().enumerate() {
         let (st, denied) = mcp_post(
             &app,
             bound,
             "tools/call",
-            json!({
-                "name": "list_runs",
-                "arguments": { "project_id": b, "limit": 10 }
-            }),
-            2,
+            json!({ "name": name, "arguments": args }),
+            (i as i64) + 2,
         )
         .await;
-        assert_eq!(st, StatusCode::OK, "{denied}");
-        assert!(
-            denied.get("error").is_some()
-                || denied["result"]["isError"] == true
-                || denied["result"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .contains("forbidden"),
-            "expected foreign project forbid via MCP: {denied}"
-        );
+        assert_eq!(st, StatusCode::OK, "{name}: {denied}");
+        assert_mcp_forbidden(&denied);
     }
-);
+});

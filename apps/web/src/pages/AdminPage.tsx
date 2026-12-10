@@ -12,13 +12,14 @@ import { useAuth } from '@/lib/auth'
 
 type GlobalRole = Schemas['GlobalRole']
 
-/** Keep in sync with OpenAPI `GlobalRole` (utoipa enum → schema.ts). */
-const ROLES = [
-  'admin',
-  'lead',
-  'tester',
-  'viewer',
-] as const satisfies ReadonlyArray<GlobalRole>
+const ROLE_SET = {
+  admin: true,
+  lead: true,
+  tester: true,
+  viewer: true,
+} satisfies Record<GlobalRole, true>
+
+const ROLES = Object.keys(ROLE_SET) as GlobalRole[]
 
 function serverErrorDetail(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.body && typeof err.body === 'object') {

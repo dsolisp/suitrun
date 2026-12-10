@@ -75,7 +75,7 @@ pub(crate) async fn store_bytes(
             .await
             .map_err(|e| AppError::Anyhow(e.into()))?;
     }
-    // Atomic replace so readers never see a partial upload.
+    // Durable write (create/truncate + flush) so readers never see a partial upload.
     tokio::fs::write(&path, data)
         .await
         .map_err(|e| AppError::Anyhow(e.into()))?;
