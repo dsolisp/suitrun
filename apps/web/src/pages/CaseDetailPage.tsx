@@ -39,7 +39,8 @@ export function CaseDetailPage() {
     expected: s.expected,
   }))
   const history = historyQuery.data
-  const items = history?.items ?? []
+  const fmtMs = (ms: number | null | undefined) =>
+    ms != null ? `${ms} ms` : t('common.none')
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-4">
@@ -95,7 +96,7 @@ export function CaseDetailPage() {
         <TabsContent value="history" className="mt-3 space-y-3">
           {historyQuery.isLoading ? (
             <p className="text-sm text-fg-muted">{t('common.loading')}</p>
-          ) : items.length === 0 ? (
+          ) : !history || history.items.length === 0 ? (
             <p className="text-sm text-fg-muted">{t('caseDetail.noHistory')}</p>
           ) : (
             <>
@@ -103,7 +104,7 @@ export function CaseDetailPage() {
                 <div>
                   <span className="text-fg-muted">{t('caseDetail.passRate')}: </span>
                   <span className="font-medium">
-                    {Math.round((history?.pass_rate ?? 0) * 100)}%
+                    {Math.round(history.pass_rate * 100)}%
                   </span>
                 </div>
                 <div>
@@ -111,9 +112,7 @@ export function CaseDetailPage() {
                     {t('caseDetail.p50Duration')}:{' '}
                   </span>
                   <span className="font-medium">
-                    {history?.p50_elapsed_ms != null
-                      ? `${history.p50_elapsed_ms} ms`
-                      : t('common.none')}
+                    {fmtMs(history.p50_elapsed_ms)}
                   </span>
                 </div>
               </div>
@@ -134,15 +133,13 @@ export function CaseDetailPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {items.map((row) => (
+                    {history.items.map((row) => (
                       <tr key={row.id} className="border-b border-border last:border-0">
                         <td className="px-3 py-2">
                           <StatusBadge status={row.status} />
                         </td>
                         <td className="px-3 py-2 text-fg-muted">
-                          {row.elapsed_ms != null
-                            ? `${row.elapsed_ms} ms`
-                            : t('common.none')}
+                          {fmtMs(row.elapsed_ms)}
                         </td>
                         <td className="px-3 py-2 font-mono text-xs text-fg-muted">
                           {row.commit_sha ?? t('common.none')}

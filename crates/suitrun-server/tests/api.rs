@@ -1,5 +1,7 @@
 //! Postgres HTTP contracts (#5, #88, #89).
 //! Needs `DATABASE_URL` (CI sets it; Compose user can CREATE DATABASE).
+//! Run-close → triage enqueue for #89 is covered by
+//! `closing_a_run_enqueues_one_triage_job` in `src/jobs.rs`.
 
 mod common;
 
@@ -10,7 +12,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use common::{config, json, req};
+use common::{config, create_user_with_role, json, req};
 use suitrun::api;
 use suitrun::state::AppState;
 
@@ -449,10 +451,27 @@ async fn list_endpoints_clamp_limit_and_paginate(pool: PgPool) {
 async fn case_history_pass_rate_and_p50(pool: PgPool) {
     let (app, session) = boot(pool).await;
     let s = seed(&app, &session).await;
+    let s2 = seed(&app, &session).await;
     let write = mint(&app, &session, &["results.write"]).await;
 
-    // Oldest → newest: failed@100, passed@300, passed@200, passed@null
+    let (st, empty) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/cases/{}/history", s2.case_id),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{empty}");
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+    assert_eq!(empty["pass_rate"], 0.0);
+    assert!(empty["p50_elapsed_ms"].is_null(), "{empty}");
+
+    // Oldest → newest: skipped@400, failed@100, passed@300, passed@200, passed@null
     for (status, elapsed, commit) in [
+        ("skipped", Some(400), "c0"),
         ("failed", Some(100), "c1"),
         ("passed", Some(300), "c2"),
         ("passed", Some(200), "c3"),
@@ -487,12 +506,36 @@ async fn case_history_pass_rate_and_p50(pool: PgPool) {
     .await;
     assert_eq!(st, StatusCode::OK, "{hist}");
     assert_eq!(hist["case_id"], s.case_id);
-    assert_eq!(hist["items"].as_array().unwrap().len(), 4);
+    assert_eq!(hist["items"].as_array().unwrap().len(), 5);
     assert_eq!(hist["items"][0]["commit_sha"], "c4");
-    assert_eq!(hist["items"][3]["status"], "failed");
-    assert!((hist["pass_rate"].as_f64().unwrap() - 0.75).abs() < 1e-9);
-    // elapsed 100,200,300 → p50 = 200
-    assert_eq!(hist["p50_elapsed_ms"], 200);
+    assert_eq!(hist["items"][4]["status"], "skipped");
+    assert!((hist["pass_rate"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    // elapsed 100,200,300,400 → even-count p50 = 250
+    assert_eq!(hist["p50_elapsed_ms"], 250);
+
+    let (st, foreign) = json(
+        &app,
+        req(
+            "POST",
+            &format!("/tests/{}/results", s2.test_id),
+            Some(&write),
+            Some(json!({"status": "passed", "elapsed_ms": 50, "commit_sha": "other"})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{foreign}");
+    let (st, still) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/cases/{}/history?limit=10", s.case_id),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{still}");
+    assert_eq!(still["items"].as_array().unwrap().len(), 5);
 
     let (st, window) = json(
         &app,
@@ -508,42 +551,20 @@ async fn case_history_pass_rate_and_p50(pool: PgPool) {
     assert_eq!(window["items"].as_array().unwrap().len(), 2);
     assert!((window["pass_rate"].as_f64().unwrap() - 1.0).abs() < 1e-9);
     assert_eq!(window["p50_elapsed_ms"], 200);
-}
 
-async fn login_role(app: &Router, pool: &PgPool, role: &str, email: &str) -> String {
-    let role_id = match role {
-        "admin" => "00000000-0000-4000-8000-000000000001",
-        "lead" => "00000000-0000-4000-8000-000000000002",
-        "tester" => "00000000-0000-4000-8000-000000000003",
-        "viewer" => "00000000-0000-4000-8000-000000000004",
-        other => panic!("unknown role {other}"),
-    };
-    let pw = suitrun::auth::hash_password("role-pass-12").unwrap();
-    sqlx::query(
-        r#"
-        INSERT INTO users (email, display_name, password_hash, global_role_id, auth_provider)
-        VALUES ($1, $2, $3, $4, 'local')
-        "#,
-    )
-    .bind(email)
-    .bind(role)
-    .bind(pw)
-    .bind(Uuid::parse_str(role_id).unwrap())
-    .execute(pool)
-    .await
-    .unwrap();
-    let (st, body) = json(
-        app,
+    let (st, clamped) = json(
+        &app,
         req(
-            "POST",
-            "/auth/login",
+            "GET",
+            &format!("/cases/{}/history?limit=0", s.case_id),
+            Some(&session),
             None,
-            Some(json!({"email": email, "password": "role-pass-12"})),
         ),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{body}");
-    body["token"].as_str().unwrap().to_string()
+    assert_eq!(st, StatusCode::OK, "{clamped}");
+    assert_eq!(clamped["limit"], 1);
+    assert_eq!(clamped["items"].as_array().unwrap().len(), 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -551,13 +572,29 @@ async fn role_permission_matrix(pool: PgPool) {
     let (app, admin_session) = boot(pool.clone()).await;
     let s = seed(&app, &admin_session).await;
 
-    let lead = login_role(&app, &pool, "lead", "lead@suitrun.local").await;
-    let tester = login_role(&app, &pool, "tester", "tester@suitrun.local").await;
-    let viewer = login_role(&app, &pool, "viewer", "viewer@suitrun.local").await;
+    let (_id, lead) =
+        create_user_with_role(&app, &pool, "lead@suitrun.local", "role-pass-12", "lead").await;
+    let (_id, tester) = create_user_with_role(
+        &app,
+        &pool,
+        "tester@suitrun.local",
+        "role-pass-12",
+        "tester",
+    )
+    .await;
+    let (_id, viewer) = create_user_with_role(
+        &app,
+        &pool,
+        "viewer@suitrun.local",
+        "role-pass-12",
+        "viewer",
+    )
+    .await;
 
     let cases_get = format!("/projects/{}/cases", s.project_id);
     let cases_post = cases_get.clone();
     let case_body = json!({"folder_id": s.folder_id, "title": "role-matrix"});
+    let history_get = format!("/cases/{}/history", s.case_id);
     let result_post = format!("/tests/{}/results", s.test_id);
     let result_body = json!({"status": "passed", "elapsed_ms": 10});
     let run_put = format!("/runs/{}", s.run_id);
@@ -571,6 +608,8 @@ async fn role_permission_matrix(pool: PgPool) {
         ("lead", "GET", &cases_get, None, StatusCode::OK),
         ("tester", "GET", &cases_get, None, StatusCode::OK),
         ("viewer", "GET", &cases_get, None, StatusCode::OK),
+        ("tester", "GET", &history_get, None, StatusCode::OK),
+        ("viewer", "GET", &history_get, None, StatusCode::OK),
         (
             "admin",
             "POST",
@@ -667,55 +706,4 @@ async fn role_permission_matrix(pool: PgPool) {
             "{role} {method} {path}: want {want}, got {st}: {resp}"
         );
     }
-}
-
-#[sqlx::test(migrations = "./migrations")]
-async fn closing_run_enqueues_one_triage_job(pool: PgPool) {
-    let (app, session) = boot(pool.clone()).await;
-    let s = seed(&app, &session).await;
-
-    let (st, closed) = json(
-        &app,
-        req(
-            "PUT",
-            &format!("/runs/{}", s.run_id),
-            Some(&session),
-            Some(json!({"status": "closed"})),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{closed}");
-    assert_eq!(closed["status"], "closed");
-
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM job_queue WHERE kind = 'triage' AND payload->>'run_id' = $1",
-    )
-    .bind(&s.run_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1, "close must enqueue exactly one triage job");
-
-    let (st, again) = json(
-        &app,
-        req(
-            "PUT",
-            &format!("/runs/{}", s.run_id),
-            Some(&session),
-            Some(json!({"status": "closed"})),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{again}");
-    let count2: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM job_queue WHERE kind = 'triage' AND payload->>'run_id' = $1",
-    )
-    .bind(&s.run_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        count2, 1,
-        "second close must not enqueue another triage job"
-    );
 }

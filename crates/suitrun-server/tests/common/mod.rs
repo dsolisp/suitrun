@@ -158,3 +158,40 @@ pub async fn mint(
         tok["token"].as_str().unwrap().to_string(),
     )
 }
+
+/// Insert a local user for `role` (by name) and return `(user_id, session token)`.
+pub async fn create_user_with_role(
+    app: &Router,
+    pool: &PgPool,
+    email: &str,
+    password: &str,
+    role: &str,
+) -> (Uuid, String) {
+    let pw = auth::hash_password(password).unwrap();
+    let user_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO users (email, display_name, password_hash, global_role_id, auth_provider)
+        VALUES ($1, $2, $3, (SELECT id FROM roles WHERE name = $4), 'local')
+        RETURNING id
+        "#,
+    )
+    .bind(email)
+    .bind(role)
+    .bind(pw)
+    .bind(role)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let (status, body) = json(
+        app,
+        req(
+            "POST",
+            "/auth/login",
+            None,
+            Some(json!({"email": email, "password": password})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    (user_id, body["token"].as_str().unwrap().to_string())
+}

@@ -349,7 +349,7 @@ pub(crate) async fn get_case(
     Ok(Json(case))
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct CaseHistoryQuery {
     #[serde(default = "super::default_limit")]
@@ -386,7 +386,7 @@ fn p50_elapsed(values: &[i32]) -> Option<i32> {
     Some(if sorted.len() % 2 == 1 {
         sorted[mid]
     } else {
-        (sorted[mid - 1] + sorted[mid]) / 2
+        sorted[mid - 1] + (sorted[mid] - sorted[mid - 1]) / 2
     })
 }
 
