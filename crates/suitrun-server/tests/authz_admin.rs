@@ -335,123 +335,121 @@ fn openapi_route_methods() -> HashSet<(String, String)> {
     out
 }
 
-mod probe {
-    use super::*;
+struct Probe<'a> {
+    app: &'a axum::Router,
+    bound: &'a str,
+    unbound: &'a str,
+    probed: HashSet<(&'static str, &'static str)>,
+}
 
-    pub(super) struct Probe<'a> {
-        app: &'a axum::Router,
-        bound: &'a str,
-        unbound: &'a str,
-        probed: HashSet<(&'static str, &'static str)>,
+impl<'a> Probe<'a> {
+    fn new(app: &'a axum::Router, bound: &'a str, unbound: &'a str) -> Self {
+        Self {
+            app,
+            bound,
+            unbound,
+            probed: HashSet::new(),
+        }
     }
 
-    impl<'a> Probe<'a> {
-        pub(super) fn new(app: &'a axum::Router, bound: &'a str, unbound: &'a str) -> Self {
-            Self {
-                app,
-                bound,
-                unbound,
-                probed: HashSet::new(),
+    /// Bound 403 + record. The only place `probed` is written for forbidden probes.
+    async fn expect_bound_403(
+        &mut self,
+        tmpl: &'static str,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+    ) {
+        let bound_fut = json(self.app, req(method, path, Some(self.bound), body.clone()));
+        let (st, resp) = tokio::time::timeout(Duration::from_secs(2), bound_fut)
+            .await
+            .unwrap_or_else(|_| {
+                panic!("bound {method} {path} ({tmpl}) hung instead of returning 403")
+            });
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "bound {method} {path} ({tmpl}): {resp}"
+        );
+        self.probed.insert((tmpl, method));
+        let open_ended = tmpl == "/webhooks/{id}/ping"
+            || tmpl == "/projects/{project_id}/recommend"
+            || tmpl == "/runs/{id}/events";
+        if open_ended {
+            if let Ok((st_u, resp_u)) = tokio::time::timeout(
+                Duration::from_secs(2),
+                json(self.app, req(method, path, Some(self.unbound), body)),
+            )
+            .await
+            {
+                assert_ne!(
+                    st_u,
+                    StatusCode::FORBIDDEN,
+                    "unbound unexpectedly forbidden {method} {path}: {resp_u}"
+                );
             }
-        }
-
-        /// Bound request + status assert + record. The only place `probed` is written.
-        pub(super) async fn expect_bound(
-            &mut self,
-            tmpl: &'static str,
-            method: &'static str,
-            path: &str,
-            body: Option<Value>,
-            want: StatusCode,
-        ) -> Value {
-            let bound_fut = json(self.app, req(method, path, Some(self.bound), body.clone()));
-            let (st, resp) = tokio::time::timeout(Duration::from_secs(2), bound_fut)
-                .await
-                .unwrap_or_else(|_| {
-                    panic!("bound {method} {path} ({tmpl}) hung instead of returning {want}")
-                });
-            assert_eq!(st, want, "bound {method} {path} ({tmpl}): {resp}");
-            self.probed.insert((tmpl, method));
-            if want == StatusCode::FORBIDDEN {
-                let open_ended = tmpl == "/webhooks/{id}/ping"
-                    || tmpl == "/projects/{project_id}/recommend"
-                    || tmpl == "/runs/{id}/events";
-                if open_ended {
-                    if let Ok((st_u, resp_u)) = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        json(self.app, req(method, path, Some(self.unbound), body)),
-                    )
-                    .await
-                    {
-                        assert_ne!(
-                            st_u,
-                            StatusCode::FORBIDDEN,
-                            "unbound unexpectedly forbidden {method} {path}: {resp_u}"
-                        );
-                    }
-                } else {
-                    let (st_u, resp_u) =
-                        json(self.app, req(method, path, Some(self.unbound), body)).await;
-                    assert_ne!(
-                        st_u,
-                        StatusCode::FORBIDDEN,
-                        "unbound unexpectedly forbidden {method} {path}: {resp_u}"
-                    );
-                }
-            }
-            resp
-        }
-
-        pub(super) async fn expect_bound_403(
-            &mut self,
-            tmpl: &'static str,
-            method: &'static str,
-            path: &str,
-            body: Option<Value>,
-        ) {
-            let _ = self
-                .expect_bound(tmpl, method, path, body, StatusCode::FORBIDDEN)
-                .await;
-        }
-
-        pub(super) async fn expect_bound_403_multipart(
-            &mut self,
-            tmpl: &'static str,
-            path: &str,
-            fields: &[(&str, &str)],
-            file: Option<(&str, &[u8])>,
-        ) {
-            let (st, resp) = json(self.app, multipart_post(path, self.bound, fields, file)).await;
-            assert_eq!(
-                st,
-                StatusCode::FORBIDDEN,
-                "bound POST {path} ({tmpl}): {resp}"
-            );
-            self.probed.insert((tmpl, "POST"));
-            let (st_u, resp_u) =
-                json(self.app, multipart_post(path, self.unbound, fields, file)).await;
+        } else {
+            let (st_u, resp_u) = json(self.app, req(method, path, Some(self.unbound), body)).await;
             assert_ne!(
                 st_u,
                 StatusCode::FORBIDDEN,
-                "unbound unexpectedly forbidden POST {path}: {resp_u}"
+                "unbound unexpectedly forbidden {method} {path}: {resp_u}"
             );
         }
+    }
 
-        pub(super) fn assert_methods_covered(&self, expected: HashSet<(String, String)>) {
-            for (tmpl, method) in expected {
-                if SKIP.contains(&tmpl.as_str()) {
-                    continue;
-                }
-                assert!(
-                    self.probed.contains(&(tmpl.as_str(), method.as_str())),
-                    "route method not probed and template not on skip list: {method} {tmpl}"
-                );
+    async fn expect_bound_filtered_ok(
+        &mut self,
+        tmpl: &'static str,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Value {
+        let bound_fut = json(self.app, req(method, path, Some(self.bound), body));
+        let (st, resp) = tokio::time::timeout(Duration::from_secs(2), bound_fut)
+            .await
+            .unwrap_or_else(|_| {
+                panic!("bound {method} {path} ({tmpl}) hung instead of returning 200")
+            });
+        assert_eq!(st, StatusCode::OK, "bound {method} {path} ({tmpl}): {resp}");
+        self.probed.insert((tmpl, method));
+        resp
+    }
+
+    async fn expect_bound_403_multipart(
+        &mut self,
+        tmpl: &'static str,
+        path: &str,
+        fields: &[(&str, &str)],
+        file: Option<(&str, &[u8])>,
+    ) {
+        let (st, resp) = json(self.app, multipart_post(path, self.bound, fields, file)).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "bound POST {path} ({tmpl}): {resp}"
+        );
+        self.probed.insert((tmpl, "POST"));
+        let (st_u, resp_u) = json(self.app, multipart_post(path, self.unbound, fields, file)).await;
+        assert_ne!(
+            st_u,
+            StatusCode::FORBIDDEN,
+            "unbound unexpectedly forbidden POST {path}: {resp_u}"
+        );
+    }
+
+    fn assert_methods_covered(&self, expected: HashSet<(String, String)>) {
+        for (tmpl, method) in expected {
+            if SKIP.contains(&tmpl.as_str()) {
+                continue;
             }
+            assert!(
+                self.probed.contains(&(tmpl.as_str(), method.as_str())),
+                "route method not probed and template not on skip list: {method} {tmpl}"
+            );
         }
     }
 }
-
-use probe::Probe;
 
 /// Minimal valid bodies for the foreign-project 403 probe. Body FKs must belong to
 /// the same project as the path (`own`); cross-project FK cases are asserted separately.
@@ -693,7 +691,7 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
 
         if *tmpl == "/projects" {
             let body = probe
-                .expect_bound(tmpl, "GET", "/projects", None, StatusCode::OK)
+                .expect_bound_filtered_ok(tmpl, "GET", "/projects", None)
                 .await;
             let ids: Vec<&str> = body["items"]
                 .as_array()
