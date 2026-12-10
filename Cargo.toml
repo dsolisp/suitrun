@@ -17,7 +17,7 @@ repository = "https://github.com/dsolisp/suitrun"
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["macros", "multipart"] }
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
