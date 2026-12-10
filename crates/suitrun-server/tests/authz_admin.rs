@@ -12,10 +12,11 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use common::{boot, boot_with, config, create_project, json, mint, req};
-use suitrun::api::{router_path_templates, router_route_methods};
+use common::{boot, boot_with, config, create_project, json, mint, multipart_post, req};
+use suitrun::api::router_path_templates;
 use suitrun::auth::hash_token;
 use suitrun::config::AiConfig;
+use suitrun::openapi::openapi_json;
 
 struct ProjectGraph {
     project_id: Uuid,
@@ -313,6 +314,27 @@ const SKIP: &[&str] = &[
     "/integrations/oidc",
 ];
 
+/// `(template, METHOD)` pairs from the live OpenAPI doc (paths without `/api/v1`).
+fn openapi_route_methods() -> HashSet<(String, String)> {
+    let spec: Value = serde_json::from_str(&openapi_json()).unwrap();
+    let mut out = HashSet::new();
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        let tmpl = path.trim_start_matches("/api/v1");
+        for (key, method) in [
+            ("get", "GET"),
+            ("post", "POST"),
+            ("put", "PUT"),
+            ("patch", "PATCH"),
+            ("delete", "DELETE"),
+        ] {
+            if item.get(key).is_some() {
+                out.insert((tmpl.to_string(), method.to_string()));
+            }
+        }
+    }
+    out
+}
+
 /// Minimal valid bodies for the foreign-project 403 probe. Body FKs must belong to
 /// the same project as the path (`own`); cross-project FK cases are asserted separately.
 fn methods_and_body(
@@ -400,8 +422,6 @@ fn methods_and_body(
             Some(json!({"results": [{"case_title": "authz-case", "status": "passed"}]})),
         )],
         "/results/{id}" => vec![("GET", None)],
-        // POST is multipart — probed in the table-test special case.
-        "/results/{id}/artifacts" => vec![("GET", None), ("POST", None)],
         "/results/{id}/artifacts/{artifact_id}" => vec![("GET", None)],
         "/results/{id}/visual/override" => {
             vec![("POST", Some(json!({"verdict": "noise", "rationale": "x"})))]
@@ -536,7 +556,6 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/search" {
-            probed.insert((tmpl, "GET"));
             let (st, body) = json(
                 &app,
                 req(
@@ -548,6 +567,7 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             )
             .await;
             assert_eq!(st, StatusCode::FORBIDDEN, "search other: {body}");
+            probed.insert((tmpl, "GET"));
             let (st, body) =
                 json(&app, req("GET", "/search?q=authz-case", Some(&bound), None)).await;
             assert_eq!(st, StatusCode::OK, "{body}");
@@ -558,10 +578,9 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/projects" {
-            probed.insert((tmpl, "GET"));
-            probed.insert((tmpl, "POST"));
             let (st, body) = json(&app, req("GET", "/projects", Some(&bound), None)).await;
             assert_eq!(st, StatusCode::OK, "{body}");
+            probed.insert((tmpl, "GET"));
             let ids: Vec<&str> = body["items"]
                 .as_array()
                 .unwrap()
@@ -580,15 +599,15 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             )
             .await;
             assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+            probed.insert((tmpl, "POST"));
             continue;
         }
 
         if *tmpl == "/results/{id}/artifacts" {
-            probed.insert((tmpl, "GET"));
-            probed.insert((tmpl, "POST"));
             let path = format!("/results/{}/artifacts", graph_b.result_id);
             let (st, body) = json(&app, req("GET", &path, Some(&bound), None)).await;
             assert_eq!(st, StatusCode::FORBIDDEN, "list foreign artifacts: {body}");
+            probed.insert((tmpl, "GET"));
             let (st_u, resp_u) = json(&app, req("GET", &path, Some(&unbound), None)).await;
             assert_ne!(
                 st_u,
@@ -601,21 +620,11 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
                  --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n\
                  --{boundary}--\r\n"
             );
-            let post = |token: &str| {
-                Request::builder()
-                    .method("POST")
-                    .uri(&path)
-                    .header("authorization", format!("Bearer {token}"))
-                    .header(
-                        "content-type",
-                        format!("multipart/form-data; boundary={boundary}"),
-                    )
-                    .body(Body::from(body.clone()))
-                    .unwrap()
-            };
-            let (st, resp) = json(&app, post(&bound)).await;
+            let (st, resp) =
+                json(&app, multipart_post(&path, &bound, boundary, body.clone())).await;
             assert_eq!(st, StatusCode::FORBIDDEN, "upload foreign artifact: {resp}");
-            let (st_u, resp_u) = json(&app, post(&unbound)).await;
+            probed.insert((tmpl, "POST"));
+            let (st_u, resp_u) = json(&app, multipart_post(&path, &unbound, boundary, body)).await;
             assert_ne!(
                 st_u,
                 StatusCode::FORBIDDEN,
@@ -625,9 +634,8 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/attachments" {
-            probed.insert((tmpl, "POST"));
+            let boundary = "----authz";
             let multipart = |owner_type: &str, owner_id: Uuid, project_id: Uuid| {
-                let boundary = "----authz";
                 format!(
                     "--{boundary}\r\nContent-Disposition: form-data; name=\"owner_type\"\r\n\r\n{owner_type}\r\n\
                      --{boundary}\r\nContent-Disposition: form-data; name=\"owner_id\"\r\n\r\n{owner_id}\r\n\
@@ -636,23 +644,41 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
                      --{boundary}--\r\n"
                 )
             };
-            let post = |token: &str, body: String| {
-                Request::builder()
-                    .method("POST")
-                    .uri("/attachments")
-                    .header("authorization", format!("Bearer {token}"))
-                    .header("content-type", "multipart/form-data; boundary=----authz")
-                    .body(Body::from(body))
-                    .unwrap()
-            };
             // Owner from B under project A → 400 (FK scope).
-            let (st, resp) = json(&app, post(&bound, multipart("case", graph_b.case_id, a))).await;
+            let (st, resp) = json(
+                &app,
+                multipart_post(
+                    "/attachments",
+                    &bound,
+                    boundary,
+                    multipart("case", graph_b.case_id, a),
+                ),
+            )
+            .await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "foreign owner_id: {resp}");
             // Whole upload into project B → 403 for bound-A, not 403 for unbound.
-            let (st, resp) = json(&app, post(&bound, multipart("case", graph_b.case_id, b))).await;
+            let (st, resp) = json(
+                &app,
+                multipart_post(
+                    "/attachments",
+                    &bound,
+                    boundary,
+                    multipart("case", graph_b.case_id, b),
+                ),
+            )
+            .await;
             assert_eq!(st, StatusCode::FORBIDDEN, "foreign project_id: {resp}");
-            let (st_u, resp_u) =
-                json(&app, post(&unbound, multipart("case", graph_b.case_id, b))).await;
+            probed.insert((tmpl, "POST"));
+            let (st_u, resp_u) = json(
+                &app,
+                multipart_post(
+                    "/attachments",
+                    &unbound,
+                    boundary,
+                    multipart("case", graph_b.case_id, b),
+                ),
+            )
+            .await;
             assert_ne!(
                 st_u,
                 StatusCode::FORBIDDEN,
@@ -662,7 +688,6 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/ai/draft-case" {
-            probed.insert((tmpl, "POST"));
             let (st, body) = json(
                 &app,
                 req(
@@ -682,6 +707,7 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
                 StatusCode::FORBIDDEN,
                 "draft foreign requirement: {body}"
             );
+            probed.insert((tmpl, "POST"));
             let (st_u, resp_u) = json(
                 &app,
                 req(
@@ -705,20 +731,20 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/admin/users" {
-            probed.insert((tmpl, "GET"));
             let (st, body) = json(&app, req("GET", tmpl, Some(&bound), None)).await;
             assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+            probed.insert((tmpl, "GET"));
             let (st_u, _) = json(&app, req("GET", tmpl, Some(&unbound), None)).await;
             assert_ne!(st_u, StatusCode::FORBIDDEN);
             continue;
         }
 
         if *tmpl == "/admin/users/{id}" {
-            probed.insert((tmpl, "PATCH"));
             let path = format!("/admin/users/{actor_id}");
             let patch = Some(json!({"is_active": true}));
             let (st, body) = json(&app, req("PATCH", &path, Some(&bound), patch.clone())).await;
             assert_eq!(st, StatusCode::FORBIDDEN, "bound admin PATCH: {body}");
+            probed.insert((tmpl, "PATCH"));
             let (st_u, resp_u) = json(&app, req("PATCH", &path, Some(&unbound), patch)).await;
             assert_ne!(
                 st_u,
@@ -729,7 +755,6 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/imports/testlink-xml" || *tmpl == "/imports/testrail-csv" {
-            probed.insert((tmpl, "POST"));
             let (st, body) = json(
                 &app,
                 req(
@@ -745,6 +770,7 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             )
             .await;
             assert_eq!(st, StatusCode::FORBIDDEN, "import foreign project: {body}");
+            probed.insert((tmpl, "POST"));
             let (st_u, resp_u) = json(
                 &app,
                 req(
@@ -768,7 +794,6 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/requirements/{id}/cases" {
-            probed.insert((tmpl, "POST"));
             // Body case_ids from another project.
             let path = format!("/requirements/{}/cases", graph_a.requirement_id);
             let (st, body) = json(
@@ -795,6 +820,7 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             )
             .await;
             assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+            probed.insert((tmpl, "POST"));
             let (st_u, _) = json(
                 &app,
                 req(
@@ -810,7 +836,6 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         for (method, body) in methods_and_body(tmpl, &graph_b, actor_id) {
-            probed.insert((tmpl, method));
             let path = fill(tmpl, &graph_b);
             let bound_fut = json(&app, req(method, &path, Some(&bound), body.clone()));
             let (st, resp) = tokio::time::timeout(std::time::Duration::from_secs(2), bound_fut)
@@ -823,6 +848,7 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
                 StatusCode::FORBIDDEN,
                 "bound {method} {path} ({tmpl}): {resp}"
             );
+            probed.insert((tmpl, method));
             // SSE/ping/recommend do not finish a normal JSON body after authz.
             let open_ended = *tmpl == "/webhooks/{id}/ping"
                 || *tmpl == "/projects/{project_id}/recommend"
@@ -858,7 +884,8 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         bound: &str,
         unbound: &str,
         path: &str,
-        tmpl: &str,
+        tmpl: &'static str,
+        probed: &mut HashSet<(&str, &str)>,
     ) {
         let (st, resp) = json(app, req("DELETE", path, Some(bound), None)).await;
         assert_eq!(
@@ -866,6 +893,7 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             StatusCode::FORBIDDEN,
             "bound DELETE {path} ({tmpl}): {resp}"
         );
+        probed.insert((tmpl, "DELETE"));
         let (st_u, resp_u) = json(app, req("DELETE", path, Some(unbound), None)).await;
         assert_ne!(
             st_u,
@@ -887,9 +915,9 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         &unbound,
         &format!("/folders/{folder_del}"),
         "/folders/{id}",
+        &mut probed,
     )
     .await;
-    probed.insert(("/folders/{id}", "DELETE"));
 
     let case_del = {
         let (st, row) = json(
@@ -911,9 +939,9 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         &unbound,
         &format!("/cases/{case_del}"),
         "/cases/{id}",
+        &mut probed,
     )
     .await;
-    probed.insert(("/cases/{id}", "DELETE"));
 
     let shared_del: Uuid = sqlx::query_scalar(
         "INSERT INTO shared_steps (project_id, name, content) VALUES ($1, 'del', '{}'::jsonb) RETURNING id",
@@ -928,9 +956,9 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         &unbound,
         &format!("/shared-steps/{shared_del}"),
         "/shared-steps/{id}",
+        &mut probed,
     )
     .await;
-    probed.insert(("/shared-steps/{id}", "DELETE"));
 
     let art_del: Uuid = sqlx::query_scalar(
         r#"
@@ -952,9 +980,9 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         &unbound,
         &format!("/results/{}/artifacts/{art_del}", graph_b.result_id),
         "/results/{id}/artifacts/{artifact_id}",
+        &mut probed,
     )
     .await;
-    probed.insert(("/results/{id}/artifacts/{artifact_id}", "DELETE"));
 
     let req_del: Uuid = sqlx::query_scalar(
         r#"
@@ -973,11 +1001,10 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         &unbound,
         &format!("/requirements/{req_del}"),
         "/requirements/{id}",
+        &mut probed,
     )
     .await;
-    probed.insert(("/requirements/{id}", "DELETE"));
     // Link-cases DELETE uses query params; still hits require_owned on the requirement.
-    probed.insert(("/requirements/{id}/cases", "DELETE"));
     let (st, resp) = json(
         &app,
         req(
@@ -992,6 +1019,7 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{resp}");
+    probed.insert(("/requirements/{id}/cases", "DELETE"));
     let (st_u, _) = json(
         &app,
         req(
@@ -1027,9 +1055,9 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         &unbound,
         &format!("/attachments/{att_del}"),
         "/attachments/{id}",
+        &mut probed,
     )
     .await;
-    probed.insert(("/attachments/{id}", "DELETE"));
 
     let hook_del: Uuid = sqlx::query_scalar(
         r#"
@@ -1047,9 +1075,9 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         &unbound,
         &format!("/webhooks/{hook_del}"),
         "/webhooks/{id}",
+        &mut probed,
     )
     .await;
-    probed.insert(("/webhooks/{id}", "DELETE"));
 
     let c = create_project(&app, &session, "boundC").await;
     assert_delete_403(
@@ -1058,9 +1086,9 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         &unbound,
         &format!("/projects/{c}"),
         "/projects/{id}",
+        &mut probed,
     )
     .await;
-    probed.insert(("/projects/{id}", "DELETE"));
 
     // Body FK scoping: foreign IDs under project A must 400 (not silently cross-write).
     let fk_cases: Vec<(&str, String, Value)> = vec![
@@ -1310,19 +1338,11 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
              --{boundary}--\r\n"
         )
     };
-    let post = |body: String| {
-        Request::builder()
-            .method("POST")
-            .uri("/attachments")
-            .header("authorization", format!("Bearer {bound}"))
-            .header(
-                "content-type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .body(Body::from(body))
-            .unwrap()
-    };
-    let (st, resp) = json(&app, post(multipart(step_id, a))).await;
+    let (st, resp) = json(
+        &app,
+        multipart_post("/attachments", &bound, boundary, multipart(step_id, a)),
+    )
+    .await;
     assert_eq!(st, StatusCode::CREATED, "step owner_type upload: {resp}");
 
     // Foreign B step under project A must 400.
@@ -1351,16 +1371,20 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
     .fetch_one(&state.db)
     .await
     .unwrap();
-    let (st, resp) = json(&app, post(multipart(step_b, a))).await;
+    let (st, resp) = json(
+        &app,
+        multipart_post("/attachments", &bound, boundary, multipart(step_b, a)),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "foreign step upload: {resp}");
 
-    // Every router method must be probed or on the template skip list.
-    for &(tmpl, method) in router_route_methods() {
-        if SKIP.contains(&tmpl) {
+    // Every OpenAPI method must be probed or on the template skip list.
+    for (tmpl, method) in openapi_route_methods() {
+        if SKIP.contains(&tmpl.as_str()) {
             continue;
         }
         assert!(
-            probed.contains(&(tmpl, method)),
+            probed.contains(&(tmpl.as_str(), method.as_str())),
             "route method not probed and template not on skip list: {method} {tmpl}"
         );
     }

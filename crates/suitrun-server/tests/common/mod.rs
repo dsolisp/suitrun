@@ -61,6 +61,24 @@ pub fn req(method: &str, uri: &str, token: Option<&str>, body: Option<Value>) ->
     }
 }
 
+pub fn multipart_post(
+    uri: &str,
+    token: &str,
+    boundary: &str,
+    body: impl Into<Vec<u8>>,
+) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body.into()))
+        .unwrap()
+}
+
 pub async fn boot_with(pool: PgPool, cfg: Config) -> (Router, AppState, String) {
     let state = AppState::new(pool, cfg);
     auth::bootstrap_admin(&state).await.unwrap();
