@@ -218,7 +218,7 @@ pub async fn oidc_callback(
         .or_else(|| email.clone())
         .unwrap_or_else(|| subject.clone());
 
-    let user = find_or_create_oidc_user(
+    let user = match find_or_create_oidc_user(
         &state,
         settings.issuer,
         &subject,
@@ -226,7 +226,17 @@ pub async fn oidc_callback(
         email_verified,
         &display_name,
     )
-    .await?;
+    .await
+    {
+        Err(AppError::Forbidden) => {
+            return Ok(Redirect::temporary(&format!(
+                "{}/login#error=domain_not_allowed",
+                settings.public_url.trim_end_matches('/')
+            ))
+            .into_response());
+        }
+        other => other?,
+    };
     let session = create_session(&state, user).await?;
     Ok(Redirect::temporary(&session_redirect_url(settings.public_url, &session)).into_response())
 }
@@ -242,7 +252,7 @@ fn urlencoding_encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-pub(crate) async fn find_or_create_oidc_user(
+async fn find_or_create_oidc_user(
     state: &AppState,
     issuer: &str,
     subject: &str,

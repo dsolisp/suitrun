@@ -282,10 +282,7 @@ export const api = {
       }),
     ),
 
-  patchUser: (
-    id: string,
-    body: { role?: string; is_active?: boolean },
-  ) =>
+  patchUser: (id: string, body: Schemas['PatchUser']) =>
     unwrap(
       client.PATCH('/api/v1/admin/users/{id}', {
         params: { path: { id } },

@@ -691,6 +691,11 @@ export interface components {
       /** Format: uuid */
       project_id: string;
     };
+    /**
+     * @description System roles assignable via admin PATCH (OpenAPI enum → web schema).
+     * @enum {string}
+     */
+    GlobalRole: "admin" | "lead" | "tester" | "viewer";
     HealthResponse: {
       service: string;
       status: string;
@@ -1157,7 +1162,7 @@ export interface components {
     };
     PatchUser: {
       is_active?: boolean | null;
-      role?: string | null;
+      role?: components["schemas"]["GlobalRole"] | null;
     };
     Plan: {
       /** Format: date-time */

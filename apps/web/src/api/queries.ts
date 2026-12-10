@@ -371,11 +371,7 @@ export function usePatchUser() {
     mutationFn: ({
       id,
       ...body
-    }: {
-      id: string
-      role?: string
-      is_active?: boolean
-    }) => api.patchUser(id, body),
+    }: { id: string } & Schemas['PatchUser']) => api.patchUser(id, body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: keys.users })
     },

@@ -226,8 +226,6 @@ pub(crate) async fn update_run(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateRun>,
 ) -> AppResult<Json<Run>> {
-    let existing = run_get(&state, id).await?;
-    user.require_project(existing.project_id)?;
     let status = body.status.as_deref();
     let mut tx = state.db.begin().await?;
     let project_id: Option<Uuid> =
@@ -238,6 +236,7 @@ pub(crate) async fn update_run(
     let Some(project_id) = project_id else {
         return Err(AppError::NotFound);
     };
+    user.require_project(project_id)?;
     let n = sqlx::query(
         r#"
         UPDATE runs SET
@@ -287,16 +286,11 @@ pub(crate) async fn update_run(
     responses((status = 200, description = "Server-sent event stream (text/event-stream) of run events")))]
 pub(crate) async fn run_events_sse(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
-    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM runs WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?;
-    if exists.is_none() {
-        return Err(AppError::NotFound);
-    }
+    let project_id = super::project_of_run(&state.db, id).await?;
+    user.require_project(project_id)?;
 
     let rx = state.run_events.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(move |msg| {
@@ -319,10 +313,12 @@ pub(crate) async fn run_events_sse(
     responses((status = 200, description = "Tests in run", body = Page<TestInRun>)))]
 pub(crate) async fn list_tests(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<TestInRun>>> {
+    let project_id = super::project_of_run(&state.db, id).await?;
+    user.require_project(project_id)?;
     Ok(Json(
         list_scoped_page(
             &state.db,
@@ -591,10 +587,12 @@ pub(crate) async fn flaky_clusters(
     responses( (status = 200, description = "Clusters for the run", body = Page<ClusterRecord>), (status = 404, description = "Run not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn list_run_clusters(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(run_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<ClusterRecord>>> {
+    let project_id = super::project_of_run(&state.db, run_id).await?;
+    user.require_project(project_id)?;
     Ok(Json(clusters_list(&state, run_id, q).await?))
 }
 
@@ -602,9 +600,11 @@ pub(crate) async fn list_run_clusters(
     responses( (status = 200, description = "Cluster with members", body = ClusterDetail), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn get_cluster(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ClusterDetail>> {
+    let project_id = labeling::cluster_project_id(&state.db, id).await?;
+    user.require_project(project_id)?;
     let Some(cluster) =
         sqlx::query_as::<_, ClusterRecord>(&format!("{CLUSTER_SELECT} WHERE c.id = $1"))
             .bind(id)
@@ -738,10 +738,12 @@ pub async fn similar_list(
 )]
 pub(crate) async fn list_similar_clusters(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
     Query(q): Query<SimilarQuery>,
 ) -> AppResult<Json<SimilarClustersResponse>> {
+    let project_id = labeling::cluster_project_id(&state.db, id).await?;
+    user.require_project(project_id)?;
     Ok(Json(similar_list(&state, id, q.limit).await?))
 }
 
@@ -764,6 +766,8 @@ pub(crate) async fn override_cluster_label(
     Path(id): Path<Uuid>,
     Json(body): Json<OverrideClusterLabel>,
 ) -> AppResult<Json<OverrideClusterLabelResponse>> {
+    let project_id = labeling::cluster_project_id(&state.db, id).await?;
+    user.require_project(project_id)?;
     let label_id =
         labeling::override_label(&state.db, id, user.id, body.label, &body.rationale).await?;
     Ok(Json(OverrideClusterLabelResponse {
@@ -834,6 +838,8 @@ pub(crate) async fn create_cluster_defect(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateClusterDefect>,
 ) -> AppResult<(StatusCode, Json<ClusterDefect>)> {
+    let project_id = labeling::cluster_project_id(&state.db, id).await?;
+    user.require_project(project_id)?;
     let url = defect_url(&body.url)?;
     let mut tx = state.db.begin().await?;
     let project_id = labeling::cluster_project_id(&mut *tx, id).await?;
@@ -931,6 +937,8 @@ pub(crate) async fn create_cluster_quarantine(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateClusterQuarantine>,
 ) -> AppResult<(StatusCode, Json<Vec<crate::quarantine::QuarantineRecord>>)> {
+    let project_id = labeling::cluster_project_id(&state.db, id).await?;
+    user.require_project(project_id)?;
     let rows = crate::quarantine::create_for_cluster(
         &state.db,
         user.id,

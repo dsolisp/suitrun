@@ -314,6 +314,15 @@ impl AuthUser {
             _ => Ok(()),
         }
     }
+
+    /// Bound API tokens cannot perform global admin / mint / create-project actions.
+    pub fn require_unbound(&self) -> AppResult<()> {
+        if self.token_project_id.is_some() {
+            Err(AppError::Forbidden)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -343,6 +352,13 @@ pub async fn create_api_token(
     // Session auth (no token_scopes) or admin-scoped token can mint tokens.
     if user.token_scopes.is_some() {
         user.require("admin")?;
+    }
+    // Bound tokens may only mint another token for the same project.
+    if let Some(bound) = user.token_project_id {
+        match body.project_id {
+            Some(pid) if pid == bound => {}
+            _ => return Err(AppError::Forbidden),
+        }
     }
 
     let requested = if body.scopes.is_empty() {

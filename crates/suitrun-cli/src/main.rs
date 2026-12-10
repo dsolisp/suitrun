@@ -339,10 +339,11 @@ async fn create_token(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let mut body = serde_json::json!({ "name": name, "scopes": scopes });
-    if let Some(pid) = project_id {
-        body["project_id"] = serde_json::json!(pid);
-    }
+    let body = serde_json::json!({
+        "name": name,
+        "scopes": scopes,
+        "project_id": project_id,
+    });
     let (status, body) = client
         .post_json_text("/api/v1/auth/tokens", &body, &[])
         .await

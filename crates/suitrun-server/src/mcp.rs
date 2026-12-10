@@ -169,40 +169,56 @@ impl SuitrunMcp {
     #[tool(description = "List Suitrun projects (paginated)")]
     async fn list_projects(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(page): Parameters<ListQuery>,
     ) -> Result<CallToolResult, McpError> {
-        json_ok(projects::projects_list(&self.state, page).await?)
+        let user = user_from_parts(&parts)?;
+        json_ok(projects::projects_list(&self.state, page, user.token_project_id).await?)
     }
 
     #[tool(description = "Find cases by text or folder (bounded)")]
     async fn find_cases(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<FindCasesArgs>,
     ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        user.require_project(args.project_id)?;
         json_ok(cases::cases_list(&self.state, args.project_id, args.query).await?)
     }
 
     #[tool(description = "List runs in a project (paginated)")]
     async fn list_runs(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<ProjectIdPage>,
     ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        user.require_project(args.project_id)?;
         json_ok(runs::runs_list(&self.state, args.project_id, args.page).await?)
     }
 
     #[tool(description = "Get one run by id")]
     async fn get_run(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<RunIdArgs>,
     ) -> Result<CallToolResult, McpError> {
-        json_ok(runs::run_get(&self.state, args.run_id).await?)
+        let user = user_from_parts(&parts)?;
+        let run = runs::run_get(&self.state, args.run_id).await?;
+        user.require_project(run.project_id)?;
+        json_ok(run)
     }
 
     #[tool(description = "List failure clusters for a run (effective labels)")]
     async fn list_clusters(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<RunIdPage>,
     ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        let project_id = crate::api::project_of_run(&self.state.db, args.run_id).await?;
+        user.require_project(project_id)?;
         json_ok(runs::clusters_list(&self.state, args.run_id, args.page).await?)
     }
 
@@ -211,9 +227,12 @@ impl SuitrunMcp {
     )]
     async fn triage_run(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<RunIdPage>,
     ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
         let run = runs::run_get(&self.state, args.run_id).await?;
+        user.require_project(run.project_id)?;
         let clusters = runs::clusters_list(&self.state, args.run_id, args.page).await?;
         json_ok(TriageRunSummary { run, clusters })
     }
@@ -221,16 +240,22 @@ impl SuitrunMcp {
     #[tool(description = "List flaky-candidate clusters in a project")]
     async fn flaky_tests(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<ProjectIdPage>,
     ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        user.require_project(args.project_id)?;
         json_ok(runs::flaky_clusters(&self.state, args.project_id, args.page).await?)
     }
 
     #[tool(description = "Requirement coverage: linked case counts via requirement_cases")]
     async fn get_requirement_coverage(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<ProjectIdArgs>,
     ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        user.require_project(args.project_id)?;
         json_ok(plans::requirement_coverage(&self.state, args.project_id).await?)
     }
 
@@ -239,8 +264,11 @@ impl SuitrunMcp {
     )]
     async fn recommend_cases_for_diff(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<RecommendArgs>,
     ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        user.require_project(args.project_id)?;
         json_ok(
             crate::recommend::recommend(
                 &self.state,
@@ -257,8 +285,12 @@ impl SuitrunMcp {
     )]
     async fn similar_failures(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<SimilarFailuresArgs>,
     ) -> Result<CallToolResult, McpError> {
+        let user = user_from_parts(&parts)?;
+        let project_id = labeling::cluster_project_id(&self.state.db, args.cluster_id).await?;
+        user.require_project(project_id)?;
         json_ok(runs::similar_list(&self.state, args.cluster_id, args.limit).await?)
     }
 
@@ -292,6 +324,8 @@ impl SuitrunMcp {
         Parameters(args): Parameters<SuggestLabelArgs>,
     ) -> Result<CallToolResult, McpError> {
         let user = user_from_parts(&parts)?;
+        let project_id = labeling::cluster_project_id(&self.state.db, args.cluster_id).await?;
+        user.require_project(project_id)?;
         let label_id = labeling::suggest_label(
             &self.state.db,
             args.cluster_id,
@@ -317,6 +351,8 @@ impl SuitrunMcp {
         Parameters(args): Parameters<SuggestDefectArgs>,
     ) -> Result<CallToolResult, McpError> {
         let user = user_from_parts(&parts)?;
+        let project_id = labeling::cluster_project_id(&self.state.db, args.cluster_id).await?;
+        user.require_project(project_id)?;
         json_ok(
             runs::suggest_defect(
                 &self.state,
@@ -338,6 +374,8 @@ impl SuitrunMcp {
         Parameters(args): Parameters<SuggestQuarantineArgs>,
     ) -> Result<CallToolResult, McpError> {
         let user = user_from_parts(&parts)?;
+        let project_id = labeling::cluster_project_id(&self.state.db, args.cluster_id).await?;
+        user.require_project(project_id)?;
         json_ok(
             runs::suggest_quarantine(&self.state, user.id, args.cluster_id, &args.reason).await?,
         )

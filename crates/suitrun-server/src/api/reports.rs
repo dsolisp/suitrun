@@ -115,9 +115,11 @@ pub(crate) async fn report_summary(
     responses((status = 200, description = "Run summary", body = RunReportSummary)))]
 pub(crate) async fn run_report_summary(
     State(state): State<AppState>,
-    _user: ReportsView,
+    user: ReportsView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<RunReportSummary>> {
+    let project_id = super::project_of_run(&state.db, id).await?;
+    user.require_project(project_id)?;
     let status_rows = list_scoped::<StatusCount>(
         &state.db,
         r#"SELECT latest_status, COUNT(*) AS count FROM tests WHERE run_id = $1 GROUP BY latest_status"#,
@@ -147,16 +149,21 @@ pub struct SearchQuery {
     responses((status = 200, description = "Results", body = SearchOut)))]
 pub(crate) async fn search(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Query(q): Query<SearchQuery>,
 ) -> AppResult<Json<SearchOut>> {
+    let scoped_project = match (user.token_project_id, q.project_id) {
+        (Some(bound), Some(pid)) if pid != bound => return Err(AppError::Forbidden),
+        (Some(bound), _) => Some(bound),
+        (None, pid) => pid,
+    };
     let (limit, offset) = ListQuery {
         limit: q.limit,
         offset: q.offset,
     }
     .bounds();
     let pattern = like_pattern(&q.q);
-    let (items, total) = if let Some(pid) = q.project_id {
+    let (items, total) = if let Some(pid) = scoped_project {
         let items = sqlx::query_as(
             r#"
             SELECT 'case' AS type, id, project_id, external_key, title
@@ -224,9 +231,11 @@ pub(crate) async fn search(
     responses((status = 200, description = "Ping dispatched")))]
 pub(crate) async fn ping_webhook_handler(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
+    let project_id = super::project_of_webhook(&state.db, id).await?;
+    user.require_project(project_id)?;
     Ok(Json(ping_webhook(&state, id).await?))
 }
 
@@ -293,10 +302,12 @@ pub(crate) async fn create_webhook(
     responses((status = 200, description = "Updated", body = IdUpdated)))]
 pub(crate) async fn update_webhook(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(id): Path<Uuid>,
     Json(body): Json<CreateWebhook>,
 ) -> AppResult<Json<IdUpdated>> {
+    let project_id = super::project_of_webhook(&state.db, id).await?;
+    user.require_project(project_id)?;
     validate_webhook_url(&body.url)?;
     ensure_affected(
         sqlx::query(
@@ -318,8 +329,10 @@ pub(crate) async fn update_webhook(
     responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_webhook(
     State(state): State<AppState>,
-    _user: IntegrationsManage,
+    user: IntegrationsManage,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    let project_id = super::project_of_webhook(&state.db, id).await?;
+    user.require_project(project_id)?;
     delete_id(&state.db, "DELETE FROM webhooks WHERE id = $1", id).await
 }

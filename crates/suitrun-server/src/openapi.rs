@@ -117,6 +117,9 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::results::OverrideVisualResponse,
         crate::quarantine::QuarantineRecord,
         crate::api::runs::CreateClusterQuarantine,
+        crate::api::admin::GlobalRole,
+        crate::api::admin::PatchUser,
+        crate::api::admin::AdminUser,
     )),
     tags(
         (name = "health", description = "Liveness"),

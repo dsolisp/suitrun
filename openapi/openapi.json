@@ -5553,6 +5553,16 @@
           }
         }
       },
+      "GlobalRole": {
+        "type": "string",
+        "description": "System roles assignable via admin PATCH (OpenAPI enum → web schema).",
+        "enum": [
+          "admin",
+          "lead",
+          "tester",
+          "viewer"
+        ]
+      },
       "HealthResponse": {
         "type": "object",
         "required": [
@@ -7145,9 +7155,13 @@
             ]
           },
           "role": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GlobalRole"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         }

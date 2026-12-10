@@ -29,6 +29,27 @@ pub struct AdminUser {
     pub created_at: DateTime<Utc>,
 }
 
+/// System roles assignable via admin PATCH (OpenAPI enum → web schema).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum GlobalRole {
+    Admin,
+    Lead,
+    Tester,
+    Viewer,
+}
+
+impl GlobalRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Lead => "lead",
+            Self::Tester => "tester",
+            Self::Viewer => "viewer",
+        }
+    }
+}
+
 pub(crate) async fn ensure_import_folder(
     state: &AppState,
     project_id: Uuid,
@@ -201,9 +222,10 @@ pub(crate) async fn import_testrail_csv(
     responses((status = 200, description = "Users", body = Page<AdminUser>)))]
 pub(crate) async fn list_users(
     State(state): State<AppState>,
-    _user: UsersManage,
+    user: UsersManage,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<AdminUser>>> {
+    user.require_unbound()?;
     Ok(Json(
         list_page(
             &state.db,
@@ -218,7 +240,7 @@ pub(crate) async fn list_users(
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct PatchUser {
     #[serde(default)]
-    pub role: Option<String>,
+    pub role: Option<GlobalRole>,
     #[serde(default)]
     pub is_active: Option<bool>,
 }
@@ -243,6 +265,7 @@ pub(crate) async fn patch_user(
     Path(id): Path<Uuid>,
     Json(body): Json<PatchUser>,
 ) -> AppResult<Json<AdminUser>> {
+    actor.require_unbound()?;
     if body.role.is_none() && body.is_active.is_none() {
         return Err(AppError::BadRequest("provide role and/or is_active".into()));
     }
@@ -252,16 +275,43 @@ pub(crate) async fn patch_user(
         ));
     }
 
-    let role_id: Option<Uuid> = if let Some(ref name) = body.role {
+    let role_id: Option<Uuid> = if let Some(role) = body.role {
         let rid: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM roles WHERE name = $1 AND is_system")
-                .bind(name)
+                .bind(role.as_str())
                 .fetch_optional(&state.db)
                 .await?;
-        Some(rid.ok_or_else(|| AppError::BadRequest(format!("unknown role '{name}'")))?)
+        Some(rid.ok_or_else(|| AppError::BadRequest(format!("unknown role '{}'", role.as_str())))?)
     } else {
         None
     };
+
+    let demote = body.role.is_some_and(|r| r != GlobalRole::Admin);
+    let deactivate = body.is_active == Some(false);
+    let mut tx = state.db.begin().await?;
+
+    // Lock active admins so concurrent demotions cannot wipe the last admin.
+    let active_admins: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT u.id FROM users u
+        JOIN roles r ON r.id = u.global_role_id
+        WHERE r.name = 'admin' AND u.is_active
+        ORDER BY u.id
+        FOR UPDATE OF u
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let target_is_admin = active_admins.contains(&id);
+    if target_is_admin && (demote || deactivate) {
+        let remaining = active_admins.iter().filter(|uid| **uid != id).count();
+        if remaining == 0 {
+            return Err(AppError::BadRequest(
+                "cannot remove the last active admin".into(),
+            ));
+        }
+    }
 
     let n = sqlx::query(
         r#"
@@ -275,12 +325,13 @@ pub(crate) async fn patch_user(
     .bind(id)
     .bind(role_id)
     .bind(body.is_active)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if n == 0 {
         return Err(AppError::NotFound);
     }
+    tx.commit().await?;
 
     Ok(Json(
         fetch_one(

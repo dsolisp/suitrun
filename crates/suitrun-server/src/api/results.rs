@@ -327,9 +327,11 @@ pub(crate) async fn load_result(state: &AppState, id: Uuid) -> AppResult<ResultR
     responses( (status = 200, description = "Result", body = ResultRecord), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn get_result(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<ResultRecord>> {
+    let project_id = result_project_id(&state.db, id).await?;
+    user.require_project(project_id)?;
     Ok(Json(load_result(&state, id).await?))
 }
 
@@ -577,6 +579,21 @@ pub async fn ingest_bulk(
     }
 
     let mut tx = state.db.begin().await?;
+    let run_meta: Option<(Uuid, bool)> = sqlx::query_as(
+        r#"
+        SELECT r.project_id, p.quarantine_policy_enabled
+        FROM runs r JOIN projects p ON p.id = r.project_id
+        WHERE r.id = $1
+        "#,
+    )
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((project_id, policy_enabled)) = run_meta else {
+        return Err(AppError::NotFound);
+    };
+    user.require_project(project_id)?;
+
     if let Some(key) = idem_key {
         let lock_src = format!("{key}|{}|{route}", user.id);
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -620,21 +637,6 @@ pub async fn ingest_bulk(
             }
         }
     }
-
-    let run_meta: Option<(Uuid, bool)> = sqlx::query_as(
-        r#"
-        SELECT r.project_id, p.quarantine_policy_enabled
-        FROM runs r JOIN projects p ON p.id = r.project_id
-        WHERE r.id = $1
-        "#,
-    )
-    .bind(run_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((project_id, policy_enabled)) = run_meta else {
-        return Err(AppError::NotFound);
-    };
-    user.require_project(project_id)?;
     let tests: Vec<RunTestRow> = sqlx::query_as(
         r#"
         SELECT t.id, t.case_id, c.external_key, c.title
@@ -990,6 +992,8 @@ pub(crate) async fn override_visual(
     Path(id): Path<Uuid>,
     Json(body): Json<OverrideVisual>,
 ) -> AppResult<Json<OverrideVisualResponse>> {
+    let project_id = result_project_id(&state.db, id).await?;
+    user.require_project(project_id)?;
     crate::visual::override_verdict(&state.db, id, user.id, body.verdict, &body.rationale).await?;
     Ok(Json(OverrideVisualResponse {
         result_id: id,
@@ -1001,10 +1005,12 @@ pub(crate) async fn override_visual(
     responses( (status = 200, description = "Artifacts for the result", body = Page<ResultArtifactRecord>), (status = 404, description = "Result not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn list_result_artifacts(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(result_id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<ResultArtifactRecord>>> {
+    let project_id = result_project_id(&state.db, result_id).await?;
+    user.require_project(project_id)?;
     let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM results WHERE id = $1")
         .bind(result_id)
         .fetch_optional(&state.db)
@@ -1034,9 +1040,11 @@ pub(crate) async fn list_result_artifacts(
     responses( (status = 200, description = "Artifact bytes"), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn download_result_artifact(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Response> {
+    let project_id = super::project_of_artifact(&state.db, artifact_id).await?;
+    user.require_project(project_id)?;
     let row: Option<StoredFile> = sqlx::query_as(
         r#"
         SELECT filename, content_type, storage_key
@@ -1064,9 +1072,11 @@ pub(crate) async fn download_result_artifact(
     responses( (status = 204, description = "Deleted"), (status = 404, description = "Not found", body = crate::error::ErrorBody) ))]
 pub(crate) async fn delete_result_artifact(
     State(state): State<AppState>,
-    _user: ResultsEdit,
+    user: ResultsEdit,
     Path((result_id, artifact_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
+    let project_id = super::project_of_artifact(&state.db, artifact_id).await?;
+    user.require_project(project_id)?;
     let storage_key: Option<String> = sqlx::query_scalar(
         "SELECT storage_key FROM result_artifacts WHERE id = $1 AND result_id = $2",
     )
@@ -1199,9 +1209,11 @@ pub(crate) async fn upload_attachment(
     responses((status = 200, description = "Attachment bytes")))]
 pub(crate) async fn download_attachment(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Path(id): Path<Uuid>,
 ) -> AppResult<Response> {
+    let project_id = super::project_of_attachment(&state.db, id).await?;
+    user.require_project(project_id)?;
     let row: Option<StoredFile> = sqlx::query_as(
         r#"SELECT filename, content_type, storage_key FROM attachments WHERE id = $1"#,
     )
@@ -1224,9 +1236,11 @@ pub(crate) async fn download_attachment(
     responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_attachment(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    let project_id = super::project_of_attachment(&state.db, id).await?;
+    user.require_project(project_id)?;
     let storage_key: Option<String> =
         sqlx::query_scalar("SELECT storage_key FROM attachments WHERE id = $1")
             .bind(id)

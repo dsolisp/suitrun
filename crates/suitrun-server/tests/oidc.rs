@@ -41,6 +41,12 @@ enum TokenMode {
     Tampered,
     Expired,
     WrongNonce,
+    /// Custom email / verified / subject for allowlist callback tests.
+    Profile {
+        email: &'static str,
+        email_verified: bool,
+        sub: &'static str,
+    },
 }
 
 #[derive(Deserialize)]
@@ -162,21 +168,54 @@ async fn token(State(s): State<IdpState>, Form(form): Form<TokenForm>) -> Respon
         )
             .into_response();
     };
-    let (exp, nonce, tamper) = match mode {
-        TokenMode::Good => (now() + 3600, nonce, false),
-        TokenMode::Expired => (now() - 60, nonce, false),
-        TokenMode::WrongNonce => (now() + 3600, "not-the-nonce".into(), false),
-        TokenMode::Tampered => (now() + 3600, nonce, true),
+    let (exp, nonce, tamper, email, email_verified, sub) = match mode {
+        TokenMode::Good => (
+            now() + 3600,
+            nonce,
+            false,
+            "sso@example.com",
+            true,
+            "oidc-user-1",
+        ),
+        TokenMode::Expired => (
+            now() - 60,
+            nonce,
+            false,
+            "sso@example.com",
+            true,
+            "oidc-user-1",
+        ),
+        TokenMode::WrongNonce => (
+            now() + 3600,
+            "not-the-nonce".into(),
+            false,
+            "sso@example.com",
+            true,
+            "oidc-user-1",
+        ),
+        TokenMode::Tampered => (
+            now() + 3600,
+            nonce,
+            true,
+            "sso@example.com",
+            true,
+            "oidc-user-1",
+        ),
+        TokenMode::Profile {
+            email,
+            email_verified,
+            sub,
+        } => (now() + 3600, nonce, false, email, email_verified, sub),
     };
     let claims = IdClaims {
         iss: s.issuer.clone(),
-        sub: "oidc-user-1".into(),
+        sub: sub.into(),
         aud: "suitrun-ci".into(),
         exp,
         iat: now(),
         nonce,
-        email: "sso@example.com".into(),
-        email_verified: true,
+        email: email.into(),
+        email_verified,
         name: "SSO User".into(),
     };
     let id_token = sign_id_token(&s, &claims, tamper);
@@ -259,14 +298,23 @@ fn parse_query(url: &str) -> HashMap<String, String> {
         .collect()
 }
 
-async fn boot(pool: sqlx::PgPool, issuer: &str) -> Router {
+async fn boot_with_domains(
+    pool: sqlx::PgPool,
+    issuer: &str,
+    domains: Vec<String>,
+) -> (Router, AppState) {
     let dir = std::env::temp_dir().join(format!("suitrun-oidc-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let cfg = suitrun_config(issuer, "http://suitrun.test", dir);
+    let mut cfg = suitrun_config(issuer, "http://suitrun.test", dir);
+    cfg.oidc_allowed_domains = domains;
     let state = AppState::new(pool, cfg);
     auth::bootstrap_admin(&state).await.unwrap();
-    // Match production mounting so the derived OIDC redirect path resolves.
-    Router::new().nest("/api/v1", api::router(state))
+    let app = Router::new().nest("/api/v1", api::router(state.clone()));
+    (app, state)
+}
+
+async fn boot(pool: sqlx::PgPool, issuer: &str) -> Router {
+    boot_with_domains(pool, issuer, vec![]).await.0
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -358,13 +406,16 @@ fn put_code(idp: &IdpState, code: &str, nonce: &str, mode: TokenMode) {
 }
 
 async fn callback_status(app: &Router, code: &str, state: &str) -> StatusCode {
+    callback(app, code, state).await.0
+}
+
+async fn callback(app: &Router, code: &str, state: &str) -> (StatusCode, Option<String>, Value) {
     let uri = format!("/api/v1/auth/oidc/callback?code={code}&state={state}");
     json(
         app,
         Request::builder().uri(uri).body(Body::empty()).unwrap(),
     )
     .await
-    .0
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -410,4 +461,89 @@ async fn oidc_rejects_tampered_expired_wrong_nonce_and_replay(pool: sqlx::PgPool
         callback_status(&app, "c-badstate", "no-such-state").await,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn oidc_allowlist_lookalikes_unverified_and_existing_link(pool: sqlx::PgPool) {
+    let (issuer, idp, _h) = start_idp().await;
+    let (app, state) = boot_with_domains(pool.clone(), &issuer, vec!["acme.io".into()]).await;
+
+    for (email, label) in [
+        ("x@evil-acme.io", "evil-acme"),
+        ("x@acme.io.evil.com", "suffix"),
+        ("x@sub.acme.io", "subdomain"),
+        ("x@acme.io.", "trailing-dot"),
+    ] {
+        let st = format!("s-{label}");
+        let code = format!("c-{label}");
+        seed_state(&pool, &st, "n", "verifier").await;
+        put_code(
+            &idp,
+            &code,
+            "n",
+            TokenMode::Profile {
+                email,
+                email_verified: true,
+                sub: label,
+            },
+        );
+        let (status, loc, _) = callback(&app, &code, &st).await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT, "{label}");
+        let dest = loc.expect("redirect");
+        assert!(
+            dest.ends_with("/login#error=domain_not_allowed"),
+            "{label}: {dest}"
+        );
+    }
+
+    seed_state(&pool, "s-unver", "n-unver", "verifier").await;
+    put_code(
+        &idp,
+        "c-unver",
+        "n-unver",
+        TokenMode::Profile {
+            email: "dev@acme.io",
+            email_verified: false,
+            sub: "unver",
+        },
+    );
+    assert_eq!(
+        callback_status(&app, "c-unver", "s-unver").await,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Existing local user with off-list email still links.
+    let pw = auth::hash_password("linked-pass-12").unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO users (email, display_name, password_hash, global_role_id, auth_provider)
+        VALUES ('legacy@other.com', 'Legacy', $1, '00000000-0000-4000-8000-000000000003', 'local')
+        "#,
+    )
+    .bind(pw)
+    .execute(&state.db)
+    .await
+    .unwrap();
+
+    seed_state(&pool, "s-link", "n-link", "verifier").await;
+    put_code(
+        &idp,
+        "c-link",
+        "n-link",
+        TokenMode::Profile {
+            email: "legacy@other.com",
+            email_verified: true,
+            sub: "link-sub",
+        },
+    );
+    let (status, loc, _) = callback(&app, "c-link", "s-link").await;
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT, "{loc:?}");
+    let dest = loc.expect("spa");
+    assert!(dest.contains("/login#token="), "{dest}");
+    let linked: Option<String> =
+        sqlx::query_scalar("SELECT oidc_subject FROM users WHERE email = 'legacy@other.com'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(linked.as_deref(), Some("link-sub"));
 }

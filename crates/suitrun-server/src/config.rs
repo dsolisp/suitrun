@@ -176,6 +176,12 @@ mod tests {
         assert!(oidc_email_domain_allowed("a@ExAmPle.com", &allowed));
         assert!(!oidc_email_domain_allowed("a@other.com", &allowed));
         assert!(!oidc_email_domain_allowed("nodomain", &allowed));
+        let acme = ["acme.io".to_string()];
+        assert!(oidc_email_domain_allowed("dev@acme.io", &acme));
+        assert!(!oidc_email_domain_allowed("x@evil-acme.io", &acme));
+        assert!(!oidc_email_domain_allowed("x@acme.io.evil.com", &acme));
+        assert!(!oidc_email_domain_allowed("x@sub.acme.io", &acme));
+        assert!(!oidc_email_domain_allowed("x@acme.io.", &acme));
         assert_eq!(
             parse_domain_list(Some(" @Acme.IO, beta.com ,".into())),
             vec!["acme.io".to_string(), "beta.com".to_string()]

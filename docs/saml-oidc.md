@@ -38,7 +38,7 @@ Status: `GET /api/v1/integrations/oidc` returns `{ enabled, issuer, client_id, l
 - Preferred key: IdP `iss` + `sub` (stored as `users.oidc_issuer` / `users.oidc_subject`).
 - A verified email from the IdP (`email_verified=true`) links to an existing local account with the same email, including the bootstrap admin. Only point Suitrun at an IdP you trust to verify emails.
 - First login requires a verified email claim to create an account. New OIDC users get the **tester** global role. There is no IdP group → Suitrun role mapping.
-- When `SUITRUN_OIDC_ALLOWED_DOMAINS` is set, first-time provisioning rejects verified emails outside that list (HTTP 403).
+- When `SUITRUN_OIDC_ALLOWED_DOMAINS` is set, first-time provisioning rejects verified emails outside that list and redirects the browser to `/login#error=domain_not_allowed` (exact domain match only; lookalikes like `evil-acme.io` or `sub.acme.io` are rejected when `acme.io` is listed).
 
 Recommended IdPs: Keycloak, Authentik, Auth0, Okta.
 

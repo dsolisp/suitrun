@@ -46,7 +46,33 @@ pub struct FolderCreated {
     pub parent_id: Option<Uuid>,
 }
 
-pub(crate) async fn projects_list(state: &AppState, q: ListQuery) -> AppResult<Page<Project>> {
+pub(crate) async fn projects_list(
+    state: &AppState,
+    q: ListQuery,
+    bound_project_id: Option<Uuid>,
+) -> AppResult<Page<Project>> {
+    if let Some(pid) = bound_project_id {
+        let (limit, offset) = q.bounds();
+        let items: Vec<Project> = sqlx::query_as(
+            r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at
+               FROM projects WHERE id = $1 ORDER BY name LIMIT $2 OFFSET $3"#,
+        )
+        .bind(pid)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await?;
+        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE id = $1")
+            .bind(pid)
+            .fetch_one(&state.db)
+            .await?;
+        return Ok(Page {
+            items,
+            total,
+            limit,
+            offset,
+        });
+    }
     list_page(
         &state.db,
         r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at FROM projects ORDER BY name LIMIT $1 OFFSET $2"#,
@@ -60,19 +86,20 @@ pub(crate) async fn projects_list(state: &AppState, q: ListQuery) -> AppResult<P
     responses((status = 200, description = "Project list", body = Page<Project>)))]
 pub(crate) async fn list_projects(
     State(state): State<AppState>,
-    _user: CasesView,
+    user: CasesView,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Page<Project>>> {
-    Ok(Json(projects_list(&state, q).await?))
+    Ok(Json(projects_list(&state, q, user.token_project_id).await?))
 }
 
 #[utoipa::path(post, path = "/api/v1/projects", tag = "projects", security(("bearer" = [])), request_body = CreateProject,
     responses((status = 201, description = "Created", body = ProjectCreated)))]
 pub(crate) async fn create_project(
     State(state): State<AppState>,
-    _user: ProjectManage,
+    user: ProjectManage,
     Json(body): Json<CreateProject>,
 ) -> AppResult<(StatusCode, Json<ProjectCreated>)> {
+    user.require_unbound()?;
     let row: ProjectCreated = sqlx::query_as(
         r#"INSERT INTO projects (key, name, description) VALUES ($1, $2, $3) RETURNING id, key, name"#,
     )
@@ -237,10 +264,12 @@ pub struct UpdateFolder {
     responses((status = 200, description = "Updated", body = IdUpdated)))]
 pub(crate) async fn update_folder(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateFolder>,
 ) -> AppResult<Json<IdUpdated>> {
+    let project_id = super::project_of_folder(&state.db, id).await?;
+    user.require_project(project_id)?;
     ensure_affected(
         sqlx::query(
             r#"UPDATE folders SET name = COALESCE($2, name), parent_id = COALESCE($3, parent_id), position = COALESCE($4, position) WHERE id = $1"#,
@@ -260,8 +289,10 @@ pub(crate) async fn update_folder(
     responses((status = 204, description = "Deleted")))]
 pub(crate) async fn delete_folder(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    let project_id = super::project_of_folder(&state.db, id).await?;
+    user.require_project(project_id)?;
     delete_id(&state.db, "DELETE FROM folders WHERE id = $1", id).await
 }

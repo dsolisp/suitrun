@@ -52,6 +52,8 @@ const resources = {
         sso: 'Sign in with SSO',
         invalidCredentials: 'Incorrect email or password.',
         networkError: 'Could not reach the server. Try again.',
+        domainNotAllowed:
+          'Your email domain is not allowed for Suitrun SSO. Ask an admin to add it.',
       },
       dashboard: {
         title: 'Project dashboard',
