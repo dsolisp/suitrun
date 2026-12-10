@@ -469,6 +469,32 @@ async fn case_history_pass_rate_and_p50(pool: PgPool) {
     assert_eq!(empty["pass_rate"], 0.0);
     assert!(empty["p50_elapsed_ms"].is_null(), "{empty}");
 
+    for elapsed in [-2_000_000_000, 2_000_000_000] {
+        let (st, row) = json(
+            &app,
+            req(
+                "POST",
+                &format!("/tests/{}/results", s2.test_id),
+                Some(&write),
+                Some(json!({"status": "passed", "elapsed_ms": elapsed})),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{row}");
+    }
+    let (st, extremes) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/cases/{}/history", s2.case_id),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{extremes}");
+    assert_eq!(extremes["p50_elapsed_ms"], 0);
+
     // Oldest → newest: skipped@400, failed@100, passed@300, passed@200, passed@null
     for (status, elapsed, commit) in [
         ("skipped", Some(400), "c0"),
@@ -510,32 +536,8 @@ async fn case_history_pass_rate_and_p50(pool: PgPool) {
     assert_eq!(hist["items"][0]["commit_sha"], "c4");
     assert_eq!(hist["items"][4]["status"], "skipped");
     assert!((hist["pass_rate"].as_f64().unwrap() - 0.6).abs() < 1e-9);
-    // elapsed 100,200,300,400 → even-count p50 = 250
+    // elapsed 100,200,300,400 → even-count p50 = 250; s2 extremes stay out
     assert_eq!(hist["p50_elapsed_ms"], 250);
-
-    let (st, foreign) = json(
-        &app,
-        req(
-            "POST",
-            &format!("/tests/{}/results", s2.test_id),
-            Some(&write),
-            Some(json!({"status": "passed", "elapsed_ms": 50, "commit_sha": "other"})),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{foreign}");
-    let (st, still) = json(
-        &app,
-        req(
-            "GET",
-            &format!("/cases/{}/history?limit=10", s.case_id),
-            Some(&session),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{still}");
-    assert_eq!(still["items"].as_array().unwrap().len(), 5);
 
     let (st, window) = json(
         &app,

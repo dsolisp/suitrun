@@ -386,7 +386,7 @@ fn p50_elapsed(values: &[i32]) -> Option<i32> {
     Some(if sorted.len() % 2 == 1 {
         sorted[mid]
     } else {
-        sorted[mid - 1] + (sorted[mid] - sorted[mid - 1]) / 2
+        ((i64::from(sorted[mid - 1]) + i64::from(sorted[mid])) / 2) as i32
     })
 }
 
