@@ -523,38 +523,35 @@ pub(crate) async fn link_requirement_cases(
     let project_id = user
         .require_owned(&state.db, Owned::Requirement, id)
         .await?;
-    let mut tx = state.db.begin().await?;
-    let matched: i64 = if body.case_ids.is_empty() {
-        0
-    } else {
+    let mut case_ids = body.case_ids;
+    case_ids.sort_unstable();
+    case_ids.dedup();
+    let matched: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM cases WHERE id = ANY($1) AND project_id = $2")
-            .bind(&body.case_ids)
+            .bind(&case_ids)
             .bind(project_id)
-            .fetch_one(&mut *tx)
-            .await?
-    };
-    if matched as usize != body.case_ids.len() {
-        return Err(AppError::BadRequest("Case not found in project".into()));
+            .fetch_one(&state.db)
+            .await?;
+    if matched as usize != case_ids.len() {
+        return Err(AppError::BadRequest(format!(
+            "{:?} not found in project",
+            Owned::Case
+        )));
     }
-    if !body.case_ids.is_empty() {
-        sqlx::query(
-            r#"
-            INSERT INTO requirement_cases (requirement_id, case_id)
-            SELECT $1, c.id
-            FROM cases c
-            WHERE c.id = ANY($2) AND c.project_id = $3
-            ON CONFLICT DO NOTHING
-            "#,
-        )
-        .bind(id)
-        .bind(&body.case_ids)
-        .bind(project_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
+    sqlx::query(
+        r#"
+        INSERT INTO requirement_cases (requirement_id, case_id)
+        SELECT $1, u.id
+        FROM UNNEST($2::uuid[]) AS u(id)
+        ON CONFLICT DO NOTHING
+        "#,
+    )
+    .bind(id)
+    .bind(&case_ids)
+    .execute(&state.db)
+    .await?;
     Ok(Json(LinkedCount {
-        linked: body.case_ids.len(),
+        linked: case_ids.len(),
     }))
 }
 

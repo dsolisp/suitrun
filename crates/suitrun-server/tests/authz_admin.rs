@@ -12,9 +12,10 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use common::{boot, create_project, json, mint, req};
+use common::{boot, boot_with, config, create_project, json, mint, req};
 use suitrun::api::router_path_templates;
 use suitrun::auth::hash_token;
+use suitrun::config::AiConfig;
 
 struct ProjectGraph {
     project_id: Uuid,
@@ -299,8 +300,8 @@ fn id_for(tmpl: &str, g: &ProjectGraph) -> Uuid {
     }
 }
 
-/// Explicit skips: auth/OIDC/health, self-scoped token routes, admin PATCH (covered
-/// by last-admin tests), and AI/OIDC status helpers without project-entity IDs.
+/// Explicit skips: auth/OIDC/health, self-scoped token routes, and OIDC status
+/// helpers without project-entity IDs.
 const SKIP: &[&str] = &[
     "/health",
     "/auth/login",
@@ -309,7 +310,6 @@ const SKIP: &[&str] = &[
     "/auth/me",
     "/auth/tokens",
     "/auth/tokens/{id}",
-    "/admin/users/{id}",
     "/integrations/oidc",
 ];
 
@@ -482,6 +482,7 @@ fn methods_and_body(
         )],
         "/webhooks/{id}/ping" => vec![("POST", None)],
         "/admin/users" => vec![("GET", None)],
+        "/admin/users/{id}" => vec![("PATCH", Some(json!({"is_active": true})))],
         "/imports/testlink-xml" | "/imports/testrail-csv" => vec![(
             "POST",
             Some(json!({
@@ -507,7 +508,13 @@ fn methods_and_body(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
-    let (app, state, session) = boot(pool).await;
+    // AI on so /ai/draft-case reaches require_owned (AI-off returns 503 first).
+    let mut cfg = config();
+    cfg.ai = AiConfig {
+        enabled: true,
+        ..AiConfig::default()
+    };
+    let (app, state, session) = boot_with(pool, cfg).await;
     let a = create_project(&app, &session, "boundA").await;
     let b = create_project(&app, &session, "boundB").await;
     let graph_a = seed_project_graph(&app, &state, &session, a).await;
@@ -653,6 +660,20 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
             let (st_u, _) = json(&app, req("GET", tmpl, Some(&unbound), None)).await;
             assert_ne!(st_u, StatusCode::FORBIDDEN);
+            continue;
+        }
+
+        if *tmpl == "/admin/users/{id}" {
+            let path = format!("/admin/users/{actor_id}");
+            let patch = Some(json!({"is_active": true}));
+            let (st, body) = json(&app, req("PATCH", &path, Some(&bound), patch.clone())).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "bound admin PATCH: {body}");
+            let (st_u, resp_u) = json(&app, req("PATCH", &path, Some(&unbound), patch)).await;
+            assert_ne!(
+                st_u,
+                StatusCode::FORBIDDEN,
+                "unbound admin PATCH unexpectedly forbidden: {resp_u}"
+            );
             continue;
         }
 
@@ -996,6 +1017,15 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             json!({"title": "x", "folder_id": graph_b.folder_id}),
         ),
         (
+            "POST",
+            format!("/projects/{a}/cases"),
+            json!({
+                "title": "x",
+                "folder_id": graph_a.folder_id,
+                "steps": [{"action": "a", "expected": "e", "shared_step_id": graph_b.shared_id}]
+            }),
+        ),
+        (
             "PUT",
             format!("/cases/{}", graph_a.case_id),
             json!({"title": "x", "folder_id": graph_b.folder_id}),
@@ -1004,6 +1034,15 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             "PUT",
             format!("/cases/{}/steps", graph_a.case_id),
             json!([{"action": "a", "expected": "e", "shared_step_id": graph_b.shared_id}]),
+        ),
+        (
+            "POST",
+            format!("/cases/{}/versions", graph_a.case_id),
+            json!({
+                "summary": "s",
+                "preconditions": "",
+                "steps": [{"action": "a", "expected": "e", "shared_step_id": graph_b.shared_id}]
+            }),
         ),
         (
             "POST",
@@ -1133,6 +1172,20 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             .unwrap();
     assert_eq!(after, before, "no links written on partial foreign batch");
 
+    // Duplicate own case_ids succeed after dedupe (parity with main).
+    let (st, resp) = json(
+        &app,
+        req(
+            "POST",
+            &format!("/requirements/{}/cases", graph_a.requirement_id),
+            Some(&bound),
+            Some(json!({"case_ids": [graph_a.case_id, graph_a.case_id]})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "duplicate own case_ids: {resp}");
+    assert_eq!(resp["linked"], 1, "{resp}");
+
     // owner_type=step attachments resolve via Owned::CaseStep.
     let (st, ver) = json(
         &app,
@@ -1160,15 +1213,16 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
     .await
     .unwrap();
     let boundary = "----step";
-    let body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"owner_type\"\r\n\r\nstep\r\n\
-         --{boundary}\r\nContent-Disposition: form-data; name=\"owner_id\"\r\n\r\n{step_id}\r\n\
-         --{boundary}\r\nContent-Disposition: form-data; name=\"project_id\"\r\n\r\n{a}\r\n\
-         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"s.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n\
-         --{boundary}--\r\n"
-    );
-    let (st, resp) = json(
-        &app,
+    let multipart = |owner_id: Uuid, project_id: Uuid| {
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"owner_type\"\r\n\r\nstep\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"owner_id\"\r\n\r\n{owner_id}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"project_id\"\r\n\r\n{project_id}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"s.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n\
+             --{boundary}--\r\n"
+        )
+    };
+    let post = |body: String| {
         Request::builder()
             .method("POST")
             .uri("/attachments")
@@ -1178,10 +1232,39 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
                 format!("multipart/form-data; boundary={boundary}"),
             )
             .body(Body::from(body))
-            .unwrap(),
+            .unwrap()
+    };
+    let (st, resp) = json(&app, post(multipart(step_id, a))).await;
+    assert_eq!(st, StatusCode::CREATED, "step owner_type upload: {resp}");
+
+    // Foreign B step under project A must 400.
+    let (st, ver_b) = json(
+        &app,
+        req(
+            "PUT",
+            &format!("/cases/{}/steps", graph_b.case_id),
+            Some(&session),
+            Some(json!([{"action": "foreign", "expected": "ok"}])),
+        ),
     )
     .await;
-    assert_eq!(st, StatusCode::CREATED, "step owner_type upload: {resp}");
+    assert_eq!(st, StatusCode::OK, "{ver_b}");
+    let step_b: Uuid = sqlx::query_scalar(
+        r#"
+        SELECT cs.id
+        FROM case_steps cs
+        JOIN case_versions cv ON cv.id = cs.case_version_id
+        WHERE cv.case_id = $1
+        ORDER BY cs.position
+        LIMIT 1
+        "#,
+    )
+    .bind(graph_b.case_id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    let (st, resp) = json(&app, post(multipart(step_b, a))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "foreign step upload: {resp}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

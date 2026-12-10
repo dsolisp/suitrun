@@ -61,8 +61,8 @@ pub fn req(method: &str, uri: &str, token: Option<&str>, body: Option<Value>) ->
     }
 }
 
-pub async fn boot(pool: PgPool) -> (Router, AppState, String) {
-    let state = AppState::new(pool, config());
+pub async fn boot_with(pool: PgPool, cfg: Config) -> (Router, AppState, String) {
+    let state = AppState::new(pool, cfg);
     auth::bootstrap_admin(&state).await.unwrap();
     let app = api::router(state.clone());
     let (status, login) = json(
@@ -77,6 +77,10 @@ pub async fn boot(pool: PgPool) -> (Router, AppState, String) {
     .await;
     assert_eq!(status, StatusCode::OK, "{login}");
     (app, state, login["token"].as_str().unwrap().to_string())
+}
+
+pub async fn boot(pool: PgPool) -> (Router, AppState, String) {
+    boot_with(pool, config()).await
 }
 
 pub async fn create_project(app: &Router, session: &str, key: &str) -> Uuid {

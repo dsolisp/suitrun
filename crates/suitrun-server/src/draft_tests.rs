@@ -159,7 +159,7 @@ db_test!(draft_case_unconfigured_is_unavailable, |pool, dir| {
     assert_eq!(body["code"], "unavailable");
     assert!(body["detail"].as_str().unwrap().contains("not configured"));
 
-    // Missing requirement is scoped before the AI-off 503.
+    // AI off must 503 before any requirement lookup (not 404).
     let missing = Uuid::new_v4();
     let (st, body) = send(
         &app,
@@ -173,5 +173,6 @@ db_test!(draft_case_unconfigured_is_unavailable, |pool, dir| {
         ),
     )
     .await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "unavailable");
 });

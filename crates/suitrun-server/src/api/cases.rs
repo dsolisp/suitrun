@@ -188,10 +188,24 @@ async fn ensure_step_shared_ids(
     project_id: Uuid,
     steps: &[CaseStepInput],
 ) -> AppResult<()> {
-    for step in steps {
-        if let Some(shared_id) = step.shared_step_id {
-            ensure_in_project(db, Owned::SharedStep, shared_id, project_id).await?;
-        }
+    let mut ids: Vec<Uuid> = steps.iter().filter_map(|s| s.shared_step_id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let matched: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM shared_steps WHERE id = ANY($1) AND project_id = $2",
+    )
+    .bind(&ids)
+    .bind(project_id)
+    .fetch_one(db)
+    .await?;
+    if matched as usize != ids.len() {
+        return Err(AppError::BadRequest(format!(
+            "{:?} not found in project",
+            Owned::SharedStep
+        )));
     }
     Ok(())
 }
@@ -419,13 +433,9 @@ async fn insert_case_version(
     state: &AppState,
     user_id: Uuid,
     id: Uuid,
+    project_id: Uuid,
     body: CreateCaseVersion,
 ) -> AppResult<CaseVersionCreated> {
-    let project_id: Uuid = sqlx::query_scalar("SELECT project_id FROM cases WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
     ensure_step_shared_ids(&state.db, project_id, &body.steps).await?;
     let mut tx = state.db.begin().await?;
     let next: i32 = sqlx::query_scalar(
@@ -461,10 +471,10 @@ pub(crate) async fn create_case_version(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateCaseVersion>,
 ) -> AppResult<(StatusCode, Json<CaseVersionCreated>)> {
-    user.require_owned(&state.db, Owned::Case, id).await?;
+    let project_id = user.require_owned(&state.db, Owned::Case, id).await?;
     Ok((
         StatusCode::CREATED,
-        Json(insert_case_version(&state, user.id, id, body).await?),
+        Json(insert_case_version(&state, user.id, id, project_id, body).await?),
     ))
 }
 
@@ -506,12 +516,13 @@ pub(crate) async fn replace_case_steps(
     Path(id): Path<Uuid>,
     Json(body): Json<Vec<CaseStepInput>>,
 ) -> AppResult<Json<CaseVersionCreated>> {
-    user.require_owned(&state.db, Owned::Case, id).await?;
+    let project_id = user.require_owned(&state.db, Owned::Case, id).await?;
     Ok(Json(
         insert_case_version(
             &state,
             user.id,
             id,
+            project_id,
             CreateCaseVersion {
                 summary: String::new(),
                 preconditions: String::new(),

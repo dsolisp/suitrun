@@ -383,14 +383,14 @@ pub(crate) async fn ai_draft_case(
     user: CasesEdit,
     Json(body): Json<AiDraftRequest>,
 ) -> AppResult<Json<crate::labeling::DraftCase>> {
-    if let Some(id) = body.requirement_id {
-        user.require_owned(&state.db, Owned::Requirement, id)
-            .await?;
-    }
     if !state.config.ai.enabled {
         return Err(AppError::Unavailable(
             "AI adapter is not configured; set SUITRUN_AI_ENABLED=true".into(),
         ));
+    }
+    if let Some(id) = body.requirement_id {
+        user.require_owned(&state.db, Owned::Requirement, id)
+            .await?;
     }
     let requirement = match body.requirement_id {
         Some(id) => {
