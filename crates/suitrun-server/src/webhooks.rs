@@ -250,6 +250,43 @@ pub async fn enqueue_event(
     event: &str,
     payload: Value,
 ) -> AppResult<usize> {
+    enqueue_events(pool, project_id, event, &[payload]).await
+}
+
+/// Best-effort enqueue from API request paths (result/run updates).
+pub async fn enqueue_event_best_effort(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    event: &str,
+    payload: Value,
+) {
+    enqueue_events_best_effort(pool, project_id, event, &[payload]).await;
+}
+
+/// One transaction: resolve webhooks once, then enqueue a delivery per payload.
+pub async fn enqueue_events_best_effort(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    event: &str,
+    payloads: &[Value],
+) {
+    if payloads.is_empty() {
+        return;
+    }
+    if let Err(e) = enqueue_events(pool, project_id, event, payloads).await {
+        tracing::warn!(error = %e, %event, %project_id, "failed to enqueue webhook deliveries");
+    }
+}
+
+async fn enqueue_events(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    event: &str,
+    payloads: &[Value],
+) -> AppResult<usize> {
+    if payloads.is_empty() {
+        return Ok(0);
+    }
     let mut tx = pool.begin().await?;
     let webhook_ids: Vec<Uuid> = sqlx::query_scalar(
         r#"
@@ -264,26 +301,55 @@ pub async fn enqueue_event(
     .bind(event)
     .fetch_all(&mut *tx)
     .await?;
-
-    let body = delivery_body(event, payload);
-    for webhook_id in &webhook_ids {
-        enqueue_one(&mut tx, *webhook_id, event, &body).await?;
+    if webhook_ids.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
     }
-    let n = webhook_ids.len();
+
+    let n = webhook_ids.len() * payloads.len();
+    let mut delivery_ids = Vec::with_capacity(n);
+    let mut wh_ids = Vec::with_capacity(n);
+    let mut job_payloads = Vec::with_capacity(n);
+    for payload in payloads {
+        let body = delivery_body(event, payload.clone());
+        for &webhook_id in &webhook_ids {
+            let delivery_id = Uuid::new_v4();
+            delivery_ids.push(delivery_id);
+            wh_ids.push(webhook_id);
+            job_payloads.push(json!({
+                "webhook_id": webhook_id,
+                "delivery_id": delivery_id,
+                "event": event,
+                "body": body,
+            }));
+        }
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO webhook_deliveries (id, webhook_id, event)
+        SELECT x.id, x.wh, $3 FROM unnest($1::uuid[], $2::uuid[]) AS x(id, wh)
+        "#,
+    )
+    .bind(&delivery_ids)
+    .bind(&wh_ids)
+    .bind(event)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO job_queue (kind, payload)
+        SELECT $1, x FROM unnest($2::jsonb[]) AS t(x)
+        "#,
+    )
+    .bind(crate::jobs::KIND_WEBHOOK_DELIVERY)
+    .bind(&job_payloads)
+    .execute(&mut *tx)
+    .await?;
+
     tx.commit().await?;
     Ok(n)
-}
-
-/// Best-effort enqueue from API request paths (result/run updates).
-pub async fn enqueue_event_best_effort(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    event: &str,
-    payload: Value,
-) {
-    if let Err(e) = enqueue_event(pool, project_id, event, payload).await {
-        tracing::warn!(error = %e, %event, %project_id, "failed to enqueue webhook deliveries");
-    }
 }
 
 pub async fn ping_webhook(state: &AppState, webhook_id: Uuid) -> AppResult<Value> {

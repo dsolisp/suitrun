@@ -8,13 +8,16 @@ use sha2::{Digest, Sha256};
 
 use super::storage::{attachment_response, read_stored, remove_stored, safe_filename, store_bytes};
 use crate::state::RunEvent;
-use crate::webhooks::enqueue_event_best_effort;
+use crate::webhooks::{enqueue_event_best_effort, enqueue_events_best_effort};
 use suitrun_api_types::{
     ArtifactKind, BulkIngestResponse, BulkResultItem, BulkResults, CreatedResultRef, RawFailure,
     UnmatchedItem, MAX_ARTIFACT_BYTES,
 };
 
 pub(crate) const MAX_ARTIFACT_BODY: usize = MAX_ARTIFACT_BYTES + 256 * 1024;
+
+/// JSON body limit for `POST /runs/{id}/results/bulk` (axum default is 2 MiB).
+pub(crate) const MAX_BULK_BODY: usize = 8 * 1024 * 1024;
 
 /// Stored result, including evidence columns added for triage.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -234,16 +237,18 @@ pub(crate) async fn create_result(
     )
     .await?;
 
-    let result_id: Uuid = sqlx::query_scalar(
+    let result_id = Uuid::new_v4();
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
         r#"
         INSERT INTO results (
-            test_id, status, comment, elapsed_ms, reporter_id,
-            error_signature, env, commit_sha, branch, attempt, raw_failure
+            id, test_id, status, comment, elapsed_ms, reporter_id,
+            error_signature, env, commit_sha, branch, attempt, raw_failure, created_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-        RETURNING id
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp())
         "#,
     )
+    .bind(result_id)
     .bind(test_id)
     .bind(&status)
     .bind(&body.comment)
@@ -255,17 +260,18 @@ pub(crate) async fn create_result(
     .bind(&evidence.branch)
     .bind(evidence.attempt)
     .bind(&evidence.raw_failure)
-    .fetch_one(&state.db)
+    .execute(&mut *tx)
     .await?;
 
     sqlx::query("UPDATE tests SET latest_status = $2 WHERE id = $1")
         .bind(test_id)
         .bind(&status)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
 
     if status == "passed" {
-        crate::quarantine::note_pass(&state.db, project_id, case_id, user.id).await?;
+        crate::quarantine::note_pass_many(&state.db, project_id, &[case_id], user.id).await?;
     }
 
     let payload = json!({
@@ -274,11 +280,17 @@ pub(crate) async fn create_result(
         "status": status,
         "run_id": run_id
     });
-    let _ = state.run_events.send(RunEvent {
-        run_id,
-        kind: "result.created".into(),
-        payload: payload.clone(),
-    });
+    if state
+        .run_events
+        .send(RunEvent {
+            run_id,
+            kind: "result.created".into(),
+            payload: payload.clone(),
+        })
+        .is_err()
+    {
+        tracing::debug!(%run_id, "no run_events subscribers");
+    }
     enqueue_event_best_effort(&state.db, project_id, "result.created", payload).await;
     enqueue_event_best_effort(
         &state.db,
@@ -321,71 +333,189 @@ pub(crate) async fn get_result(
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct IdKey {
-    id: Uuid,
-    external_key: String,
-}
-
-#[derive(Debug, sqlx::FromRow)]
 struct IdempotencyRow {
     body_hash: String,
     response: Value,
     created_at: DateTime<Utc>,
 }
 
-async fn resolve_test_id(
-    state: &AppState,
-    run_id: Uuid,
-    item: &BulkResultItem,
-) -> AppResult<Option<(Uuid, String)>> {
-    if let Some(tid) = item.test_id {
-        let key: Option<String> = sqlx::query_scalar(
-            r#"
-            SELECT c.external_key FROM tests t
-            JOIN cases c ON c.id = t.case_id
-            WHERE t.id = $1 AND t.run_id = $2
-            "#,
-        )
-        .bind(tid)
-        .bind(run_id)
-        .fetch_optional(&state.db)
-        .await?;
-        return Ok(key.map(|k| (tid, k)));
-    }
+#[derive(Debug, sqlx::FromRow)]
+struct RunTestRow {
+    id: Uuid,
+    case_id: Uuid,
+    external_key: String,
+    title: String,
+}
 
-    if let Some(ref key) = item.case_external_key {
-        let found: Option<IdKey> = sqlx::query_as(
-            r#"
-            SELECT t.id, c.external_key FROM tests t
-            JOIN cases c ON c.id = t.case_id
-            WHERE t.run_id = $1 AND c.external_key = $2
-            "#,
-        )
-        .bind(run_id)
-        .bind(key)
-        .fetch_optional(&state.db)
-        .await?;
-        if let Some(IdKey { id, external_key }) = found {
-            return Ok(Some((id, external_key)));
+struct PreparedBulkRow {
+    index: usize,
+    test_id: Uuid,
+    case_id: Uuid,
+    key: String,
+    status: String,
+    comment: String,
+    elapsed_ms: Option<i32>,
+    evidence: EvidenceWrite,
+}
+
+struct PreparedBulk {
+    matched: usize,
+    unmatched: Vec<UnmatchedItem>,
+    errors: Vec<Value>,
+    rows: Vec<PreparedBulkRow>,
+}
+
+struct Matcher<'a> {
+    by_id: std::collections::HashMap<Uuid, &'a RunTestRow>,
+    by_key: std::collections::HashMap<String, &'a RunTestRow>,
+    by_title: std::collections::HashMap<String, &'a RunTestRow>,
+}
+
+impl<'a> Matcher<'a> {
+    fn new(tests: &'a [RunTestRow]) -> Self {
+        let mut by_id = std::collections::HashMap::new();
+        let mut by_key = std::collections::HashMap::new();
+        let mut by_title = std::collections::HashMap::new();
+        for t in tests {
+            by_id.entry(t.id).or_insert(t);
+            by_key.entry(t.external_key.clone()).or_insert(t);
+            by_title.entry(t.title.to_lowercase()).or_insert(t);
+        }
+        Self {
+            by_id,
+            by_key,
+            by_title,
         }
     }
 
-    if let Some(ref title) = item.case_title {
-        let found: Option<IdKey> = sqlx::query_as(
-            r#"
-            SELECT t.id, c.external_key FROM tests t
-            JOIN cases c ON c.id = t.case_id
-            WHERE t.run_id = $1 AND lower(c.title) = lower($2)
-            "#,
-        )
-        .bind(run_id)
-        .bind(title)
-        .fetch_optional(&state.db)
-        .await?;
-        return Ok(found.map(|r| (r.id, r.external_key)));
+    fn match_item(&self, item: &BulkResultItem) -> Option<&'a RunTestRow> {
+        if let Some(tid) = item.test_id {
+            return self.by_id.get(&tid).copied();
+        }
+        if let Some(ref key) = item.case_external_key {
+            if let Some(t) = self.by_key.get(key) {
+                return Some(*t);
+            }
+        }
+        item.case_title
+            .as_ref()
+            .and_then(|title| self.by_title.get(&title.to_lowercase()).copied())
     }
+}
 
-    Ok(None)
+fn prepare_bulk_rows(tests: &[RunTestRow], body: &BulkResults, dry_run: bool) -> PreparedBulk {
+    let matcher = Matcher::new(tests);
+    let mut matched = 0usize;
+    let mut unmatched = Vec::new();
+    let mut errors = Vec::new();
+    let mut rows = Vec::new();
+    for (idx, item) in body.results.iter().enumerate() {
+        match matcher.match_item(item) {
+            Some(test) => {
+                matched += 1;
+                if dry_run {
+                    continue;
+                }
+                let key = test.external_key.clone();
+                match evidence_write(
+                    item.error_signature.clone(),
+                    item.env.clone(),
+                    item.commit_sha.clone(),
+                    item.branch.clone(),
+                    item.attempt,
+                    item.raw_failure.as_ref(),
+                    &item.status,
+                ) {
+                    Ok(evidence) => rows.push(PreparedBulkRow {
+                        index: idx,
+                        test_id: test.id,
+                        case_id: test.case_id,
+                        key,
+                        status: item.status.clone(),
+                        comment: item.comment.clone(),
+                        elapsed_ms: item.elapsed_ms,
+                        evidence,
+                    }),
+                    Err(e) => errors.push(json!({
+                        "index": idx,
+                        "key": key,
+                        "error": e.to_string()
+                    })),
+                }
+            }
+            None => unmatched.push(UnmatchedItem {
+                index: i32::try_from(idx).unwrap_or(i32::MAX),
+                key: item.case_external_key.clone().or(item.case_title.clone()),
+                reason: "test not found in run".into(),
+            }),
+        }
+    }
+    PreparedBulk {
+        matched,
+        unmatched,
+        errors,
+        rows,
+    }
+}
+
+fn bulk_insert_json(
+    prepared: &[PreparedBulkRow],
+    reporter_id: Uuid,
+) -> (Value, Vec<Uuid>, Vec<(Uuid, String)>) {
+    let mut ids = Vec::with_capacity(prepared.len());
+    let mut latest: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
+    let mut records = Vec::with_capacity(prepared.len());
+    for (i, row) in prepared.iter().enumerate() {
+        let id = Uuid::new_v4();
+        ids.push(id);
+        latest.insert(row.test_id, row.status.clone());
+        records.push(json!({
+            "id": id,
+            "test_id": row.test_id,
+            "status": row.status,
+            "comment": row.comment,
+            "elapsed_ms": row.elapsed_ms,
+            "reporter_id": reporter_id,
+            "error_signature": row.evidence.error_signature,
+            "env": row.evidence.env,
+            "commit_sha": row.evidence.commit_sha,
+            "branch": row.evidence.branch,
+            "attempt": row.evidence.attempt,
+            "raw_failure": row.evidence.raw_failure,
+            "off": (i as i32) + 1,
+        }));
+    }
+    (Value::Array(records), ids, latest.into_iter().collect())
+}
+
+async fn store_idempotency(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &str,
+    user_id: Uuid,
+    route: &str,
+    body_hash: &str,
+    response: &BulkIngestResponse,
+) -> AppResult<()> {
+    let response_value = serde_json::to_value(response)
+        .map_err(|e| AppError::Anyhow(anyhow::anyhow!("idempotency encode: {e}")))?;
+    sqlx::query(
+        r#"
+        INSERT INTO idempotency_keys (key, user_id, route, body_hash, response)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (key, user_id, route) DO UPDATE
+        SET body_hash = EXCLUDED.body_hash,
+            response = EXCLUDED.response,
+            created_at = now()
+        "#,
+    )
+    .bind(key)
+    .bind(user_id)
+    .bind(route)
+    .bind(body_hash)
+    .bind(&response_value)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Shared bulk ingest used by REST and MCP `report_results`.
@@ -403,7 +533,52 @@ pub async fn ingest_bulk(
     };
     let route = format!("POST /runs/{run_id}/results/bulk");
 
+    if body.dry_run {
+        let run_meta: Option<(Uuid, bool)> = sqlx::query_as(
+            r#"
+            SELECT r.project_id, p.quarantine_policy_enabled
+            FROM runs r JOIN projects p ON p.id = r.project_id
+            WHERE r.id = $1
+            "#,
+        )
+        .bind(run_id)
+        .fetch_optional(&state.db)
+        .await?;
+        let tests: Vec<RunTestRow> = if run_meta.is_some() {
+            sqlx::query_as(
+                r#"
+                SELECT t.id, t.case_id, c.external_key, c.title
+                FROM tests t JOIN cases c ON c.id = t.case_id
+                WHERE t.run_id = $1 ORDER BY t.id
+                "#,
+            )
+            .bind(run_id)
+            .fetch_all(&state.db)
+            .await?
+        } else {
+            Vec::new()
+        };
+        let prepared = prepare_bulk_rows(&tests, &body, true);
+        return Ok(BulkIngestResponse {
+            created: 0,
+            matched: i32::try_from(prepared.matched).unwrap_or(i32::MAX),
+            unmatched: prepared.unmatched,
+            errors: prepared.errors,
+            dry_run: true,
+            r#match: body.r#match.clone(),
+            created_results: Vec::new(),
+            quarantine_policy_enabled: false,
+            blocking_failures: 0,
+        });
+    }
+
+    let mut tx = state.db.begin().await?;
     if let Some(key) = idem_key {
+        let lock_src = format!("{key}|{}|{route}", user.id);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(&lock_src)
+            .execute(&mut *tx)
+            .await?;
         let existing: Option<IdempotencyRow> = sqlx::query_as(
             r#"
             SELECT body_hash, response, created_at FROM idempotency_keys
@@ -413,7 +588,7 @@ pub async fn ingest_bulk(
         .bind(key)
         .bind(user.id)
         .bind(&route)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *tx)
         .await?;
         if let Some(IdempotencyRow {
             body_hash: stored_hash,
@@ -428,144 +603,218 @@ pub async fn ingest_bulk(
                 .bind(key)
                 .bind(user.id)
                 .bind(&route)
-                .execute(&state.db)
+                .execute(&mut *tx)
                 .await?;
             } else if stored_hash != body_hash {
                 return Err(AppError::Conflict(
                     "Idempotency-Key reused with different body".into(),
                 ));
             } else {
+                tx.commit().await?;
                 return serde_json::from_value(response)
                     .map_err(|e| AppError::Anyhow(anyhow::anyhow!("idempotency response: {e}")));
             }
         }
     }
 
-    let reporter = ResultsEdit(user.clone());
-    let mut created = 0usize;
-    let mut matched = 0usize;
-    let mut unmatched = Vec::new();
-    let mut errors = Vec::new();
+    let run_meta: Option<(Uuid, bool)> = sqlx::query_as(
+        r#"
+        SELECT r.project_id, p.quarantine_policy_enabled
+        FROM runs r JOIN projects p ON p.id = r.project_id
+        WHERE r.id = $1
+        "#,
+    )
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((project_id, policy_enabled)) = run_meta else {
+        return Err(AppError::NotFound);
+    };
+    let tests: Vec<RunTestRow> = sqlx::query_as(
+        r#"
+        SELECT t.id, t.case_id, c.external_key, c.title
+        FROM tests t JOIN cases c ON c.id = t.case_id
+        WHERE t.run_id = $1 ORDER BY t.id
+        "#,
+    )
+    .bind(run_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut prepared = prepare_bulk_rows(&tests, &body, false);
+
     let mut created_results = Vec::new();
-
-    for (idx, item) in body.results.iter().enumerate() {
-        match resolve_test_id(state, run_id, item).await {
-            Ok(Some((test_id, key))) => {
-                matched += 1;
-                if body.dry_run {
-                    continue;
-                }
-                match create_result(
-                    State(state.clone()),
-                    reporter.clone(),
-                    Path(test_id),
-                    Json(CreateResult {
-                        status: item.status.clone(),
-                        comment: item.comment.clone(),
-                        elapsed_ms: item.elapsed_ms,
-                        error_signature: item.error_signature.clone(),
-                        env: item.env.clone(),
-                        commit_sha: item.commit_sha.clone(),
-                        branch: item.branch.clone(),
-                        attempt: item.attempt,
-                        raw_failure: item.raw_failure.clone(),
-                    }),
-                )
-                .await
-                {
-                    Ok((_, Json(record))) => {
-                        created += 1;
-                        created_results.push(CreatedResultRef {
-                            index: i32::try_from(idx).unwrap_or(i32::MAX),
-                            result_id: record.id,
-                            key,
-                        });
-                    }
-                    Err(e) => errors.push(json!({
-                        "index": idx,
-                        "key": key,
-                        "error": e.to_string()
-                    })),
+    let mut pass_cases = Vec::new();
+    let mut event_payloads = Vec::new();
+    if !prepared.rows.is_empty() {
+        let mut case_ids = Vec::new();
+        let mut signatures = Vec::new();
+        for row in &prepared.rows {
+            if row.status == "failed" {
+                if let Some(sig) = row.evidence.cluster_signature.as_deref() {
+                    case_ids.push(row.case_id);
+                    signatures.push(sig.to_string());
                 }
             }
-            Ok(None) => {
-                unmatched.push(UnmatchedItem {
-                    index: i32::try_from(idx).unwrap_or(i32::MAX),
-                    key: item.case_external_key.clone().or(item.case_title.clone()),
-                    reason: "test not found in run".into(),
-                });
-            }
-            Err(e) => errors.push(json!({ "index": idx, "error": e.to_string() })),
         }
-    }
-
-    let (quarantine_policy_enabled, blocking_failures) = if body.dry_run {
-        (false, 0)
-    } else {
-        let policy: Option<bool> = sqlx::query_scalar(
-            r#"
-            SELECT p.quarantine_policy_enabled
-            FROM runs r
-            JOIN projects p ON p.id = r.project_id
-            WHERE r.id = $1
-            "#,
-        )
-        .bind(run_id)
-        .fetch_optional(&state.db)
-        .await?;
-        let Some(policy) = policy else {
-            return Err(AppError::NotFound);
-        };
-        let blocking = if policy {
-            i32::try_from(crate::quarantine::blocking_failure_count(&state.db, run_id).await?)
-                .unwrap_or(i32::MAX)
+        let quarantined: Vec<(Uuid, String)> = if case_ids.is_empty() {
+            Vec::new()
         } else {
-            0
-        };
-        (policy, blocking)
-    };
-
-    let response = BulkIngestResponse {
-        created: i32::try_from(created).unwrap_or(i32::MAX),
-        matched: i32::try_from(matched).unwrap_or(i32::MAX),
-        unmatched,
-        errors,
-        dry_run: body.dry_run,
-        r#match: body.r#match.clone(),
-        created_results,
-        quarantine_policy_enabled,
-        blocking_failures,
-    };
-
-    if let Some(key) = idem_key {
-        if !body.dry_run {
-            let response_value = serde_json::to_value(&response)
-                .map_err(|e| AppError::Anyhow(anyhow::anyhow!("idempotency encode: {e}")))?;
-            let _ = sqlx::query(
+            sqlx::query_as(
                 r#"
-                INSERT INTO idempotency_keys (key, user_id, route, body_hash, response)
-                VALUES ($1, $2, $3, $4, $5)
-                ON CONFLICT (key, user_id, route) DO UPDATE
-                SET body_hash = EXCLUDED.body_hash,
-                    response = EXCLUDED.response,
-                    created_at = now()
+                SELECT q.case_id, q.signature
+                FROM result_quarantines q
+                JOIN projects p ON p.id = q.project_id
+                WHERE q.project_id = $1
+                  AND q.case_id = ANY($2)
+                  AND q.signature = ANY($3)
+                  AND q.released_at IS NULL
+                  AND q.expires_at > now()
+                  AND p.quarantine_policy_enabled
                 "#,
             )
-            .bind(key)
-            .bind(user.id)
-            .bind(&route)
-            .bind(&body_hash)
-            .bind(&response_value)
-            .execute(&state.db)
-            .await;
+            .bind(project_id)
+            .bind(&case_ids)
+            .bind(&signatures)
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        let qset: std::collections::HashSet<(Uuid, String)> = quarantined.into_iter().collect();
+        for row in &mut prepared.rows {
+            if row.status == "failed" {
+                if let Some(sig) = row.evidence.cluster_signature.as_deref() {
+                    if qset.contains(&(row.case_id, sig.to_string())) {
+                        row.status = crate::quarantine::STATUS_QUARANTINED.to_string();
+                    }
+                }
+            }
+            if row.status == "passed" {
+                pass_cases.push(row.case_id);
+            }
         }
+
+        let (records, ids, latest) = bulk_insert_json(&prepared.rows, user.id);
+        sqlx::query(
+            r#"
+            INSERT INTO results (
+                id, test_id, status, comment, elapsed_ms, reporter_id,
+                error_signature, env, commit_sha, branch, attempt, raw_failure, created_at
+            )
+            SELECT
+                x.id, x.test_id, x.status, x.comment, x.elapsed_ms, x.reporter_id,
+                x.error_signature, x.env, x.commit_sha, x.branch, x.attempt, x.raw_failure,
+                statement_timestamp() + (x.off * interval '1 microsecond')
+            FROM jsonb_to_recordset($1) AS x(
+                id uuid, test_id uuid, status text, comment text, elapsed_ms int4,
+                reporter_id uuid, error_signature text, env text, commit_sha text,
+                branch text, attempt int4, raw_failure jsonb, off int4
+            )
+            "#,
+        )
+        .bind(&records)
+        .execute(&mut *tx)
+        .await?;
+
+        let (upd_ids, upd_statuses): (Vec<_>, Vec<_>) = latest.into_iter().unzip();
+        sqlx::query(
+            r#"
+            UPDATE tests t
+            SET latest_status = u.status
+            FROM unnest($1::uuid[], $2::text[]) AS u(id, status)
+            WHERE t.id = u.id
+            "#,
+        )
+        .bind(&upd_ids)
+        .bind(&upd_statuses)
+        .execute(&mut *tx)
+        .await?;
+
+        created_results = prepared
+            .rows
+            .iter()
+            .zip(ids.iter())
+            .map(|(row, id)| CreatedResultRef {
+                index: i32::try_from(row.index).unwrap_or(i32::MAX),
+                result_id: *id,
+                key: row.key.clone(),
+            })
+            .collect();
+        event_payloads = prepared
+            .rows
+            .iter()
+            .zip(created_results.iter())
+            .map(|(row, created)| {
+                json!({
+                    "test_id": row.test_id,
+                    "result_id": created.result_id,
+                    "status": row.status,
+                    "run_id": run_id
+                })
+            })
+            .collect();
+        pass_cases.sort_unstable();
+        pass_cases.dedup();
     }
 
+    let blocking_failures = if policy_enabled {
+        i32::try_from(crate::quarantine::blocking_failure_count(&mut *tx, run_id).await?)
+            .unwrap_or(i32::MAX)
+    } else {
+        0
+    };
+    let response = BulkIngestResponse {
+        created: i32::try_from(created_results.len()).unwrap_or(i32::MAX),
+        matched: i32::try_from(prepared.matched).unwrap_or(i32::MAX),
+        unmatched: prepared.unmatched,
+        errors: prepared.errors,
+        dry_run: false,
+        r#match: body.r#match.clone(),
+        created_results,
+        quarantine_policy_enabled: policy_enabled,
+        blocking_failures,
+    };
+    if let Some(key) = idem_key {
+        store_idempotency(&mut tx, key, user.id, &route, &body_hash, &response).await?;
+    }
+    tx.commit().await?;
+
+    for payload in &event_payloads {
+        if state
+            .run_events
+            .send(RunEvent {
+                run_id,
+                kind: "result.created".into(),
+                payload: payload.clone(),
+            })
+            .is_err()
+        {
+            tracing::debug!(%run_id, "no run_events subscribers");
+        }
+    }
+    enqueue_events_best_effort(&state.db, project_id, "result.created", &event_payloads).await;
+    if !event_payloads.is_empty() {
+        enqueue_event_best_effort(
+            &state.db,
+            project_id,
+            "run.updated",
+            json!({ "run_id": run_id }),
+        )
+        .await;
+    }
+    if let Err(e) =
+        crate::quarantine::note_pass_many(&state.db, project_id, &pass_cases, user.id).await
+    {
+        tracing::warn!(error = %e, "note_pass_many after bulk failed");
+    }
     Ok(response)
 }
 
 #[utoipa::path(post, path = "/api/v1/runs/{id}/results/bulk", tag = "runs", security(("bearer" = [])), params(("id" = Uuid, Path, description = "Run id")), request_body = BulkResults,
-    responses( (status = 200, description = "Bulk ingest summary", body = BulkIngestResponse), (status = 409, description = "Idempotency conflict", body = crate::error::ErrorBody) ))]
+    responses(
+        (status = 200, description = "Bulk ingest summary", body = BulkIngestResponse),
+        (status = 413, description = "Body too large"),
+        (status = 409, description = "Idempotency conflict", body = crate::error::ErrorBody)
+    ))]
 pub(crate) async fn bulk_ingest_results(
     State(state): State<AppState>,
     user: ResultsEdit,

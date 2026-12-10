@@ -1,7 +1,10 @@
 //! Shared HTTP helpers for crate integration tests.
 
+use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::extract::State as AxumState;
@@ -12,6 +15,9 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
+use tracing::Subscriber;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+use tracing_subscriber::registry::LookupSpan;
 use uuid::Uuid;
 
 use crate::api;
@@ -146,10 +152,23 @@ pub async fn mcp_post_raw(
 }
 
 pub fn auth(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<Body> {
-    let b = Request::builder()
+    auth_with(method, uri, token, body, None)
+}
+
+pub fn auth_with(
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Option<&str>,
+    idempotency_key: Option<&str>,
+) -> Request<Body> {
+    let mut b = Request::builder()
         .method(method)
         .uri(uri)
         .header("authorization", format!("Bearer {token}"));
+    if let Some(k) = idempotency_key {
+        b = b.header("idempotency-key", k);
+    }
     if let Some(body) = body {
         b.header("content-type", "application/json")
             .body(Body::from(body.to_string()))
@@ -245,54 +264,97 @@ pub async fn boot(pool: sqlx::PgPool, dir: &Path, ai: AiConfig) -> (AppState, Ro
     (state, app, token)
 }
 
-/// One case + open run + failed result via the HTTP API. Returns `run_id`.
-pub async fn seed_failed_run(app: &Router, token: &str) -> Uuid {
-    let key = format!("t{}", &Uuid::new_v4().simple().to_string()[..8]);
+#[derive(Debug, Clone)]
+pub struct SeededCase {
+    pub case_id: Uuid,
+    pub test_id: Uuid,
+    pub external_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SeededRunFixture {
+    pub project_id: Uuid,
+    pub run_id: Uuid,
+    pub cases: Vec<SeededCase>,
+}
+
+/// Project + folder + N cases + open run with tests. Shared by bulk/purge fixtures.
+pub async fn seed_run_with_cases(app: &Router, token: &str, titles: &[&str]) -> SeededRunFixture {
+    let key = format!("s{}", &Uuid::new_v4().simple().to_string()[..8]);
     let (_, project) = send(
         app,
         auth(
             "POST",
             "/projects",
             token,
-            Some(&format!(r#"{{"key":"{key}","name":"T"}}"#)),
+            Some(&format!(r#"{{"key":"{key}","name":"S"}}"#)),
         ),
     )
     .await;
-    let pid = project["id"].as_str().unwrap();
+    let project_id = Uuid::parse_str(project["id"].as_str().unwrap()).unwrap();
     let (_, folders) = send(
         app,
-        auth("GET", &format!("/projects/{pid}/folders"), token, None),
+        auth(
+            "GET",
+            &format!("/projects/{project_id}/folders"),
+            token,
+            None,
+        ),
     )
     .await;
     let folder = folders["items"][0]["id"].as_str().unwrap();
-    let (st, _) = send(
-        app,
-        auth(
-            "POST",
-            &format!("/projects/{pid}/cases"),
-            token,
-            Some(&format!(r#"{{"folder_id":"{folder}","title":"login"}}"#)),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED);
+    let mut cases = Vec::with_capacity(titles.len());
+    for title in titles {
+        let (st, case) = send(
+            app,
+            auth(
+                "POST",
+                &format!("/projects/{project_id}/cases"),
+                token,
+                Some(&format!(
+                    r#"{{"folder_id":"{folder}","title":{}}}"#,
+                    serde_json::to_string(title).unwrap()
+                )),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{case}");
+        cases.push(SeededCase {
+            case_id: Uuid::parse_str(case["id"].as_str().unwrap()).unwrap(),
+            test_id: Uuid::nil(),
+            external_key: case["external_key"].as_str().unwrap().to_string(),
+        });
+    }
     let (_, run) = send(
         app,
         auth(
             "POST",
-            &format!("/projects/{pid}/runs"),
+            &format!("/projects/{project_id}/runs"),
             token,
             Some(r#"{"name":"n","include_all":true}"#),
         ),
     )
     .await;
-    let run_id = run["id"].as_str().unwrap();
+    let run_id = Uuid::parse_str(run["id"].as_str().unwrap()).unwrap();
     let (_, tests) = send(
         app,
         auth("GET", &format!("/runs/{run_id}/tests"), token, None),
     )
     .await;
-    let tid = tests["items"][0]["id"].as_str().unwrap();
+    let items = tests["items"].as_array().unwrap();
+    for (i, c) in cases.iter_mut().enumerate() {
+        c.test_id = Uuid::parse_str(items[i]["id"].as_str().unwrap()).unwrap();
+    }
+    SeededRunFixture {
+        project_id,
+        run_id,
+        cases,
+    }
+}
+
+/// One case + open run + failed result via the HTTP API. Returns `run_id`.
+pub async fn seed_failed_run(app: &Router, token: &str) -> Uuid {
+    let fx = seed_run_with_cases(app, token, &["login"]).await;
     let body = json!({
         "status": "failed",
         "raw_failure": {
@@ -305,12 +367,63 @@ pub async fn seed_failed_run(app: &Router, token: &str) -> Uuid {
         app,
         auth(
             "POST",
-            &format!("/tests/{tid}/results"),
+            &format!("/tests/{}/results", fx.cases[0].test_id),
             token,
             Some(&body.to_string()),
         ),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{res}");
-    Uuid::parse_str(run_id).unwrap()
+    fx.run_id
+}
+
+pub async fn count(pool: &sqlx::PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+pub async fn exec(pool: &sqlx::PgPool, sql: &str) {
+    sqlx::query(sql).execute(pool).await.unwrap();
+}
+
+pub fn backdate(path: &Path, age: Duration) {
+    std::fs::File::open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - age)
+        .unwrap();
+}
+
+struct SqlxCountLayer(Arc<AtomicU64>);
+
+impl<S> Layer<S> for SqlxCountLayer
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        if event.metadata().target().starts_with("sqlx::query") {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Count sqlx statements while `f` runs. Use from `current_thread` tests with `set_default`.
+pub async fn with_sqlx_count<F, Fut, T>(f: F) -> (T, u64)
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
+{
+    static LOG_TRACER: std::sync::Once = std::sync::Once::new();
+    LOG_TRACER.call_once(|| {
+        let _ = tracing_log::LogTracer::builder()
+            .with_max_level(log::LevelFilter::Debug)
+            .init();
+    });
+    let counter = Arc::new(AtomicU64::new(0));
+    let subscriber = tracing_subscriber::registry()
+        .with(SqlxCountLayer(counter.clone()))
+        .with(tracing_subscriber::filter::filter_fn(|meta| {
+            meta.target().starts_with("sqlx::query")
+        }));
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let out = f().await;
+    (out, counter.load(Ordering::Relaxed))
 }

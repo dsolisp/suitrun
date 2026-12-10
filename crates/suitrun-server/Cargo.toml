@@ -53,7 +53,9 @@ schemars.workspace = true
 [dev-dependencies]
 http-body-util = "0.1"
 jsonwebtoken = "9"
+log = { workspace = true }
 rcgen = "0.13"
 rsa = { version = "0.9", features = ["pem"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 tower = { workspace = true, features = ["util"] }
+tracing-log = "0.2"

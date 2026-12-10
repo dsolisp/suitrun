@@ -42,6 +42,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tower = "0.5"
 tower_governor = { version = "0.8", default-features = false, features = ["axum"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+log = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 utoipa = { version = "6", features = ["chrono", "uuid", "axum_extras"] }

@@ -1,8 +1,9 @@
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::Duration;
 
-use sqlx::postgres::PgPoolOptions;
-use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{ConnectOptions, PgPool};
 use uuid::Uuid;
 
 pub struct TestDb {
@@ -22,10 +23,13 @@ impl TestDb {
             "test database name must be a safe identifier"
         );
 
+        let mut admin_opts =
+            PgConnectOptions::from_str(&admin_url).expect("parse admin database url");
+        admin_opts = admin_opts.log_statements(log::LevelFilter::Off);
         let admin = PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(10))
-            .connect(&admin_url)
+            .connect_with(admin_opts)
             .await
             .expect("connect to admin database; set DATABASE_URL to a superuser Postgres");
 
@@ -36,10 +40,13 @@ impl TestDb {
         admin.close().await;
 
         let url = url_with_database(&admin_url, &name);
+        let mut opts = PgConnectOptions::from_str(&url).expect("parse test database url");
+        // Statement logs feed current_thread `with_sqlx_count` via tracing-log.
+        opts = opts.log_statements(log::LevelFilter::Debug);
         let pool = PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(10))
-            .connect(&url)
+            .connect_with(opts)
             .await
             .expect("connect to test database");
         sqlx::migrate!("./migrations")
@@ -60,10 +67,13 @@ impl TestDb {
 
     pub async fn cleanup(self) {
         self.pool.close().await;
+        let mut admin_opts =
+            PgConnectOptions::from_str(&self.admin_url).expect("parse admin database url");
+        admin_opts = admin_opts.log_statements(log::LevelFilter::Off);
         let admin = PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(10))
-            .connect(&self.admin_url)
+            .connect_with(admin_opts)
             .await
             .expect("reconnect admin database");
         let _ = sqlx::query(
