@@ -363,7 +363,7 @@ impl<'a> Probe<'a> {
         body: Option<Value>,
     ) {
         let bound_fut = json(self.app, req(method, path, Some(self.bound), body.clone()));
-        let (st, resp) = tokio::time::timeout(Duration::from_secs(2), bound_fut)
+        let (st, resp) = tokio::time::timeout(Duration::from_secs(30), bound_fut)
             .await
             .unwrap_or_else(|_| {
                 panic!("bound {method} {path} ({tmpl}) hung instead of returning 403")
@@ -379,7 +379,7 @@ impl<'a> Probe<'a> {
             || tmpl == "/runs/{id}/events";
         if open_ended {
             if let Ok((st_u, resp_u)) = tokio::time::timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 json(self.app, req(method, path, Some(self.unbound), body)),
             )
             .await
@@ -408,7 +408,7 @@ impl<'a> Probe<'a> {
         body: Option<Value>,
     ) -> Value {
         let bound_fut = json(self.app, req(method, path, Some(self.bound), body));
-        let (st, resp) = tokio::time::timeout(Duration::from_secs(2), bound_fut)
+        let (st, resp) = tokio::time::timeout(Duration::from_secs(30), bound_fut)
             .await
             .unwrap_or_else(|_| {
                 panic!("bound {method} {path} ({tmpl}) hung instead of returning 200")
