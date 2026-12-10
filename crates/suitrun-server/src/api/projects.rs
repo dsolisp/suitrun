@@ -230,6 +230,9 @@ pub(crate) async fn create_folder(
     Json(body): Json<CreateFolder>,
 ) -> AppResult<(StatusCode, Json<FolderCreated>)> {
     user.require_project(project_id)?;
+    if let Some(parent_id) = body.parent_id {
+        ensure_in_project(&state.db, Owned::Folder, parent_id, project_id).await?;
+    }
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO folders (project_id, parent_id, name, position) VALUES ($1, $2, $3, $4) RETURNING id"#,
     )
@@ -265,7 +268,10 @@ pub(crate) async fn update_folder(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateFolder>,
 ) -> AppResult<Json<IdUpdated>> {
-    user.require_owned(&state.db, Owned::Folder, id).await?;
+    let project_id = user.require_owned(&state.db, Owned::Folder, id).await?;
+    if let Some(parent_id) = body.parent_id {
+        ensure_in_project(&state.db, Owned::Folder, parent_id, project_id).await?;
+    }
     ensure_affected(
         sqlx::query(
             r#"UPDATE folders SET name = COALESCE($2, name), parent_id = COALESCE($3, parent_id), position = COALESCE($4, position) WHERE id = $1"#,

@@ -227,7 +227,7 @@ pub(crate) async fn create_result(
     else {
         return Err(AppError::NotFound);
     };
-    user.require_owned(&state.db, Owned::Test, test_id).await?;
+    user.require_project(project_id)?;
 
     let status = crate::quarantine::effective_status(
         &state.db,
@@ -1145,6 +1145,7 @@ pub(crate) async fn upload_attachment(
     user.require_project(project_id)?;
     let owner_kind = match owner_type.as_str() {
         "case" => Owned::Case,
+        "step" => Owned::CaseStep,
         "result" => Owned::Result,
         other => {
             return Err(AppError::BadRequest(format!(

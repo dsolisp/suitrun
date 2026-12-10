@@ -311,7 +311,6 @@ const SKIP: &[&str] = &[
     "/auth/tokens/{id}",
     "/admin/users/{id}",
     "/integrations/oidc",
-    "/ai/draft-case",
 ];
 
 /// Minimal valid bodies for the foreign-project 403 probe. Body FKs must belong to
@@ -491,6 +490,14 @@ fn methods_and_body(
                 "content": ""
             })),
         )],
+        "/ai/draft-case" => vec![(
+            "POST",
+            Some(json!({
+                "title": "x",
+                "context": "",
+                "requirement_id": own.requirement_id
+            })),
+        )],
         "/projects/{project_id}/recommend" => {
             vec![("POST", Some(json!({"changed_files": ["a.rs"]})))]
         }
@@ -564,28 +571,80 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/attachments" {
-            // Multipart owner_id from project B must 400/403 for bound-A.
-            let boundary = "----authz";
-            let body = format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"owner_type\"\r\n\r\ncase\r\n\
-                 --{boundary}\r\nContent-Disposition: form-data; name=\"owner_id\"\r\n\r\n{}\r\n\
-                 --{boundary}\r\nContent-Disposition: form-data; name=\"project_id\"\r\n\r\n{}\r\n\
-                 --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n\
-                 --{boundary}--\r\n",
-                graph_b.case_id, a
-            );
-            let request = Request::builder()
-                .method("POST")
-                .uri("/attachments")
-                .header("authorization", format!("Bearer {bound}"))
-                .header(
-                    "content-type",
-                    format!("multipart/form-data; boundary={boundary}"),
+            let multipart = |owner_type: &str, owner_id: Uuid, project_id: Uuid| {
+                let boundary = "----authz";
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"owner_type\"\r\n\r\n{owner_type}\r\n\
+                     --{boundary}\r\nContent-Disposition: form-data; name=\"owner_id\"\r\n\r\n{owner_id}\r\n\
+                     --{boundary}\r\nContent-Disposition: form-data; name=\"project_id\"\r\n\r\n{project_id}\r\n\
+                     --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n\
+                     --{boundary}--\r\n"
                 )
-                .body(Body::from(body))
-                .unwrap();
-            let (st, resp) = json(&app, request).await;
+            };
+            let post = |token: &str, body: String| {
+                Request::builder()
+                    .method("POST")
+                    .uri("/attachments")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "multipart/form-data; boundary=----authz")
+                    .body(Body::from(body))
+                    .unwrap()
+            };
+            // Owner from B under project A → 400 (FK scope).
+            let (st, resp) = json(&app, post(&bound, multipart("case", graph_b.case_id, a))).await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "foreign owner_id: {resp}");
+            // Whole upload into project B → 403 for bound-A, not 403 for unbound.
+            let (st, resp) = json(&app, post(&bound, multipart("case", graph_b.case_id, b))).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "foreign project_id: {resp}");
+            let (st_u, resp_u) =
+                json(&app, post(&unbound, multipart("case", graph_b.case_id, b))).await;
+            assert_ne!(
+                st_u,
+                StatusCode::FORBIDDEN,
+                "unbound attachment unexpectedly forbidden: {resp_u}"
+            );
+            continue;
+        }
+
+        if *tmpl == "/ai/draft-case" {
+            let (st, body) = json(
+                &app,
+                req(
+                    "POST",
+                    tmpl,
+                    Some(&bound),
+                    Some(json!({
+                        "title": "x",
+                        "context": "",
+                        "requirement_id": graph_b.requirement_id
+                    })),
+                ),
+            )
+            .await;
+            assert_eq!(
+                st,
+                StatusCode::FORBIDDEN,
+                "draft foreign requirement: {body}"
+            );
+            let (st_u, resp_u) = json(
+                &app,
+                req(
+                    "POST",
+                    tmpl,
+                    Some(&unbound),
+                    Some(json!({
+                        "title": "x",
+                        "context": "",
+                        "requirement_id": graph_b.requirement_id
+                    })),
+                ),
+            )
+            .await;
+            assert_ne!(
+                st_u,
+                StatusCode::FORBIDDEN,
+                "unbound draft unexpectedly forbidden: {resp_u}"
+            );
             continue;
         }
 
@@ -678,7 +737,12 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
 
         for (method, body) in methods_and_body(tmpl, &graph_b, actor_id) {
             let path = fill(tmpl, &graph_b);
-            let (st, resp) = json(&app, req(method, &path, Some(&bound), body.clone())).await;
+            let bound_fut = json(&app, req(method, &path, Some(&bound), body.clone()));
+            let (st, resp) = tokio::time::timeout(std::time::Duration::from_secs(2), bound_fut)
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("bound {method} {path} ({tmpl}) hung instead of returning 403")
+                });
             assert_eq!(
                 st,
                 StatusCode::FORBIDDEN,
@@ -914,6 +978,16 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
     )
     .await;
 
+    let c = create_project(&app, &session, "boundC").await;
+    assert_delete_403(
+        &app,
+        &bound,
+        &unbound,
+        &format!("/projects/{c}"),
+        "/projects/{id}",
+    )
+    .await;
+
     // Body FK scoping: foreign IDs under project A must 400 (not silently cross-write).
     let fk_cases: Vec<(&str, String, Value)> = vec![
         (
@@ -927,6 +1001,21 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             json!({"title": "x", "folder_id": graph_b.folder_id}),
         ),
         (
+            "PUT",
+            format!("/cases/{}/steps", graph_a.case_id),
+            json!([{"action": "a", "expected": "e", "shared_step_id": graph_b.shared_id}]),
+        ),
+        (
+            "POST",
+            format!("/projects/{a}/folders"),
+            json!({"name": "child", "parent_id": graph_b.folder_id}),
+        ),
+        (
+            "PUT",
+            format!("/folders/{}", graph_a.folder_id),
+            json!({"parent_id": graph_b.folder_id}),
+        ),
+        (
             "POST",
             format!("/projects/{a}/plans"),
             json!({"name": "p", "milestone_id": graph_b.milestone_id}),
@@ -935,6 +1024,30 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
             "PUT",
             format!("/plans/{}", graph_a.plan_id),
             json!({"name": "p2", "description": "", "milestone_id": graph_b.milestone_id}),
+        ),
+        (
+            "POST",
+            format!("/projects/{a}/milestones"),
+            json!({"name": "m", "parent_id": graph_b.milestone_id}),
+        ),
+        (
+            "POST",
+            format!("/projects/{a}/requirements"),
+            json!({
+                "external_key": format!("FK-{}", Uuid::new_v4()),
+                "title": "t",
+                "parent_id": graph_b.requirement_id
+            }),
+        ),
+        (
+            "PUT",
+            format!("/requirements/{}", graph_a.requirement_id),
+            json!({
+                "external_key": format!("FK-{}", Uuid::new_v4()),
+                "title": "t2",
+                "description": "",
+                "parent_id": graph_b.requirement_id
+            }),
         ),
         (
             "POST",
@@ -974,15 +1087,101 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
                 "content": "Title,Section\n"
             }),
         ),
+        (
+            "POST",
+            "/ai/draft-case".to_string(),
+            json!({
+                "title": "x",
+                "context": "",
+                "requirement_id": graph_b.requirement_id
+            }),
+        ),
     ];
     for (method, path, body) in fk_cases {
+        let expect = if path == "/ai/draft-case" {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::BAD_REQUEST
+        };
         let (st, resp) = json(&app, req(method, &path, Some(&bound), Some(body))).await;
-        assert_eq!(
-            st,
-            StatusCode::BAD_REQUEST,
-            "foreign body FK {method} {path}: {resp}"
-        );
+        assert_eq!(st, expect, "foreign body FK {method} {path}: {resp}");
     }
+
+    // Partial foreign case_ids must not write any requirement_cases rows.
+    let before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM requirement_cases WHERE requirement_id = $1")
+            .bind(graph_a.requirement_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    let (st, resp) = json(
+        &app,
+        req(
+            "POST",
+            &format!("/requirements/{}/cases", graph_a.requirement_id),
+            Some(&bound),
+            Some(json!({"case_ids": [graph_a.case_id, graph_b.case_id]})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "partial foreign link: {resp}");
+    let after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM requirement_cases WHERE requirement_id = $1")
+            .bind(graph_a.requirement_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(after, before, "no links written on partial foreign batch");
+
+    // owner_type=step attachments resolve via Owned::CaseStep.
+    let (st, ver) = json(
+        &app,
+        req(
+            "PUT",
+            &format!("/cases/{}/steps", graph_a.case_id),
+            Some(&session),
+            Some(json!([{"action": "click", "expected": "ok"}])),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ver}");
+    let step_id: Uuid = sqlx::query_scalar(
+        r#"
+        SELECT cs.id
+        FROM case_steps cs
+        JOIN case_versions cv ON cv.id = cs.case_version_id
+        WHERE cv.case_id = $1
+        ORDER BY cs.position
+        LIMIT 1
+        "#,
+    )
+    .bind(graph_a.case_id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    let boundary = "----step";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"owner_type\"\r\n\r\nstep\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"owner_id\"\r\n\r\n{step_id}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"project_id\"\r\n\r\n{a}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"s.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n\
+         --{boundary}--\r\n"
+    );
+    let (st, resp) = json(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/attachments")
+            .header("authorization", format!("Bearer {bound}"))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "step owner_type upload: {resp}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1214,7 +1413,7 @@ async fn bound_token_cannot_replay_foreign_idempotency_key(pool: PgPool) {
 
     let (st, first) = json(&app, make(&session, &body)).await;
     assert_eq!(st, StatusCode::OK, "{first}");
-    assert!(first["created"].as_i64().unwrap() >= 0);
+    assert_eq!(first["created"], 1);
 
     let (st, replay) = json(&app, make(&bound, &body)).await;
     assert_eq!(

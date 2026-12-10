@@ -56,13 +56,8 @@ pub(crate) async fn ensure_import_folder(
     folder_id: Option<Uuid>,
 ) -> AppResult<Uuid> {
     if let Some(fid) = folder_id {
-        let ok: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM folders WHERE id = $1 AND project_id = $2")
-                .bind(fid)
-                .bind(project_id)
-                .fetch_optional(&state.db)
-                .await?;
-        return ok.ok_or_else(|| AppError::BadRequest("folder not found in project".into()));
+        ensure_in_project(&state.db, Owned::Folder, fid, project_id).await?;
+        return Ok(fid);
     }
     sqlx::query_scalar(
         r#"SELECT id FROM folders WHERE project_id = $1 AND parent_id IS NULL ORDER BY position LIMIT 1"#,
@@ -385,9 +380,13 @@ pub struct AiDraftRequest {
 )]
 pub(crate) async fn ai_draft_case(
     State(state): State<AppState>,
-    _user: CasesEdit,
+    user: CasesEdit,
     Json(body): Json<AiDraftRequest>,
 ) -> AppResult<Json<crate::labeling::DraftCase>> {
+    if let Some(id) = body.requirement_id {
+        user.require_owned(&state.db, Owned::Requirement, id)
+            .await?;
+    }
     if !state.config.ai.enabled {
         return Err(AppError::Unavailable(
             "AI adapter is not configured; set SUITRUN_AI_ENABLED=true".into(),

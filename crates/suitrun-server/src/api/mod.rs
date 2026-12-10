@@ -159,8 +159,9 @@ pub(crate) fn ensure_affected(n: u64) -> AppResult<()> {
 
 /// Entity kinds whose owning `project_id` can be resolved for authz.
 #[derive(Debug, Clone, Copy)]
-pub enum Owned {
+pub(crate) enum Owned {
     Case,
+    CaseStep,
     Folder,
     Run,
     Plan,
@@ -173,13 +174,21 @@ pub enum Owned {
     Artifact,
     Result,
     Cluster,
-    Test,
 }
 
 impl Owned {
     fn sql(self) -> &'static str {
         match self {
             Self::Case => "SELECT project_id FROM cases WHERE id = $1",
+            Self::CaseStep => {
+                r#"
+                SELECT c.project_id
+                FROM case_steps cs
+                JOIN case_versions cv ON cv.id = cs.case_version_id
+                JOIN cases c ON c.id = cv.case_id
+                WHERE cs.id = $1
+                "#
+            }
             Self::Folder => "SELECT project_id FROM folders WHERE id = $1",
             Self::Run => "SELECT project_id FROM runs WHERE id = $1",
             Self::Plan => "SELECT project_id FROM plans WHERE id = $1",
@@ -200,39 +209,12 @@ impl Owned {
                 "#
             }
             Self::Cluster => "SELECT project_id FROM result_clusters WHERE id = $1",
-            Self::Test => {
-                r#"
-                SELECT r.project_id
-                FROM tests t
-                JOIN runs r ON r.id = t.run_id
-                WHERE t.id = $1
-                "#
-            }
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Case => "case",
-            Self::Folder => "folder",
-            Self::Run => "run",
-            Self::Plan => "plan",
-            Self::Milestone => "milestone",
-            Self::Requirement => "requirement",
-            Self::SharedStep => "shared step",
-            Self::ConfigGroup => "configuration group",
-            Self::Webhook => "webhook",
-            Self::Attachment => "attachment",
-            Self::Artifact => "artifact",
-            Self::Result => "result",
-            Self::Cluster => "cluster",
-            Self::Test => "test",
         }
     }
 }
 
 /// Owning project for an entity id (404 when missing).
-pub async fn project_of<'e, E>(ex: E, kind: Owned, id: Uuid) -> AppResult<Uuid>
+pub(crate) async fn project_of<'e, E>(ex: E, kind: Owned, id: Uuid) -> AppResult<Uuid>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
@@ -244,7 +226,7 @@ where
 }
 
 /// Body / FK ids must belong to the route's project (400 when missing or foreign).
-pub async fn ensure_in_project<'e, E>(
+pub(crate) async fn ensure_in_project<'e, E>(
     ex: E,
     kind: Owned,
     id: Uuid,
@@ -253,23 +235,13 @@ pub async fn ensure_in_project<'e, E>(
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
-    let owned = match project_of(ex, kind, id).await {
-        Ok(pid) => pid,
-        Err(crate::error::AppError::NotFound) => {
-            return Err(crate::error::AppError::BadRequest(format!(
-                "{} not found in project",
-                kind.label()
-            )));
-        }
-        Err(e) => return Err(e),
-    };
-    if owned != project_id {
-        return Err(crate::error::AppError::BadRequest(format!(
-            "{} not found in project",
-            kind.label()
-        )));
+    match project_of(ex, kind, id).await {
+        Ok(pid) if pid == project_id => Ok(()),
+        Ok(_) | Err(crate::error::AppError::NotFound) => Err(crate::error::AppError::BadRequest(
+            format!("{kind:?} not found in project"),
+        )),
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
 pub(crate) async fn list_scoped<T>(

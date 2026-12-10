@@ -321,6 +321,9 @@ pub(crate) async fn create_milestone(
     Json(body): Json<CreateMilestone>,
 ) -> AppResult<(StatusCode, Json<MilestoneCreated>)> {
     user.require_project(project_id)?;
+    if let Some(parent_id) = body.parent_id {
+        ensure_in_project(&state.db, Owned::Milestone, parent_id, project_id).await?;
+    }
     let row = sqlx::query_as(
         r#"INSERT INTO milestones (project_id, parent_id, name, description, start_on, due_on) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, project_id"#,
     )
@@ -427,6 +430,9 @@ pub(crate) async fn create_requirement(
     Json(body): Json<CreateRequirement>,
 ) -> AppResult<(StatusCode, Json<RequirementCreated>)> {
     user.require_project(project_id)?;
+    if let Some(parent_id) = body.parent_id {
+        ensure_in_project(&state.db, Owned::Requirement, parent_id, project_id).await?;
+    }
     let row = sqlx::query_as(
         r#"INSERT INTO requirements (project_id, parent_id, external_key, title, description) VALUES ($1, $2, $3, $4, $5) RETURNING id, external_key, title"#,
     )
@@ -469,8 +475,12 @@ pub(crate) async fn update_requirement(
     Path(id): Path<Uuid>,
     Json(body): Json<CreateRequirement>,
 ) -> AppResult<Json<Requirement>> {
-    user.require_owned(&state.db, Owned::Requirement, id)
+    let project_id = user
+        .require_owned(&state.db, Owned::Requirement, id)
         .await?;
+    if let Some(parent_id) = body.parent_id {
+        ensure_in_project(&state.db, Owned::Requirement, parent_id, project_id).await?;
+    }
     ensure_affected(
         sqlx::query(r#"UPDATE requirements SET external_key = $2, title = $3, description = $4, parent_id = $5 WHERE id = $1"#)
             .bind(id)
@@ -513,16 +523,36 @@ pub(crate) async fn link_requirement_cases(
     let project_id = user
         .require_owned(&state.db, Owned::Requirement, id)
         .await?;
-    for case_id in &body.case_ids {
-        ensure_in_project(&state.db, Owned::Case, *case_id, project_id).await?;
+    let mut tx = state.db.begin().await?;
+    let matched: i64 = if body.case_ids.is_empty() {
+        0
+    } else {
+        sqlx::query_scalar("SELECT COUNT(*) FROM cases WHERE id = ANY($1) AND project_id = $2")
+            .bind(&body.case_ids)
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await?
+    };
+    if matched as usize != body.case_ids.len() {
+        return Err(AppError::BadRequest("Case not found in project".into()));
+    }
+    if !body.case_ids.is_empty() {
         sqlx::query(
-            r#"INSERT INTO requirement_cases (requirement_id, case_id) VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+            r#"
+            INSERT INTO requirement_cases (requirement_id, case_id)
+            SELECT $1, c.id
+            FROM cases c
+            WHERE c.id = ANY($2) AND c.project_id = $3
+            ON CONFLICT DO NOTHING
+            "#,
         )
         .bind(id)
-        .bind(case_id)
-        .execute(&state.db)
+        .bind(&body.case_ids)
+        .bind(project_id)
+        .execute(&mut *tx)
         .await?;
     }
+    tx.commit().await?;
     Ok(Json(LinkedCount {
         linked: body.case_ids.len(),
     }))

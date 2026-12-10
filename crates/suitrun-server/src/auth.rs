@@ -325,7 +325,7 @@ impl AuthUser {
     }
 
     /// Resolve owning project for `id` and enforce the token binding. Returns the project id.
-    pub async fn require_owned<'e, E>(
+    pub(crate) async fn require_owned<'e, E>(
         &self,
         ex: E,
         kind: crate::api::Owned,

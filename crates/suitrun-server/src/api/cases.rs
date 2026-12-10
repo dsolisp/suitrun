@@ -183,6 +183,19 @@ pub(crate) async fn list_cases(
     Ok(Json(cases_list(&state, project_id, q).await?))
 }
 
+async fn ensure_step_shared_ids(
+    db: &sqlx::PgPool,
+    project_id: Uuid,
+    steps: &[CaseStepInput],
+) -> AppResult<()> {
+    for step in steps {
+        if let Some(shared_id) = step.shared_step_id {
+            ensure_in_project(db, Owned::SharedStep, shared_id, project_id).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn insert_steps<'e, E>(
     exec: E,
     case_version_id: Uuid,
@@ -223,6 +236,7 @@ pub(crate) async fn insert_case(
     body: &CreateCase,
 ) -> AppResult<CaseCreated> {
     ensure_in_project(&state.db, Owned::Folder, body.folder_id, project_id).await?;
+    ensure_step_shared_ids(&state.db, project_id, &body.steps).await?;
     let mut tx = state.db.begin().await?;
     let counter: i64 = sqlx::query_scalar(
         r#"UPDATE projects SET case_counter = case_counter + 1, updated_at = now() WHERE id = $1 RETURNING case_counter"#,
@@ -407,6 +421,12 @@ async fn insert_case_version(
     id: Uuid,
     body: CreateCaseVersion,
 ) -> AppResult<CaseVersionCreated> {
+    let project_id: Uuid = sqlx::query_scalar("SELECT project_id FROM cases WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    ensure_step_shared_ids(&state.db, project_id, &body.steps).await?;
     let mut tx = state.db.begin().await?;
     let next: i32 = sqlx::query_scalar(
         r#"UPDATE cases SET current_version = current_version + 1, updated_at = now() WHERE id = $1 RETURNING current_version"#,
