@@ -374,13 +374,9 @@ impl<'a> Probe<'a> {
             "bound {method} {path} ({tmpl}): {resp}"
         );
         self.probed.insert((tmpl, method));
-        // SSE succeeds into an infinite stream; probing unbound would wait out the
-        // timeout, hold the sqlx pool open, and race test-DB drop under load (401s).
-        if tmpl == "/runs/{id}/events" {
-            return;
-        }
-        let open_ended =
-            tmpl == "/webhooks/{id}/ping" || tmpl == "/projects/{project_id}/recommend";
+        let open_ended = tmpl == "/webhooks/{id}/ping"
+            || tmpl == "/projects/{project_id}/recommend"
+            || tmpl == "/runs/{id}/events";
         if open_ended {
             if let Ok((st_u, resp_u)) = tokio::time::timeout(
                 Duration::from_secs(2),
