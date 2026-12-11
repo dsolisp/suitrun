@@ -644,7 +644,7 @@ fn methods_and_body(
         "/projects/{project_id}/recommend" => {
             vec![("POST", Some(json!({"changed_files": ["a.rs"]})))]
         }
-        "/projects/{project_id}/triage/gold.jsonl" => vec![("GET", None)],
+        // gold.jsonl uses default GET probe (bound 403 on foreign project).
         _ => vec![("GET", None)],
     }
 }
@@ -1408,6 +1408,46 @@ async fn project_bound_token_forbidden_on_other_project(pool: PgPool) {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn gold_export_bound_token_forbidden_on_foreign_project(pool: PgPool) {
+    let (app, _state, session) = boot(pool).await;
+    let a = create_project(&app, &session, "goldA").await;
+    let b = create_project(&app, &session, "goldB").await;
+    let (_id, bound_a) = mint(&app, &session, &["cases.read"], Some(a)).await;
+
+    let (st, body) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/projects/{a}/triage/gold.jsonl"),
+            Some(&bound_a),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "bound cases.read may export own: {body}"
+    );
+
+    let (st, body) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/projects/{b}/triage/gold.jsonl"),
+            Some(&bound_a),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "bound token must not export foreign project: {body}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

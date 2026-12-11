@@ -108,12 +108,24 @@ fn spawn_stub(paths: Arc<Mutex<Vec<String>>>) -> String {
                     r#"{"items":[],"total":0,"limit":5,"offset":0}"#,
                 );
             } else if path.ends_with("/triage/gold.jsonl") {
-                let line = r#"{"id":"g1","cluster_key":"sig","raw_failure":{"type":"Error","message":"x"},"label":"flaky","mock_label":"flaky"}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}\n",
-                    line.len() + 1
-                );
-                let _ = stream.write_all(resp.as_bytes());
+                if params.get("limit").map(String::as_str) == Some("403") {
+                    let body = r#"{"detail":"forbidden"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if params.get("since").map(String::as_str) == Some("EMPTY") {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let line = r#"{"id":"g1","cluster_key":"sig","raw_failure":{"type":"Error","message":"x"},"label":"flaky","mock_label":"flaky"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}\n",
+                        line.len() + 1
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
             } else if path.starts_with("/api/v1/runs/") && path.matches('/').count() == 4 {
                 // GET /api/v1/runs/{id}
                 write_json(&mut stream, r#"{"status":"open"}"#);
@@ -321,9 +333,82 @@ fn triage_export_gold_writes_file_and_passes_query() {
     );
     assert!(hit.contains("limit=25"), "{hit}");
     assert!(
-        hit.contains("since=2026-01-01T00%3A00%3A00Z")
-            || hit.contains("since=2026-01-01T00:00:00Z"),
-        "{hit}"
+        hit.contains("since=2026-01-01T00%3A00%3A00Z"),
+        "since must be percent-encoded by reqwest: {hit}"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn triage_export_gold_empty_200_writes_empty_file() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub(paths.clone());
+    let out = std::env::temp_dir().join(format!("suitrun-gold-empty-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let out_s = out.to_string_lossy().to_string();
+    let run = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "triage",
+            "export-gold",
+            "--project-id",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "--out",
+            &out_s,
+            "--since",
+            "EMPTY",
+        ])
+        .output()
+        .expect("export-gold empty");
+    assert!(
+        run.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let body = std::fs::read_to_string(&out).expect("read empty gold");
+    assert_eq!(body, "");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn triage_export_gold_non_2xx_exits_nonzero() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub(paths.clone());
+    let out = std::env::temp_dir().join(format!("suitrun-gold-err-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let out_s = out.to_string_lossy().to_string();
+    let run = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "triage",
+            "export-gold",
+            "--project-id",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "--out",
+            &out_s,
+            "--limit",
+            "403",
+        ])
+        .output()
+        .expect("export-gold 403");
+    assert!(
+        !run.status.success(),
+        "expected failure; stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        err.contains("403") || String::from_utf8_lossy(&run.stdout).contains("403"),
+        "stdout={} stderr={err}",
+        String::from_utf8_lossy(&run.stdout)
     );
     let _ = std::fs::remove_file(&out);
 }

@@ -2,13 +2,13 @@
 //!
 //! One schema for fixtures, export, and `load_jsonl` — never duplicate fields.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use suitrun_api_types::RawFailure;
 use uuid::Uuid;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::labeling::Label;
 use crate::triage;
 
@@ -36,7 +36,9 @@ pub struct GoldItem {
     /// Human ground truth.
     pub label: Label,
     /// Model prediction stand-in (fixture) or latest model label (export).
-    pub mock_label: Label,
+    /// Omitted when the cluster has no model label — never fabricate from the human label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock_label: Option<Label>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
@@ -62,14 +64,47 @@ pub const EXPORT_LIMIT_MAX: i64 = 5_000;
 /// Default page size when `limit` is omitted.
 pub const EXPORT_LIMIT_DEFAULT: i64 = 1_000;
 
+/// Load gold items from an explicit path (no process-env mutation).
+pub fn load_gold_from_path(path: &std::path::Path) -> Result<Vec<GoldItem>, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    load_jsonl(&text)
+}
+
 /// Load gold items from `SUITRUN_GOLD_PATH` when set, else `fallback` text.
 pub fn load_gold_or_fallback(fallback: &str) -> Result<Vec<GoldItem>, String> {
     if let Ok(path) = std::env::var(GOLD_PATH_ENV) {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("read {GOLD_PATH_ENV}={path}: {e}"))?;
-        return load_jsonl(&text);
+        return load_gold_from_path(std::path::Path::new(&path));
     }
     load_jsonl(fallback)
+}
+
+/// Parse `since` as RFC3339 or date-only `YYYY-MM-DD` (start of UTC day).
+pub fn parse_since(raw: &str) -> AppResult<DateTime<Utc>> {
+    let s = raw.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        let ndt = d
+            .and_hms_opt(0, 0, 0)
+            .ok_or_else(|| AppError::BadRequest(format!("invalid since date: {s}")))?;
+        return Ok(ndt.and_utc());
+    }
+    Err(AppError::BadRequest(format!(
+        "since must be RFC3339 or YYYY-MM-DD, got {s:?}"
+    )))
+}
+
+/// Validate/normalize `limit`: omit → default; `<= 0` → 400; else clamp to max.
+pub fn resolve_export_limit(limit: Option<i64>) -> AppResult<i64> {
+    match limit {
+        None => Ok(EXPORT_LIMIT_DEFAULT),
+        Some(n) if n <= 0 => Err(AppError::BadRequest(
+            "limit must be a positive integer".into(),
+        )),
+        Some(n) => Ok(n.min(EXPORT_LIMIT_MAX)),
+    }
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -84,17 +119,31 @@ struct ExportRow {
 }
 
 /// Build NDJSON of human-labeled clusters for a project (empty string when none).
+/// At most one line per cluster (latest human label).
 pub async fn export_project_jsonl(
     pool: &PgPool,
     project_id: Uuid,
     since: Option<DateTime<Utc>>,
     limit: i64,
 ) -> AppResult<String> {
-    let limit = limit.clamp(1, EXPORT_LIMIT_MAX);
     let rows: Vec<ExportRow> = sqlx::query_as(
         r#"
+        WITH latest_human AS (
+          SELECT DISTINCT ON (h.cluster_id)
+            h.id AS label_id,
+            h.cluster_id,
+            h.label AS human_label,
+            COALESCE(h.rationale, '') AS rationale,
+            h.created_at
+          FROM cluster_labels h
+          JOIN result_clusters c ON c.id = h.cluster_id
+          WHERE c.project_id = $1
+            AND h.source = 'human'
+            AND ($2::timestamptz IS NULL OR h.created_at >= $2)
+          ORDER BY h.cluster_id, h.created_at DESC, h.id DESC
+        )
         SELECT
-          h.id AS label_id,
+          lh.label_id,
           c.signature,
           COALESCE(c.representative_text, '') AS representative_text,
           (
@@ -105,8 +154,8 @@ pub async fn export_project_jsonl(
             ORDER BY r.created_at ASC, r.id ASC
             LIMIT 1
           ) AS raw_failure,
-          h.label AS human_label,
-          COALESCE(h.rationale, '') AS rationale,
+          lh.human_label,
+          lh.rationale,
           (
             SELECT m.label
             FROM cluster_labels m
@@ -114,12 +163,9 @@ pub async fn export_project_jsonl(
             ORDER BY m.created_at DESC, m.id DESC
             LIMIT 1
           ) AS model_label
-        FROM cluster_labels h
-        JOIN result_clusters c ON c.id = h.cluster_id
-        WHERE c.project_id = $1
-          AND h.source = 'human'
-          AND ($2::timestamptz IS NULL OR h.created_at >= $2)
-        ORDER BY h.created_at DESC, h.id DESC
+        FROM latest_human lh
+        JOIN result_clusters c ON c.id = lh.cluster_id
+        ORDER BY lh.created_at DESC, lh.label_id DESC
         LIMIT $3
         "#,
     )
@@ -165,13 +211,55 @@ pub async fn export_project_jsonl(
             log_snippet,
             history: None,
             label: row.human_label,
-            mock_label: row.model_label.unwrap_or(row.human_label),
+            mock_label: row.model_label,
             notes,
         };
         let line = serde_json::to_string(&item)
-            .map_err(|e| crate::error::AppError::Anyhow(anyhow::anyhow!("gold serialize: {e}")))?;
+            .map_err(|e| AppError::Anyhow(anyhow::anyhow!("gold serialize: {e}")))?;
         out.push_str(&line);
         out.push('\n');
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    #[test]
+    fn load_gold_from_path_round_trips() {
+        let path =
+            std::env::temp_dir().join(format!("suitrun-gold-unit-{}.jsonl", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{"id":"1","cluster_key":"k","raw_failure":{"type":"E","message":"m"},"label":"flaky","mock_label":"flaky"}
+"#,
+        )
+        .unwrap();
+        let items = load_gold_from_path(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].mock_label, Some(Label::Flaky));
+    }
+
+    #[test]
+    fn parse_since_rfc3339_and_date() {
+        let dt = parse_since("2020-01-02T03:04:05Z").unwrap();
+        assert_eq!(dt.to_rfc3339(), "2020-01-02T03:04:05+00:00");
+        let day = parse_since("2020-01-02").unwrap();
+        assert_eq!(day.to_rfc3339(), "2020-01-02T00:00:00+00:00");
+        assert!(parse_since("nope").is_err());
+    }
+
+    #[test]
+    fn resolve_export_limit_rejects_non_positive() {
+        assert_eq!(resolve_export_limit(None).unwrap(), EXPORT_LIMIT_DEFAULT);
+        assert_eq!(resolve_export_limit(Some(9)).unwrap(), 9);
+        assert_eq!(
+            resolve_export_limit(Some(999_999)).unwrap(),
+            EXPORT_LIMIT_MAX
+        );
+        assert!(resolve_export_limit(Some(0)).is_err());
+        assert!(resolve_export_limit(Some(-1)).is_err());
+    }
 }

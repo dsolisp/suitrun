@@ -287,7 +287,9 @@ pub(crate) async fn insert_case(
     .await?;
     insert_steps(&mut *tx, version_id, &body.steps).await?;
     tx.commit().await?;
-    let _ = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, case_id).await;
+    if let Err(e) = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, case_id).await {
+        tracing::warn!(%case_id, error = %e, "enqueue case_embed failed");
+    }
     Ok(CaseCreated {
         id: case_id,
         external_key,
@@ -449,6 +451,15 @@ pub(crate) async fn update_case(
     if let Some(folder_id) = body.folder_id {
         ensure_in_project(&state.db, Owned::Folder, folder_id, project_id).await?;
     }
+    let title_changed = if let Some(ref new_title) = body.title {
+        let old: String = sqlx::query_scalar("SELECT title FROM cases WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+        old != *new_title
+    } else {
+        false
+    };
     ensure_affected(
         sqlx::query(
             r#"UPDATE cases SET title = COALESCE($2, title), folder_id = COALESCE($3, folder_id), priority = COALESCE($4, priority), case_type = COALESCE($5, case_type), tags = COALESCE($6, tags), updated_at = now() WHERE id = $1"#,
@@ -463,8 +474,10 @@ pub(crate) async fn update_case(
         .await?
         .rows_affected(),
     )?;
-    if body.title.is_some() {
-        let _ = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await;
+    if title_changed {
+        if let Err(e) = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await {
+            tracing::warn!(case_id = %id, error = %e, "enqueue case_embed failed");
+        }
     }
     Ok(Json(load_case(&state, id).await?))
 }
@@ -519,6 +532,19 @@ async fn insert_case_version(
     body: CreateCaseVersion,
 ) -> AppResult<CaseVersionCreated> {
     ensure_step_shared_ids(&state.db, project_id, &body.steps).await?;
+    let old_summary: String = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(cv.summary, '')
+        FROM cases c
+        LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
+        WHERE c.id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .unwrap_or_default();
+    let summary_changed = old_summary != body.summary;
     let mut tx = state.db.begin().await?;
     let next: i32 = sqlx::query_scalar(
         r#"UPDATE cases SET current_version = current_version + 1, updated_at = now() WHERE id = $1 RETURNING current_version"#,
@@ -542,7 +568,11 @@ async fn insert_case_version(
     .await?;
     insert_steps(&mut *tx, row.id, &body.steps).await?;
     tx.commit().await?;
-    let _ = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await;
+    if summary_changed {
+        if let Err(e) = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await {
+            tracing::warn!(case_id = %id, error = %e, "enqueue case_embed failed");
+        }
+    }
     Ok(row)
 }
 

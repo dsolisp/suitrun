@@ -24,7 +24,19 @@ db_test!(
                 .await
                 .unwrap();
 
-        // Empty project (fresh) would be empty; this project has no human labels yet.
+        let missing = Uuid::new_v4();
+        let (st, missing_body) = send_text(
+            &app,
+            auth(
+                "GET",
+                &format!("/projects/{missing}/triage/gold.jsonl"),
+                &token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{missing_body}");
+
         let (st, empty) = send_text(
             &app,
             auth(
@@ -38,14 +50,12 @@ db_test!(
         assert_eq!(st, StatusCode::OK);
         assert_eq!(empty, "");
 
-        // Build two clusters via triage, then label one human + one model-only.
         let (_, tests) = send(
             &app,
             auth("GET", &format!("/runs/{run_id}/tests"), &token, None),
         )
         .await;
         let test_id = tests["items"][0]["id"].as_str().unwrap();
-        let secret_msg = "Authorization: Bearer super-secret-token TOKEN=shh Expected 200 got 500";
         let (st, _) = send(
             &app,
             auth(
@@ -57,9 +67,8 @@ db_test!(
                         "status": "failed",
                         "raw_failure": {
                             "type": "AssertionError",
-                            "message": secret_msg,
-                            "stack": "at LoginPage.ts:1",
-                            "stdout": "Authorization: Bearer abc.def leaked"
+                            "message": "Expected 200 got 500",
+                            "stack": "at LoginPage.ts:1"
                         }
                     })
                     .to_string(),
@@ -70,20 +79,45 @@ db_test!(
         assert_eq!(st, StatusCode::CREATED);
         triage::triage_run(&pool, run_id).await.unwrap();
 
-        let cluster_ids: Vec<Uuid> =
-            sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1 ORDER BY id")
-                .bind(run_id)
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert!(!cluster_ids.is_empty());
-        let human_cluster = cluster_ids[0];
+        let human_cluster: Uuid = sqlx::query_scalar(
+            "SELECT id FROM result_clusters WHERE run_id = $1 ORDER BY id LIMIT 1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
-        // Model-only cluster: insert a second cluster + model label (no human).
+        sqlx::query(
+            r#"
+        UPDATE results SET raw_failure = $2::jsonb
+        WHERE id = (
+          SELECT m.result_id FROM result_cluster_members m
+          WHERE m.cluster_id = $1 ORDER BY m.result_id LIMIT 1
+        )
+        "#,
+        )
+        .bind(human_cluster)
+        .bind(json!({
+            "type": "AssertionError",
+            "message": "Authorization: Bearer db-secret-token Cookie: session=abc",
+            "stack": "Set-Cookie: sid=xyz; Path=/",
+            "stdout": "TOKEN=raw-db-secret"
+        }))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE result_clusters SET representative_text = $2 WHERE id = $1")
+            .bind(human_cluster)
+            .bind("Authorization: Bearer rep-secret TOKEN=rep")
+            .execute(&pool)
+            .await
+            .unwrap();
+
         let model_only: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO result_clusters (run_id, project_id, signature, size, representative_text, flake_stats)
-        VALUES ($1, $2, 'model-only-sig', 1, 'model only', '{"is_flaky_candidate":false,"pass_count":0,"fail_count":1}'::jsonb)
+        VALUES ($1, $2, 'model-only-sig', 1, 'model only',
+                '{"is_flaky_candidate":false,"pass_count":0,"fail_count":1}'::jsonb)
         RETURNING id
         "#,
     )
@@ -104,25 +138,52 @@ db_test!(
     .await
     .unwrap();
 
-        // Human + prior model on the real cluster.
-        labeling::suggest_label(
-            &pool,
-            human_cluster,
-            me_id,
-            Label::AutomationIssue,
-            "prior model",
-        )
-        .await
-        .unwrap();
-        let human_id = labeling::override_label(
+        labeling::suggest_label(&pool, human_cluster, me_id, Label::Environment, "old model")
+            .await
+            .unwrap();
+        sqlx::query(
+        r#"
+        INSERT INTO cluster_labels
+          (cluster_id, source, label, confidence, evidence, rationale, suggested_action, model, created_by, shadow)
+        VALUES ($1, 'model', 'automation_issue', NULL, '[]'::jsonb, 'newer model', NULL, 'fixture', $2, TRUE)
+        "#,
+    )
+    .bind(human_cluster)
+    .bind(me_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+        let _old_human =
+            labeling::override_label(&pool, human_cluster, me_id, Label::Flaky, "first override")
+                .await
+                .unwrap();
+        let latest_human = labeling::override_label(
             &pool,
             human_cluster,
             me_id,
             Label::ProductBug,
-            "Authorization: Bearer should-strip override reason TOKEN=nope",
+            "Authorization: Bearer should-strip Cookie: a=b TOKEN=nope",
         )
         .await
         .unwrap();
+
+        let human_only: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO result_clusters (run_id, project_id, signature, size, representative_text, flake_stats)
+        VALUES ($1, $2, 'human-only-sig', 1, 'plain failure',
+                '{"is_flaky_candidate":false,"pass_count":0,"fail_count":1}'::jsonb)
+        RETURNING id
+        "#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+        labeling::override_label(&pool, human_only, me_id, Label::Flaky, "no model here")
+            .await
+            .unwrap();
 
         let (st, body) = send_text(
             &app,
@@ -135,29 +196,33 @@ db_test!(
         )
         .await;
         assert_eq!(st, StatusCode::OK, "{body}");
-        assert!(!body.is_empty());
-        assert!(!body.contains("super-secret-token"), "{body}");
+        assert!(!body.contains("db-secret-token"), "{body}");
         assert!(!body.contains("should-strip"), "{body}");
         assert!(!body.contains("TOKEN=nope"), "{body}");
+        assert!(!body.contains("session=abc"), "{body}");
+        assert!(!body.contains("sid=xyz"), "{body}");
         assert!(body.contains("[REDACTED]"), "{body}");
 
         let items = gold::load_jsonl(&body).expect("parse export");
-        assert_eq!(items.len(), 1, "model-only must be excluded: {body}");
-        assert_eq!(items[0].id, human_id.to_string());
-        assert_eq!(items[0].label, Label::ProductBug);
-        assert_eq!(items[0].mock_label, Label::AutomationIssue);
-        assert!(!items[0].cluster_key.is_empty());
+        assert_eq!(items.len(), 2, "one line per human cluster: {body}");
+        let primary = items
+            .iter()
+            .find(|i| i.id == latest_human.to_string())
+            .expect("latest human");
+        assert_eq!(primary.label, Label::ProductBug);
+        assert_eq!(primary.mock_label, Some(Label::AutomationIssue));
+        let no_model = items
+            .iter()
+            .find(|i| i.cluster_key == "human-only-sig")
+            .expect("human-only");
+        assert!(no_model.mock_label.is_none(), "{no_model:?}");
 
-        // Round-trip through load_jsonl + SUITRUN_GOLD_PATH.
         let path = dir.join("exported-gold.jsonl");
         std::fs::write(&path, &body).unwrap();
-        std::env::set_var(GOLD_PATH_ENV, &path);
-        let via_env = gold::load_gold_or_fallback("").expect("env gold");
-        std::env::remove_var(GOLD_PATH_ENV);
-        assert_eq!(via_env.len(), 1);
-        assert_eq!(via_env[0].id, items[0].id);
+        let via_path = gold::load_gold_from_path(&path).expect("path gold");
+        assert_eq!(via_path.len(), 2);
+        assert_eq!(via_path[0].id, items[0].id);
 
-        // since filter: far-future → empty; far-past → include.
         let future = (Utc::now() + Duration::days(2))
             .format("%Y-%m-%dT%H:%M:%SZ")
             .to_string();
@@ -174,21 +239,81 @@ db_test!(
         assert_eq!(st, StatusCode::OK, "{future_body}");
         assert_eq!(future_body, "");
 
-        let past = "2020-01-01T00:00:00Z";
-        let (st, past_body) = send_text(
+        let (st, date_body) = send_text(
             &app,
             auth(
                 "GET",
-                &format!("/projects/{project_id}/triage/gold.jsonl?since={past}&limit=1"),
+                &format!("/projects/{project_id}/triage/gold.jsonl?since=2020-01-01&limit=5"),
+                &token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{date_body}");
+        assert_eq!(gold::load_jsonl(&date_body).unwrap().len(), 2);
+
+        let (st, bad_since) = send_text(
+            &app,
+            auth(
+                "GET",
+                &format!("/projects/{project_id}/triage/gold.jsonl?since=not-a-date"),
+                &token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad_since}");
+
+        let (st, bad_limit) = send_text(
+            &app,
+            auth(
+                "GET",
+                &format!("/projects/{project_id}/triage/gold.jsonl?limit=0"),
+                &token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad_limit}");
+
+        let (st, bad_neg) = send_text(
+            &app,
+            auth(
+                "GET",
+                &format!("/projects/{project_id}/triage/gold.jsonl?limit=-3"),
+                &token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad_neg}");
+
+        let (st, capped) = send_text(
+            &app,
+            auth(
+                "GET",
+                &format!("/projects/{project_id}/triage/gold.jsonl?limit=99999"),
+                &token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{capped}");
+        assert_eq!(gold::load_jsonl(&capped).unwrap().len(), 2);
+
+        let (st, one) = send_text(
+            &app,
+            auth(
+                "GET",
+                &format!("/projects/{project_id}/triage/gold.jsonl?limit=1"),
                 &token,
                 None,
             ),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(gold::load_jsonl(&past_body).unwrap().len(), 1);
+        assert_eq!(gold::load_jsonl(&one).unwrap().len(), 1);
 
-        // Brand-new project → empty 200.
         let key = format!("ge{}", &Uuid::new_v4().simple().to_string()[..8]);
         let (st, proj) = send(
             &app,
@@ -214,5 +339,8 @@ db_test!(
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(empty2, "");
+
+        // Prefer load_gold_from_path in parallel tests — do not mutate SUITRUN_GOLD_PATH.
+        let _ = GOLD_PATH_ENV;
     }
 );

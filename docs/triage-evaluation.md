@@ -14,21 +14,23 @@ Synthetic fixtures under [`testdata/triage-gold/`](../testdata/triage-gold/) as 
 | `log_snippet` | no | Short redacted log excerpt |
 | `history` | no | Prior `{ "status", "commit?", "env?" }` rows for flake context |
 | `label` | yes | Human label: `product_bug` \| `automation_issue` \| `environment` \| `flaky` |
-| `mock_label` | yes | Deterministic stand-in for a model prediction (CI; no live LLM) |
+| `mock_label` | no* | Deterministic stand-in for a model prediction (CI fixtures always set it). Export omits the field when no model label exists — never copies the human label |
 | `notes` | no | Why the human chose the label |
 
-Grow a private set from real pipelines by exporting human overrides (below), reviewing the file before sharing, keeping failure shape, and assigning `cluster_key` + `label` + `mock_label`. Do not commit customer data.
+\*Committed fixtures always include `mock_label`. Exported files may omit it.
+
+Grow a private set from real pipelines by exporting human overrides (below), reviewing the file before sharing, keeping failure shape, and assigning `cluster_key` + `label` (+ `mock_label` when you want offline label metrics). Do not commit customer data.
 
 ## Export human labels from Suitrun
 
-`GET /api/v1/projects/{id}/triage/gold.jsonl` (`cases.view`) returns NDJSON (`application/x-ndjson`) for clusters with a **human** `cluster_labels` row (`source = 'human'`). Model-only clusters are omitted. Empty projects return **200 with an empty body**.
+`GET /api/v1/projects/{id}/triage/gold.jsonl` (`cases.view`) returns NDJSON (`application/x-ndjson`) for clusters with a **human** `cluster_labels` row (`source = 'human'`). At most **one line per cluster** (latest human override). Model-only clusters are omitted. Empty projects return **200 with an empty body**. Unknown `project_id` → **404**.
 
 | Query | Notes |
 |-------|--------|
-| `since` | Optional ISO-8601 timestamp; only labels created at or after this time |
-| `limit` | Optional; server clamps to 1..=5000 (default 1000) |
+| `since` | Optional RFC3339 **or** `YYYY-MM-DD` (UTC midnight). Invalid values → **400** |
+| `limit` | Optional; default 1000, max 5000. Values `≤ 0` → **400** |
 
-Each line matches the gold schema above: `cluster_key` is the cluster fingerprint, `label` is the human label, `mock_label` is the latest model label when present (else the human label), `notes` is the override rationale. Failure text, log snippets, and notes pass through the same triage redaction path used for LLM prompts (Authorization/Bearer, API keys, tokens, etc.). Review exported files before sharing outside your team.
+Each line matches the gold schema: `cluster_key` is the fingerprint, `label` is the latest human label, `mock_label` is the latest model label when present (otherwise omitted), `notes` is the override rationale. Failure text, log snippets, and notes pass through the same triage redaction path used for LLM prompts (Authorization/Bearer, Cookie/Set-Cookie, API keys, tokens, etc.). Review exported files before sharing outside your team.
 
 CLI:
 
@@ -54,9 +56,17 @@ Point either offline or live eval at an exported file with a single override (sa
 SUITRUN_GOLD_PATH=./gold.jsonl cargo test -p suitrun triage_gold_eval -- --nocapture
 ```
 
-The CI `rust` job runs `cargo test`, so the committed fixture assertion ships with the default pipeline. The test fails if clustering regressions split or merge `cluster_key` buckets; it prints metric lines with `--nocapture`.
+**Thresholds vs custom exports**
 
-False-quarantine rate: share of human `product_bug` items whose prediction is `flaky`. The gold eval asserts `false_quarantine_rate ≤ 0.25` so CI blocks shipping if the fixture regresses above that bar for the opt-in quarantine policy.
+| Gate | Committed fixture | `SUITRUN_GOLD_PATH` export |
+|------|-------------------|----------------------------|
+| ≥ 10 items | required | relaxed (small exports allowed) |
+| Cluster purity = 1 / collision = 0 | always | always |
+| Label accuracy / false-quarantine ≤ 0.25 | always | only rows that include `mock_label` are scored; rows without `mock_label` are skipped for label metrics |
+
+The CI `rust` job runs `cargo test` against the committed fixture. The test fails if clustering regressions split or merge `cluster_key` buckets; it prints metric lines with `--nocapture`.
+
+False-quarantine rate: share of human `product_bug` items whose prediction is `flaky`. The gold eval asserts `false_quarantine_rate ≤ 0.25` on the committed fixture so CI blocks shipping if that set regresses above the bar for the opt-in quarantine policy.
 
 ## Benchmark a live model
 

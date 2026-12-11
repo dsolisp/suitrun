@@ -7,24 +7,34 @@ Experimental. Suitrun can rank cases for a changed-file list using path/name tok
 | Surface | How |
 |---------|-----|
 | REST | `POST /api/v1/projects/{project_id}/recommend` with `{ "changed_files": [...], "run_id"?: uuid, "diff_summary"?: string }` (`cases.view`) |
-| CLI | `suitrun-cli recommend --project-id … --file path …` (also reads newline paths from stdin when piped, e.g. `git diff --name-only`) |
+| CLI | `suitrun-cli recommend --project-id … --file path … [--diff-summary "…"]` (also reads newline paths from stdin when piped, e.g. `git diff --name-only`) |
 | MCP | `recommend_cases_for_diff` (same payload fields) |
 
 Response: ranked `recommendations` (`case_id`, `external_key`, `title`, `score`, `reasons`), `risk_notes` for uncovered path prefixes, and optional `recall` when `run_id` is set. When AI is on and `run_id` is set, `recall_token_only` is also returned (token/requirement/history reasons only) so you can compare semantic lift on the same run.
 
 Reason codes: `path_token`, `requirement_link`, `failure_history`, and `semantic` (AI on only).
 
-`diff_summary` is optional and backward-compatible. When AI is off it is ignored and the recommend body is unchanged from the token-only path (no `semantic` reasons, no `recall_token_only`). When AI is on it is concatenated with the changed-file list before embedding.
+`diff_summary` is optional and backward-compatible. Cap: **2000 characters** after trim (longer input is truncated). The server redacts secrets/tokens before embedding. When AI is off it is ignored and the recommend body is unchanged from the token-only path (no `semantic` reasons, no `recall_token_only`).
 
 ## Semantic matching (AI on)
 
-Cases get a nullable `embedding vector(768)` (HNSW partial index where non-null). The worker embeds `title` + `external_key` + latest version `summary` via `embeddings::embed_text` when AI is enabled:
+Cases get a nullable `embedding vector(768)` (HNSW partial index where non-null). The worker embeds `title` + `external_key` + latest version `summary` via `embeddings::embed_text` when AI is enabled (text is redacted; fingerprint path-normalization is **not** applied, so multi-segment paths stay intact):
 
-- Case create / title update / new version enqueues `case_embed` (never blocks the write).
-- `recommend` enqueues a project `case_embed_backfill` for rows still missing embeddings.
+- Case create / **changed** title / **changed** version summary enqueues `case_embed` (never blocks the write). Identical title or unchanged summary does not enqueue.
+- A refresh can queue while a prior embed job is still `running` (pending jobs still collapse; a mid-flight run gets a fresh pending job).
+- `recommend` enqueues a project `case_embed_backfill` that pages by case id (batches of 100) and continues automatically until remaining NULLs are scanned. Failures advance the cursor so one bad case cannot stall the project.
 - AI off: no column writes, no embed jobs, recommend scoring identical to the token-only path.
 
-Semantic contribution is a capped score from cosine distance (`semantic` reason). Path/requirement/history reasons stay as today.
+Semantic scoring (cosine distance via HNSW `ORDER BY embedding <=> $vec LIMIT 100`):
+
+| Constant | Value | Meaning |
+|----------|-------|---------|
+| Min similarity | **0.35** | Below this, no `semantic` reason |
+| Score cap | **15** | Contribution is `round(similarity × 15)`, at least 1 when above the floor |
+
+`failure_history` applies to any recommended case (token and/or semantic). Path `risk_notes` track **token** coverage of changed files only — a semantic-only hit does **not** clear “no coverage for …” notes.
+
+Embed HTTP failures degrade gracefully: token/requirement/history ranking still returns.
 
 ## Shadow recall (stateless)
 
@@ -36,7 +46,7 @@ hit / total
 
 where `total` is distinct failed cases in that run and `hit` is how many of those appear in the recommendation. Missed cases are listed under `recall.missed`. Nothing is stored server-side.
 
-With AI on, compare `recall` (all reasons including `semantic`) against `recall_token_only` on the same `run_id` to measure whether embeddings recover failures that path tokens miss.
+With AI on, compare `recall` (all reasons including `semantic`) against `recall_token_only` on the same `run_id` to measure whether embeddings recover failures that path tokens miss. Without `run_id`, both recall fields are omitted.
 
 ## Threshold before “run this subset”
 
@@ -60,4 +70,4 @@ Treat this as report-only until shadow recall is measured on real project histor
           --project-id "$SUITRUN_PROJECT_ID"
 ```
 
-Optional: pass `--run-id` after the suite finishes to print recall against that run.
+Optional: pass `--run-id` after the suite finishes to print recall against that run. Optional: `--diff-summary` for a short natural-language hint (AI on).

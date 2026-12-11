@@ -14,9 +14,13 @@ use crate::state::AppState;
 use crate::triage;
 
 /// Cap on semantic score contribution (cosine similarity × this, rounded).
-const SEMANTIC_SCORE_CAP: usize = 15;
+pub const SEMANTIC_SCORE_CAP: usize = 15;
 /// Minimum cosine similarity (1 − distance) to emit a `semantic` reason.
-const SEMANTIC_MIN_SIM: f64 = 0.35;
+pub const SEMANTIC_MIN_SIM: f64 = 0.35;
+/// Max `diff_summary` characters kept after trim (excess is truncated).
+pub const DIFF_SUMMARY_MAX_CHARS: usize = 2_000;
+/// HNSW candidate pool size for the semantic distance query.
+const SEMANTIC_CANDIDATE_LIMIT: i64 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -68,20 +72,42 @@ fn tokens(s: &str) -> HashSet<String> {
         .collect()
 }
 
-fn semantic_points(distance: f64) -> Option<usize> {
-    let sim = (1.0 - distance).clamp(0.0, 1.0);
-    if sim < SEMANTIC_MIN_SIM {
+fn score_from_similarity(sim: f64, cap: usize, min_sim: f64) -> Option<usize> {
+    if sim < min_sim {
         return None;
     }
-    Some(((sim * SEMANTIC_SCORE_CAP as f64).round() as usize).max(1))
+    Some(((sim * cap as f64).round() as usize).max(1))
 }
 
-fn query_embed_text(changed_files: &[String], diff_summary: Option<&str>) -> String {
-    let mut parts: Vec<&str> = changed_files.iter().map(String::as_str).collect();
-    if let Some(s) = diff_summary.map(str::trim).filter(|s| !s.is_empty()) {
+fn semantic_points(distance: f64) -> Option<usize> {
+    let sim = (1.0 - distance).clamp(0.0, 1.0);
+    score_from_similarity(sim, SEMANTIC_SCORE_CAP, SEMANTIC_MIN_SIM)
+}
+
+/// Redact + truncate optional diff summary for embedding (never fingerprint-normalize).
+pub(crate) fn prepare_diff_summary(diff_summary: Option<&str>) -> Option<String> {
+    let s = diff_summary.map(str::trim).filter(|s| !s.is_empty())?;
+    let truncated: String = s.chars().take(DIFF_SUMMARY_MAX_CHARS).collect();
+    let redacted = triage::redact_text(&truncated);
+    if redacted.trim().is_empty() {
+        None
+    } else {
+        Some(redacted)
+    }
+}
+
+/// Build embedding query text. File paths are redacted only (not `normalize_text`,
+/// which collapses multi-segment paths to `<PATH>/file`).
+pub(crate) fn query_embed_text(changed_files: &[String], diff_summary: Option<&str>) -> String {
+    let mut parts: Vec<String> = changed_files
+        .iter()
+        .map(|f| triage::redact_text(f.trim()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if let Some(s) = prepare_diff_summary(diff_summary) {
         parts.push(s);
     }
-    triage::normalize_text(&parts.join("\n"))
+    parts.join("\n")
 }
 
 fn recall_against(failed: &[CaseRef], recommended: &HashSet<Uuid>) -> Recall {
@@ -176,30 +202,47 @@ pub async fn recommend(
         }
     }
 
-    // Semantic distances (AI on only). Failures fall back to token-only ranking.
+    // Semantic distances (AI on only). Embed failures fall back to token-only ranking.
     let mut semantic: HashMap<Uuid, usize> = HashMap::new();
     if state.config.ai.enabled {
-        let _ = jobs::enqueue_case_embed_backfill(&state.db, &state.config.ai, project_id).await;
+        if let Err(e) =
+            jobs::enqueue_case_embed_backfill(&state.db, &state.config.ai, project_id, None).await
+        {
+            tracing::warn!(%project_id, error = %e, "enqueue case_embed_backfill failed");
+        }
         let q = query_embed_text(changed_files, diff_summary);
         if !q.is_empty() {
-            if let Ok(query_vec) = embeddings::embed_text(&state.http, &state.config.ai, &q).await {
-                if let Ok(rows) = sqlx::query_as::<_, (Uuid, f64)>(
-                    r#"
-                    SELECT c.id, (c.embedding <=> $1)::float8 AS distance
-                    FROM cases c
-                    WHERE c.project_id = $2 AND c.embedding IS NOT NULL
-                    "#,
-                )
-                .bind(query_vec)
-                .bind(project_id)
-                .fetch_all(&state.db)
-                .await
-                {
-                    for (id, distance) in rows {
-                        if let Some(pts) = semantic_points(distance) {
-                            semantic.insert(id, pts);
+            match embeddings::embed_text(&state.http, &state.config.ai, &q).await {
+                Ok(query_vec) => {
+                    match sqlx::query_as::<_, (Uuid, f64)>(
+                        r#"
+                        SELECT c.id, (c.embedding <=> $1)::float8 AS distance
+                        FROM cases c
+                        WHERE c.project_id = $2 AND c.embedding IS NOT NULL
+                        ORDER BY c.embedding <=> $1
+                        LIMIT $3
+                        "#,
+                    )
+                    .bind(query_vec)
+                    .bind(project_id)
+                    .bind(SEMANTIC_CANDIDATE_LIMIT)
+                    .fetch_all(&state.db)
+                    .await
+                    {
+                        Ok(rows) => {
+                            for (id, distance) in rows {
+                                if let Some(pts) = semantic_points(distance) {
+                                    semantic.insert(id, pts);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(%project_id, error = %e, "semantic distance query failed")
                         }
                     }
+                }
+                Err(e) => {
+                    tracing::warn!(%project_id, error = %e, "recommend query embed failed; token-only")
                 }
             }
         }
@@ -236,17 +279,21 @@ pub async fn recommend(
             token_qualified = true;
         }
 
-        if token_qualified {
+        if let Some(&pts) = semantic.get(&c.case_id) {
+            reasons.push(ReasonCode::Semantic);
+            score += pts;
+        }
+
+        // Failure history applies to any recommended case (token and/or semantic).
+        if !reasons.is_empty() {
             if let Some(&n) = fail_map.get(&c.case_id) {
                 reasons.push(ReasonCode::FailureHistory);
                 score += n;
             }
-            token_only_ids.insert(c.case_id);
         }
 
-        if let Some(&pts) = semantic.get(&c.case_id) {
-            reasons.push(ReasonCode::Semantic);
-            score += pts;
+        if token_qualified {
+            token_only_ids.insert(c.case_id);
         }
 
         if reasons.is_empty() {
@@ -266,6 +313,8 @@ pub async fn recommend(
             .then_with(|| a.case.external_key.cmp(&b.case.external_key))
     });
 
+    // Risk notes track path-token coverage of changed files only. Semantic hits
+    // do not clear "no coverage" notes (path still uncovered by tokens).
     let mut risk_notes = Vec::new();
     let mut seen = HashSet::new();
     for (i, file) in changed_files.iter().enumerate() {
@@ -326,9 +375,48 @@ mod unit {
     }
 
     #[test]
-    fn semantic_points_threshold_and_cap() {
-        assert!(semantic_points(0.8).is_none());
-        assert_eq!(semantic_points(0.0), Some(SEMANTIC_SCORE_CAP));
+    fn tokens_preserve_deep_path_segments() {
+        let path = "apps/web/src/pages/checkout/PaymentForm.tsx";
+        let t = tokens(path);
+        assert!(t.contains("checkout"), "{t:?}");
+        assert!(t.contains("paymentform"), "{t:?}");
+        assert!(t.contains("pages"), "{t:?}");
+    }
+
+    #[test]
+    fn query_embed_text_keeps_deep_paths() {
+        let path = "apps/web/src/pages/checkout/PaymentForm.tsx".to_string();
+        let q = query_embed_text(
+            std::slice::from_ref(&path),
+            Some("Authorization: Bearer secret-token"),
+        );
+        assert!(
+            q.contains("checkout/PaymentForm.tsx") || q.contains(&path),
+            "path segments must survive: {q}"
+        );
+        assert!(!q.contains("<PATH>"), "must not fingerprint-normalize: {q}");
+        assert!(q.contains("[REDACTED]"), "secrets must redact: {q}");
+        assert!(!q.contains("secret-token"), "{q}");
+    }
+
+    #[test]
+    fn prepare_diff_summary_caps_and_redacts() {
+        let long: String = "a".repeat(DIFF_SUMMARY_MAX_CHARS + 50);
+        let out = prepare_diff_summary(Some(&long)).unwrap();
+        assert_eq!(out.chars().count(), DIFF_SUMMARY_MAX_CHARS);
+        let secret = prepare_diff_summary(Some("TOKEN=shh do work")).unwrap();
+        assert!(secret.contains("[REDACTED]"), "{secret}");
+        assert!(!secret.contains("shh"), "{secret}");
+    }
+
+    #[test]
+    fn semantic_points_threshold_floor_and_cap() {
+        assert!(semantic_points(0.8).is_none()); // sim 0.2 < 0.35
+        assert_eq!(semantic_points(1.0 - SEMANTIC_MIN_SIM), Some(5)); // 0.35*15 → 5
+                                                                      // .max(1) floor: tiny similarity that rounds to 0 without the floor.
+        assert_eq!(score_from_similarity(0.01, 15, 0.0), Some(1));
+        // Cap is the literal 15 (not only the named constant).
+        assert_eq!(semantic_points(0.0), Some(15));
         assert_eq!(semantic_points(0.5), Some(8));
     }
 }

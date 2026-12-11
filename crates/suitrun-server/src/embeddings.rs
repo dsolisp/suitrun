@@ -19,6 +19,9 @@ use crate::triage;
 /// Matches Ollama `nomic-embed-text` (default `SUITRUN_AI_EMBEDDING_MODEL`).
 pub const EMBEDDING_DIM: usize = 768;
 
+/// Max cases scanned per backfill job before continuing with a new job.
+pub const CASE_BACKFILL_BATCH: i64 = 100;
+
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct SimilarCluster {
     pub id: Uuid,
@@ -162,6 +165,7 @@ pub async fn similar_clusters(
 }
 
 /// Text embedded for a case: title + external_key (+ latest summary when present).
+/// Redacts secrets; does **not** run fingerprint `normalize_text` (that collapses paths).
 pub(crate) fn case_embed_source(external_key: &str, title: &str, summary: &str) -> String {
     let mut parts = Vec::with_capacity(3);
     let title = title.trim();
@@ -176,7 +180,7 @@ pub(crate) fn case_embed_source(external_key: &str, title: &str, summary: &str) 
     if !summary.is_empty() {
         parts.push(summary);
     }
-    triage::normalize_text(&parts.join("\n"))
+    triage::redact_text(&parts.join("\n"))
 }
 
 #[derive(sqlx::FromRow)]
@@ -187,20 +191,50 @@ struct CaseEmbedRow {
     summary: String,
 }
 
+const CASE_EMBED_SELECT: &str = r#"
+    SELECT c.id, c.external_key, c.title, COALESCE(cv.summary, '') AS summary
+    FROM cases c
+    LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
+"#;
+
 async fn load_case_embed_row(pool: &PgPool, case_id: Uuid) -> Option<CaseEmbedRow> {
-    sqlx::query_as(
-        r#"
-        SELECT c.id, c.external_key, c.title, COALESCE(cv.summary, '') AS summary
-        FROM cases c
-        LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
-        WHERE c.id = $1
-        "#,
-    )
-    .bind(case_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
+    sqlx::query_as(&format!("{CASE_EMBED_SELECT} WHERE c.id = $1"))
+        .bind(case_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn store_case_embedding(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    ai: &AiConfig,
+    row: &CaseEmbedRow,
+    only_if_null: bool,
+) -> bool {
+    let text = case_embed_source(&row.external_key, &row.title, &row.summary);
+    if text.is_empty() {
+        return false;
+    }
+    match embed_text(http, ai, &text).await {
+        Ok(vec) => {
+            let sql = if only_if_null {
+                "UPDATE cases SET embedding = $2 WHERE id = $1 AND embedding IS NULL"
+            } else {
+                "UPDATE cases SET embedding = $2 WHERE id = $1"
+            };
+            if let Err(e) = sqlx::query(sql).bind(row.id).bind(vec).execute(pool).await {
+                tracing::warn!(case_id = %row.id, error = %e, "case embeddings: store failed");
+                return false;
+            }
+            true
+        }
+        Err(e) => {
+            tracing::warn!(case_id = %row.id, error = %e, "case embeddings: skipped");
+            false
+        }
+    }
 }
 
 /// Embed one case (overwrite). AI off → no-op.
@@ -211,76 +245,59 @@ pub async fn embed_case(pool: &PgPool, http: &reqwest::Client, ai: &AiConfig, ca
     let Some(row) = load_case_embed_row(pool, case_id).await else {
         return;
     };
-    let text = case_embed_source(&row.external_key, &row.title, &row.summary);
-    if text.is_empty() {
-        return;
-    }
-    match embed_text(http, ai, &text).await {
-        Ok(vec) => {
-            if let Err(e) = sqlx::query("UPDATE cases SET embedding = $2 WHERE id = $1")
-                .bind(case_id)
-                .bind(vec)
-                .execute(pool)
-                .await
-            {
-                tracing::warn!(%case_id, error = %e, "case embeddings: store failed");
-            }
-        }
-        Err(e) => tracing::warn!(%case_id, error = %e, "case embeddings: skipped"),
-    }
+    let _ = store_case_embedding(pool, http, ai, &row, false).await;
 }
 
-/// Embed up to `limit` cases in a project that still lack an embedding. AI off → no-op.
+/// Result of one backfill batch: how many rows were scanned and the last id.
+#[derive(Debug, Clone, Copy)]
+pub struct BackfillBatch {
+    pub scanned: usize,
+    pub last_id: Option<Uuid>,
+}
+
+/// Embed up to `limit` NULL-embedding cases with `id > after_id` (or all if `None`).
+/// Advances past failures so a permanent embed error cannot stall the cursor.
+/// AI off → empty batch.
 pub async fn embed_cases_backfill(
     pool: &PgPool,
     http: &reqwest::Client,
     ai: &AiConfig,
     project_id: Uuid,
+    after_id: Option<Uuid>,
     limit: i64,
-) {
+) -> BackfillBatch {
     if !ai.enabled {
-        return;
+        return BackfillBatch {
+            scanned: 0,
+            last_id: None,
+        };
     }
     let limit = limit.clamp(1, 200);
-    let Ok(rows) = sqlx::query_as::<_, CaseEmbedRow>(
-        r#"
-        SELECT c.id, c.external_key, c.title, COALESCE(cv.summary, '') AS summary
-        FROM cases c
-        LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
-        WHERE c.project_id = $1 AND c.embedding IS NULL
-        ORDER BY c.external_key
-        LIMIT $2
-        "#,
-    )
+    let Ok(rows) = sqlx::query_as::<_, CaseEmbedRow>(&format!(
+        "{CASE_EMBED_SELECT}
+        WHERE c.project_id = $1
+          AND c.embedding IS NULL
+          AND ($2::uuid IS NULL OR c.id > $2)
+        ORDER BY c.id
+        LIMIT $3"
+    ))
     .bind(project_id)
+    .bind(after_id)
     .bind(limit)
     .fetch_all(pool)
     .await
     else {
         tracing::warn!(%project_id, "case embeddings: backfill load failed");
-        return;
+        return BackfillBatch {
+            scanned: 0,
+            last_id: None,
+        };
     };
-    for row in rows {
-        let text = case_embed_source(&row.external_key, &row.title, &row.summary);
-        if text.is_empty() {
-            continue;
-        }
-        match embed_text(http, ai, &text).await {
-            Ok(vec) => {
-                if let Err(e) = sqlx::query(
-                    "UPDATE cases SET embedding = $2 WHERE id = $1 AND embedding IS NULL",
-                )
-                .bind(row.id)
-                .bind(vec)
-                .execute(pool)
-                .await
-                {
-                    tracing::warn!(case_id = %row.id, error = %e, "case embeddings: backfill store failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(case_id = %row.id, error = %e, "case embeddings: backfill skipped");
-            }
-        }
+    let scanned = rows.len();
+    let last_id = rows.last().map(|r| r.id);
+    for row in &rows {
+        // Advance past failures: still count as scanned via last_id.
+        let _ = store_case_embedding(pool, http, ai, row, true).await;
     }
+    BackfillBatch { scanned, last_id }
 }

@@ -2816,17 +2816,16 @@
           {
             "name": "since",
             "in": "query",
-            "description": "Only labels created at or after this ISO-8601 timestamp.",
+            "description": "Only labels created at or after this time (RFC3339 or `YYYY-MM-DD` UTC midnight).",
             "required": false,
             "schema": {
-              "type": "string",
-              "format": "date-time"
+              "type": "string"
             }
           },
           {
             "name": "limit",
             "in": "query",
-            "description": "Max lines (clamped to 1..=5000; default 1000).",
+            "description": "Max lines (default 1000, max 5000). Values `<= 0` are rejected with 400.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -2839,6 +2838,16 @@
             "description": "NDJSON gold lines (empty body when none)",
             "content": {
               "application/x-ndjson": {}
+            }
+          },
+          "400": {
+            "description": "Invalid since or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
             }
           },
           "403": {

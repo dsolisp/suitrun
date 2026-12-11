@@ -192,12 +192,17 @@ const LIVE_MODEL_ENV: &str = "SUITRUN_AI_MODEL";
 
 #[test]
 fn triage_gold_eval() {
+    let from_env = std::env::var(gold::GOLD_PATH_ENV).is_ok();
     let items = gold::load_gold_or_fallback(GOLD_JSONL).expect("parse gold.jsonl");
-    assert!(
-        items.len() >= 10,
-        "expected at least 10 gold items, got {}",
-        items.len()
-    );
+    // Committed fixture requires ≥10 items. Custom `SUITRUN_GOLD_PATH` exports may be smaller;
+    // cluster gates still run, and label metrics skip rows without `mock_label`.
+    if !from_env {
+        assert!(
+            items.len() >= 10,
+            "expected at least 10 gold items, got {}",
+            items.len()
+        );
+    }
     let sigs = signatures(&items);
     assert_same_key_same_sig(&items, &sigs);
 
@@ -215,30 +220,40 @@ fn triage_gold_eval() {
 
     let pairs: Vec<_> = items
         .iter()
-        .map(|it| (it.label, Pred::Ok(it.mock_label)))
+        .filter_map(|it| it.mock_label.map(|m| (it.label, Pred::Ok(m))))
         .collect();
+    if pairs.is_empty() {
+        eprintln!(
+            "triage gold eval: n={} (no mock_label rows; label metrics skipped)",
+            items.len()
+        );
+        return;
+    }
     let labels = label_metrics(&pairs, &[]);
-    assert!(labels.accuracy > 0.5 && labels.accuracy < 1.0, "{labels:?}");
-    assert!(
-        labels.false_quarantine_rate > 0.0,
-        "fixture should include one false quarantine"
-    );
-    assert!(
-        labels.false_quarantine_rate <= FALSE_QUARANTINE_POLICY_MAX,
-        "false_quarantine_rate={:?} exceeds {}",
-        labels.false_quarantine_rate,
-        FALSE_QUARANTINE_POLICY_MAX
-    );
-    assert_eq!(labels.invalid_json_rate, 0.0);
-    assert_eq!(labels.validate_fail_rate, 0.0);
+    if !from_env {
+        assert!(labels.accuracy > 0.5 && labels.accuracy < 1.0, "{labels:?}");
+        assert!(
+            labels.false_quarantine_rate > 0.0,
+            "fixture should include one false quarantine"
+        );
+        assert!(
+            labels.false_quarantine_rate <= FALSE_QUARANTINE_POLICY_MAX,
+            "false_quarantine_rate={:?} exceeds {}",
+            labels.false_quarantine_rate,
+            FALSE_QUARANTINE_POLICY_MAX
+        );
+        assert_eq!(labels.invalid_json_rate, 0.0);
+        assert_eq!(labels.validate_fail_rate, 0.0);
+    }
 
     eprintln!(
-        "triage gold eval: n={} clusters purity={:.3} collision={:.3}",
+        "triage gold eval: n={} labeled={} clusters purity={:.3} collision={:.3}",
         items.len(),
+        pairs.len(),
         clusters.purity,
         clusters.signature_collision_rate,
     );
-    print_label_metrics("mock_label", items.len(), &labels);
+    print_label_metrics("mock_label", pairs.len(), &labels);
 }
 
 fn pred_from_adapter(err: AdapterError) -> Pred {

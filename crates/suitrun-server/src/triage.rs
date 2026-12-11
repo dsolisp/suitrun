@@ -63,6 +63,8 @@ const REDACT: &[Rule] = &[
     ),
     (r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*", "[REDACTED]"),
     (r"(?i)\bbasic\s+[A-Za-z0-9+/]+=*", "[REDACTED]"),
+    (r"(?i)(cookie\s*[:=]\s*)[^\r\n]+", "${1}[REDACTED]"),
+    (r"(?i)(set-cookie\s*[:=]\s*)[^\r\n]+", "${1}[REDACTED]"),
     (
         r#"(?i)(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|id[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key)\s*[:=]\s*["']?)[^\s"'&,;]+"#,
         "${1}[REDACTED]",
@@ -546,6 +548,11 @@ mod tests {
                 "https://user:[REDACTED]@ex.com",
             ),
             ("ghp_abcdefghijklmnopqrstuvwx", "[REDACTED]"),
+            ("Cookie: session=abc; other=1", "Cookie: [REDACTED]"),
+            (
+                "Set-Cookie: sid=xyz; Path=/; HttpOnly",
+                "Set-Cookie: [REDACTED]",
+            ),
             ("plain AssertionError", "plain AssertionError"),
         ];
         for (input, want) in cases {

@@ -1119,19 +1119,15 @@ pub(crate) async fn create_cluster_quarantine(
     Ok((StatusCode::CREATED, Json(rows)))
 }
 
-#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct GoldExportQuery {
-    /// Only labels created at or after this ISO-8601 timestamp.
+    /// Only labels created at or after this time (RFC3339 or `YYYY-MM-DD` UTC midnight).
     #[serde(default)]
-    pub since: Option<DateTime<Utc>>,
-    /// Max lines (clamped to 1..=5000; default 1000).
-    #[serde(default = "default_gold_export_limit")]
-    pub limit: i64,
-}
-
-fn default_gold_export_limit() -> i64 {
-    gold::EXPORT_LIMIT_DEFAULT
+    pub since: Option<String>,
+    /// Max lines (default 1000, max 5000). Values `<= 0` are rejected with 400.
+    #[serde(default)]
+    pub limit: Option<i64>,
 }
 
 #[utoipa::path(
@@ -1145,6 +1141,7 @@ fn default_gold_export_limit() -> i64 {
     ),
     responses(
         (status = 200, description = "NDJSON gold lines (empty body when none)", content_type = "application/x-ndjson"),
+        (status = 400, description = "Invalid since or limit", body = crate::error::ErrorBody),
         (status = 403, description = "Forbidden", body = crate::error::ErrorBody),
         (status = 404, description = "Project not found", body = crate::error::ErrorBody)
     )
@@ -1157,10 +1154,15 @@ pub(crate) async fn export_triage_gold(
 ) -> AppResult<Response> {
     user.require_project(project_id)?;
     crate::api::projects::load_project(&state, project_id).await?;
-    let body = gold::export_project_jsonl(&state.db, project_id, q.since, q.limit).await?;
-    Ok(Response::builder()
+    let since = match q.since.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(gold::parse_since(raw)?),
+        None => None,
+    };
+    let limit = gold::resolve_export_limit(q.limit)?;
+    let body = gold::export_project_jsonl(&state.db, project_id, since, limit).await?;
+    Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/x-ndjson")
         .body(Body::from(body))
-        .unwrap())
+        .map_err(|e| AppError::Anyhow(anyhow::anyhow!("gold response: {e}")))
 }

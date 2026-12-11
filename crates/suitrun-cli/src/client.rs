@@ -41,9 +41,13 @@ impl ApiClient {
         serde_json::from_str(&text).with_context(|| format!("parse response: {text}"))
     }
 
-    /// GET returning raw body text (for NDJSON / empty 200 responses).
-    pub async fn get_text(&self, path: &str) -> Result<(StatusCode, String)> {
-        Self::send_text(self.request(Method::GET, path)).await
+    /// GET with query pairs encoded by reqwest (NDJSON / empty 200).
+    pub async fn get_text_query(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<(StatusCode, String)> {
+        Self::send_text(self.request(Method::GET, path).query(query)).await
     }
 
     pub async fn post_json_text(

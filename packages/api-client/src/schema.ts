@@ -2845,9 +2845,9 @@ export interface operations {
   export_triage_gold: {
     parameters: {
       query?: {
-        /** @description Only labels created at or after this ISO-8601 timestamp. */
+        /** @description Only labels created at or after this time (RFC3339 or `YYYY-MM-DD` UTC midnight). */
         since?: string;
-        /** @description Max lines (clamped to 1..=5000; default 1000). */
+        /** @description Max lines (default 1000, max 5000). Values `<= 0` are rejected with 400. */
         limit?: number;
       };
       path: {
@@ -2860,6 +2860,12 @@ export interface operations {
       200: {
         content: {
           "application/x-ndjson": unknown;
+        };
+      };
+      /** @description Invalid since or limit */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
         };
       };
       /** @description Forbidden */

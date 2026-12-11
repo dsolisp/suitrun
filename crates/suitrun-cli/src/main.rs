@@ -67,6 +67,9 @@ enum Commands {
         /// Optional completed run for shadow recall (history from this run onward is excluded).
         #[arg(long)]
         run_id: Option<Uuid>,
+        /// Optional short diff summary (AI on; capped/redacted server-side).
+        #[arg(long)]
+        diff_summary: Option<String>,
     },
     /// Triage helpers (gold export for local eval)
     Triage {
@@ -315,7 +318,8 @@ async fn main() -> Result<()> {
             project_id,
             files,
             run_id,
-        } => recommend(&client, project_id, files, run_id).await?,
+            diff_summary,
+        } => recommend(&client, project_id, files, run_id, diff_summary).await?,
         Commands::Triage {
             command:
                 TriageCmd::ExportGold {
@@ -329,19 +333,6 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn encode_query_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 async fn triage_export_gold(
     client: &ApiClient,
     project_id: Uuid,
@@ -349,20 +340,16 @@ async fn triage_export_gold(
     since: Option<&str>,
     limit: Option<i64>,
 ) -> Result<()> {
-    let mut path = format!("/api/v1/projects/{project_id}/triage/gold.jsonl");
-    let mut qs = Vec::new();
+    let path = format!("/api/v1/projects/{project_id}/triage/gold.jsonl");
+    let mut query: Vec<(&str, String)> = Vec::new();
     if let Some(s) = since.filter(|s| !s.is_empty()) {
-        qs.push(format!("since={}", encode_query_component(s)));
+        query.push(("since", s.to_owned()));
     }
     if let Some(n) = limit {
-        qs.push(format!("limit={n}"));
-    }
-    if !qs.is_empty() {
-        path.push('?');
-        path.push_str(&qs.join("&"));
+        query.push(("limit", n.to_string()));
     }
     let (status, body) = client
-        .get_text(&path)
+        .get_text_query(&path, &query)
         .await
         .context("GET /projects/.../triage/gold.jsonl")?;
     if !status.is_success() {
@@ -512,6 +499,7 @@ async fn recommend(
     project_id: Uuid,
     mut files: Vec<String>,
     run_id: Option<Uuid>,
+    diff_summary: Option<String>,
 ) -> Result<()> {
     use std::io::{IsTerminal, Read};
     if !std::io::stdin().is_terminal() {
@@ -532,6 +520,7 @@ async fn recommend(
     let body = serde_json::json!({
         "changed_files": files,
         "run_id": run_id,
+        "diff_summary": diff_summary,
     });
     let (status, text) = client
         .post_json_text(
