@@ -39,6 +39,15 @@ mod tests {
     }
 
     #[test]
+    fn truncate_slack_escaped_plain_text_exact_cap() {
+        // No entity at the cut: catches take(max) off-by-one (would yield 3001).
+        let plain = "x".repeat(3500);
+        let t = truncate_slack_escaped(&plain, 3000);
+        assert_eq!(t, format!("{}…", "x".repeat(2999)));
+        assert_eq!(t.chars().count(), 3000);
+    }
+
+    #[test]
     fn truncate_slack_escaped_cuts_before_split_entity() {
         // take(11) lands on `&` of `&amp;` → backtrack, then ellipsis.
         assert_eq!(
