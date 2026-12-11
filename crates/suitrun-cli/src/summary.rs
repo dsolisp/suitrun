@@ -18,7 +18,7 @@ pub fn status_count(by_status: &Value, key: &str) -> i64 {
 }
 
 /// Blocking regressions: newly_failing and not flaky/quarantined.
-pub fn has_blocking_new_failures(items: &[RunCompareItem]) -> bool {
+fn has_blocking_new_failures(items: &[RunCompareItem]) -> bool {
     items
         .iter()
         .any(|i| i.bucket == "newly_failing" && !i.flaky_or_quarantined)
@@ -43,15 +43,15 @@ where
 {
     let mut offset = 0_i64;
     let mut items = Vec::new();
-    let mut head_run_id = Uuid::nil();
-    let mut base_run_id = Uuid::nil();
+    let mut head_run_id = None;
+    let mut base_run_id = None;
     let mut total = 0_i64;
     loop {
         let page = fetch(offset).await?;
         if offset == 0 {
             total = page.total;
-            head_run_id = page.head_run_id;
-            base_run_id = page.base_run_id;
+            head_run_id = Some(page.head_run_id);
+            base_run_id = Some(page.base_run_id);
         }
         if page.items.is_empty() {
             break;
@@ -63,8 +63,8 @@ where
         offset += page_size;
     }
     Ok(RunCompare {
-        head_run_id,
-        base_run_id,
+        head_run_id: head_run_id.unwrap_or(Uuid::nil()),
+        base_run_id: base_run_id.unwrap_or(Uuid::nil()),
         items,
         total,
         limit: page_size,
@@ -76,18 +76,21 @@ where
 ///
 /// Zero failures → no wait. Open run → pending without fetching. Closed run polls
 /// until clusters appear or `wait_clusters_secs` elapses (`0` still fetches once).
-pub async fn resolve_clusters<E, F, Fut, S, SFut>(
+/// `now` / `sleep` are injectable so unit tests can fake the clock.
+pub async fn resolve_clusters<E, F, Fut, S, SFut, N>(
     fail_count: i64,
     run_closed: bool,
     wait_clusters_secs: u64,
     mut fetch: F,
     mut sleep: S,
+    mut now: N,
 ) -> std::result::Result<(Vec<ClusterBrief>, bool), E>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = std::result::Result<Vec<ClusterBrief>, E>>,
     S: FnMut(Duration) -> SFut,
     SFut: Future<Output = ()>,
+    N: FnMut() -> Instant,
 {
     if fail_count <= 0 {
         return Ok((Vec::new(), false));
@@ -95,13 +98,13 @@ where
     if !run_closed {
         return Ok((Vec::new(), true));
     }
-    let deadline = Instant::now() + Duration::from_secs(wait_clusters_secs);
+    let deadline = now() + Duration::from_secs(wait_clusters_secs);
     loop {
         let clusters = fetch().await?;
         if !clusters.is_empty() {
             return Ok((clusters, false));
         }
-        if Instant::now() >= deadline {
+        if now() >= deadline {
             return Ok((Vec::new(), true));
         }
         sleep(Duration::from_millis(500)).await;
@@ -135,6 +138,9 @@ pub fn md_text(raw: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '@' => out.push_str("&#64;"),
             other => out.push(other),
         }
     }
@@ -362,6 +368,7 @@ mod tests {
         assert_eq!(md_text("lab`*el_#"), r"lab\`\*el\_\#");
         assert_eq!(md_text("a[b]|c\\d"), r"a\[b\]\|c\\d");
         assert_eq!(md_text("product_bug"), r"product\_bug");
+        assert_eq!(md_text("@user <b>x</b>"), "&#64;user &lt;b&gt;x&lt;/b&gt;");
     }
 
     #[test]
@@ -483,6 +490,35 @@ mod tests {
         .is_ok());
     }
 
+    struct FakeClock {
+        clock: Arc<std::sync::Mutex<Instant>>,
+        sleeps: Arc<AtomicUsize>,
+    }
+
+    impl FakeClock {
+        fn new() -> Self {
+            Self {
+                clock: Arc::new(std::sync::Mutex::new(Instant::now())),
+                sleeps: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn now_fn(&self) -> impl FnMut() -> Instant {
+            let clock = self.clock.clone();
+            move || *clock.lock().unwrap()
+        }
+
+        fn sleep_fn(&self) -> impl FnMut(Duration) -> std::future::Ready<()> {
+            let clock = self.clock.clone();
+            let sleeps = self.sleeps.clone();
+            move |d: Duration| {
+                sleeps.fetch_add(1, Ordering::SeqCst);
+                *clock.lock().unwrap() += d;
+                std::future::ready(())
+            }
+        }
+    }
+
     #[tokio::test]
     async fn resolve_clusters_skips_zero_failures_and_open_runs() {
         let fetches = Arc::new(AtomicUsize::new(0));
@@ -499,6 +535,7 @@ mod tests {
                 }
             },
             |_| async {},
+            Instant::now,
         )
         .await
         .unwrap();
@@ -520,6 +557,7 @@ mod tests {
                 }
             },
             |_| async {},
+            Instant::now,
         )
         .await
         .unwrap();
@@ -544,6 +582,7 @@ mod tests {
                 }
             },
             |_| async { panic!("must not sleep when wait is 0") },
+            Instant::now,
         )
         .await
         .unwrap();
@@ -563,11 +602,78 @@ mod tests {
                 }])
             },
             |_| async { panic!("must not sleep") },
+            Instant::now,
         )
         .await
         .unwrap();
         assert_eq!(clusters.len(), 1);
         assert!(!pending);
+    }
+
+    #[tokio::test]
+    async fn resolve_clusters_polls_until_cluster_with_wait() {
+        let clock = FakeClock::new();
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let f = fetches.clone();
+        let (clusters, pending) = resolve_clusters(
+            1,
+            true,
+            5,
+            || {
+                let f = f.clone();
+                async move {
+                    let n = f.fetch_add(1, Ordering::SeqCst) + 1;
+                    Ok::<_, &'static str>(if n < 3 {
+                        vec![]
+                    } else {
+                        vec![ClusterBrief {
+                            signature: "late".into(),
+                            size: 2,
+                            effective_label: None,
+                        }]
+                    })
+                }
+            },
+            clock.sleep_fn(),
+            clock.now_fn(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].signature, "late");
+        assert!(!pending);
+        assert_eq!(fetches.load(Ordering::SeqCst), 3);
+        assert_eq!(clock.sleeps.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn resolve_clusters_pending_when_wait_deadline_elapses() {
+        let clock = FakeClock::new();
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let f = fetches.clone();
+        let (clusters, pending) = resolve_clusters(
+            1,
+            true,
+            5,
+            || {
+                let f = f.clone();
+                async move {
+                    f.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, &'static str>(vec![])
+                }
+            },
+            clock.sleep_fn(),
+            clock.now_fn(),
+        )
+        .await
+        .unwrap();
+        assert!(clusters.is_empty());
+        assert!(pending);
+        assert!(fetches.load(Ordering::SeqCst) > 1);
+        assert!(clock.sleeps.load(Ordering::SeqCst) >= 1);
+        // 5s budget / 500ms sleep ⇒ 10 sleeps before deadline trip on next poll.
+        assert_eq!(clock.sleeps.load(Ordering::SeqCst), 10);
+        assert_eq!(fetches.load(Ordering::SeqCst), 11);
     }
 
     #[test]

@@ -408,6 +408,7 @@ async fn runs_summary(
             Ok::<_, anyhow::Error>(page.items)
         },
         |d| tokio::time::sleep(d),
+        std::time::Instant::now,
     )
     .await?;
 

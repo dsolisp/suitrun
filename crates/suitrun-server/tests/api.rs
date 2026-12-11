@@ -900,7 +900,7 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         create_case(&app, &session, &a.project_id, &a.folder_id, "fixed-case").await;
     let (case_still, key_still) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "still-case").await;
-    let (case_new, key_new) =
+    let (case_new, _key_new_created) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "new-fail-case").await;
     let (case_skipped, _) = create_case(
         &app,
@@ -981,14 +981,29 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
     insert_dup_test(&pool, &head_id, &case_new, "passed").await;
     insert_dup_test(&pool, &base_id, &case_fixed, "passed").await;
 
+    // Force alphabetical external_key order ≠ creation order within newly_failing.
+    let key_new = "zzz-tiebreak-new".to_string();
+    sqlx::query("UPDATE cases SET external_key = $1 WHERE id = $2")
+        .bind(&key_new)
+        .bind(Uuid::parse_str(&case_new).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        key_new.as_str() > key_quar.as_str(),
+        "renamed key must sort after quar key ({key_quar})"
+    );
+
     let diff = compare_get(&app, &session, &head_id, &base_id, "").await;
     assert_eq!(diff["head_run_id"], head_id);
     assert_eq!(diff["base_run_id"], base_id);
     assert_eq!(diff["total"], 6, "{diff}");
     let items = diff["items"].as_array().unwrap();
 
-    let mut newly_keys = [key_new.clone(), key_quar.clone()];
+    let mut newly_keys = [key_quar.clone(), key_new.clone()];
     newly_keys.sort();
+    assert_eq!(newly_keys[0], key_quar);
+    assert_eq!(newly_keys[1], key_new);
     let expected_order = vec![
         ("newly_failing".to_string(), newly_keys[0].clone()),
         ("newly_failing".to_string(), newly_keys[1].clone()),
@@ -1062,6 +1077,22 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
     assert_eq!(blank["items"].as_array().unwrap().len(), 0, "{blank}");
     assert_eq!(blank["total"], 0);
 
+    let first = compare_get(&app, &session, &head_id, &base_id, "&limit=1&offset=0").await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1, "{first}");
+    assert_eq!(first["items"][0]["bucket"], "newly_failing", "{first}");
+    assert_eq!(
+        first["items"][0]["external_key"].as_str().unwrap(),
+        newly_keys[0].as_str(),
+        "{first}"
+    );
+    let second = compare_get(&app, &session, &head_id, &base_id, "&limit=1&offset=1").await;
+    assert_eq!(second["items"].as_array().unwrap().len(), 1, "{second}");
+    assert_eq!(second["items"][0]["bucket"], "newly_failing", "{second}");
+    assert_eq!(
+        second["items"][0]["external_key"].as_str().unwrap(),
+        newly_keys[1].as_str(),
+        "{second}"
+    );
     let page = compare_get(&app, &session, &head_id, &base_id, "&limit=2&offset=0").await;
     assert_eq!(page["limit"], 2);
     assert_eq!(page["offset"], 0);
@@ -1076,15 +1107,6 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         page["items"][1]["external_key"].as_str().unwrap(),
         newly_keys[1].as_str(),
         "{page}"
-    );
-    // Same-bucket slice: proves external_key order inside newly_failing.
-    let mid = compare_get(&app, &session, &head_id, &base_id, "&limit=1&offset=1").await;
-    assert_eq!(mid["items"].as_array().unwrap().len(), 1, "{mid}");
-    assert_eq!(mid["items"][0]["bucket"], "newly_failing", "{mid}");
-    assert_eq!(
-        mid["items"][0]["external_key"].as_str().unwrap(),
-        newly_keys[1].as_str(),
-        "{mid}"
     );
     let page2 = compare_get(&app, &session, &head_id, &base_id, "&limit=2&offset=2").await;
     assert_eq!(page2["offset"], 2);
