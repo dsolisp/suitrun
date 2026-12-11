@@ -18,6 +18,8 @@ pub struct Project {
     pub description: String,
     pub case_counter: i64,
     pub quarantine_policy_enabled: bool,
+    /// `owner/name` for one-click GitHub issues; empty disables the UI button.
+    pub github_repo: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<DateTime<Utc>>,
 }
@@ -54,7 +56,8 @@ pub(crate) async fn projects_list(
     let (limit, offset) = q.bounds();
     let items: Vec<Project> = sqlx::query_as(
         r#"
-        SELECT id, key, name, description, case_counter, quarantine_policy_enabled, created_at
+        SELECT id, key, name, description, case_counter, quarantine_policy_enabled,
+               github_repo, created_at
         FROM projects
         WHERE ($1::uuid IS NULL OR id = $1)
         ORDER BY name
@@ -123,7 +126,9 @@ pub(crate) async fn create_project(
 pub(crate) async fn load_project(state: &AppState, id: Uuid) -> AppResult<Project> {
     fetch_one(
         &state.db,
-        r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled, NULL::timestamptz AS created_at FROM projects WHERE id = $1"#,
+        r#"SELECT id, key, name, description, case_counter, quarantine_policy_enabled,
+                  github_repo, NULL::timestamptz AS created_at
+           FROM projects WHERE id = $1"#,
         id,
     )
     .await
@@ -146,6 +151,7 @@ pub struct UpdateProject {
     pub description: Option<String>,
     pub defect_url_template: Option<String>,
     pub quarantine_policy_enabled: Option<bool>,
+    pub github_repo: Option<String>,
 }
 
 #[utoipa::path(put, path = "/api/v1/projects/{id}", tag = "projects", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateProject,
@@ -157,6 +163,15 @@ pub(crate) async fn update_project(
     Json(body): Json<UpdateProject>,
 ) -> AppResult<Json<Project>> {
     user.require_project(id)?;
+    // Three-state: omit → keep; `""` → clear to empty; otherwise normalize owner/name.
+    let (set_github_repo, github_repo_val) = match body.github_repo.as_deref() {
+        None => (false, String::new()),
+        Some("") => (true, String::new()),
+        Some(raw) => {
+            let (owner, name) = crate::github::parse_repo(raw)?;
+            (true, format!("{owner}/{name}"))
+        }
+    };
     ensure_affected(
         sqlx::query(
             r#"UPDATE projects SET
@@ -164,6 +179,7 @@ pub(crate) async fn update_project(
                 description = COALESCE($3, description),
                 defect_url_template = COALESCE($4, defect_url_template),
                 quarantine_policy_enabled = COALESCE($5, quarantine_policy_enabled),
+                github_repo = CASE WHEN $6 THEN $7 ELSE github_repo END,
                 updated_at = now()
              WHERE id = $1"#,
         )
@@ -172,6 +188,8 @@ pub(crate) async fn update_project(
         .bind(body.description.as_deref())
         .bind(body.defect_url_template.as_deref())
         .bind(body.quarantine_policy_enabled)
+        .bind(set_github_repo)
+        .bind(&github_repo_val)
         .execute(&state.db)
         .await?
         .rows_affected(),

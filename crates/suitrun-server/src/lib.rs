@@ -10,6 +10,7 @@ pub mod auth;
 pub mod config;
 pub mod embeddings;
 pub mod error;
+pub mod github;
 pub mod imports;
 pub mod jobs;
 pub mod labeling;
@@ -21,6 +22,7 @@ pub mod quarantine;
 pub mod recommend;
 pub mod scopes;
 pub mod state;
+pub mod text;
 pub mod tls;
 pub mod triage;
 pub mod visual;
@@ -37,6 +39,8 @@ mod embeddings_tests;
 mod eval;
 #[cfg(test)]
 mod evidence_tests;
+#[cfg(test)]
+mod github_webhook_tests;
 #[cfg(test)]
 mod labeling_tests;
 #[cfg(test)]

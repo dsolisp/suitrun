@@ -615,6 +615,18 @@ async fn role_permission_matrix(pool: PgPool) {
     let report_get = format!("/projects/{}/reports/summary", s.project_id);
     let compare_path = format!("/runs/{}/compare?base={}", s.run_id, s.run_id);
     let admin_users = "/admin/users".to_string();
+    let webhooks_get = format!("/projects/{}/webhooks", s.project_id);
+    // Minimal cluster so defects/github hits CasesEdit before config checks.
+    let cluster_id = attach_cluster(
+        &pool,
+        &s.run_id,
+        &s.project_id,
+        &s.case_id,
+        &s.test_id,
+        false,
+    )
+    .await;
+    let github_defect = format!("/clusters/{cluster_id}/defects/github");
 
     // role, method, path, body, want
     let rows: &[(&str, &str, &str, Option<&Value>, StatusCode)] = &[
@@ -706,6 +718,40 @@ async fn role_permission_matrix(pool: PgPool) {
         ("lead", "GET", &admin_users, None, StatusCode::FORBIDDEN),
         ("tester", "GET", &admin_users, None, StatusCode::FORBIDDEN),
         ("viewer", "GET", &admin_users, None, StatusCode::FORBIDDEN),
+        // integrations.manage: admin + lead
+        ("admin", "GET", &webhooks_get, None, StatusCode::OK),
+        ("lead", "GET", &webhooks_get, None, StatusCode::OK),
+        ("tester", "GET", &webhooks_get, None, StatusCode::FORBIDDEN),
+        ("viewer", "GET", &webhooks_get, None, StatusCode::FORBIDDEN),
+        // cases.edit: admin/lead reach BadRequest (token unset); tester/viewer 403
+        (
+            "admin",
+            "POST",
+            &github_defect,
+            None,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "lead",
+            "POST",
+            &github_defect,
+            None,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "tester",
+            "POST",
+            &github_defect,
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "viewer",
+            "POST",
+            &github_defect,
+            None,
+            StatusCode::FORBIDDEN,
+        ),
     ];
 
     for (role, method, path, body, want) in rows {
@@ -842,7 +888,7 @@ async fn attach_cluster(
     case_id: &str,
     test_id: &str,
     flaky: bool,
-) {
+) -> Uuid {
     let run = Uuid::parse_str(run_id).unwrap();
     let project = Uuid::parse_str(project_id).unwrap();
     let case = Uuid::parse_str(case_id).unwrap();
@@ -883,6 +929,7 @@ async fn attach_cluster(
         .execute(pool)
         .await
         .unwrap();
+    cluster_id
 }
 
 #[sqlx::test(migrations = "./migrations")]

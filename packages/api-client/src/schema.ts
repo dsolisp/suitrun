@@ -64,6 +64,9 @@ export interface paths {
   "/api/v1/clusters/{id}/defects": {
     post: operations["create_cluster_defect"];
   };
+  "/api/v1/clusters/{id}/defects/github": {
+    post: operations["create_cluster_defect_github"];
+  };
   "/api/v1/clusters/{id}/override": {
     post: operations["override_cluster_label"];
   };
@@ -89,6 +92,9 @@ export interface paths {
   };
   "/api/v1/imports/testrail-csv": {
     post: operations["import_testrail_csv"];
+  };
+  "/api/v1/integrations/github": {
+    get: operations["github_status"];
   };
   "/api/v1/integrations/oidc": {
     get: operations["oidc_status"];
@@ -668,6 +674,8 @@ export interface components {
     };
     CreateWebhook: {
       events?: string[];
+      /** @description `json` (default), `slack`, or `discord`. */
+      format?: string;
       is_active?: boolean;
       secret?: string;
       url: string;
@@ -738,6 +746,10 @@ export interface components {
       parent_id?: string | null;
       /** Format: uuid */
       project_id: string;
+    };
+    /** @description Whether one-click GitHub issues are available (token present). Never returns the token. */
+    GithubStatus: {
+      enabled: boolean;
     };
     /**
      * @description System roles assignable via admin PATCH (OpenAPI enum → web schema).
@@ -1068,6 +1080,8 @@ export interface components {
           /** Format: date-time */
           created_at?: string | null;
           description: string;
+          /** @description `owner/name` for one-click GitHub issues; empty disables the UI button. */
+          github_repo: string;
           /** Format: uuid */
           id: string;
           key: string;
@@ -1196,6 +1210,8 @@ export interface components {
           /** Format: date-time */
           created_at: string;
           events: string[];
+          /** @description `json` (default), `slack`, or `discord`. */
+          format: string;
           /** Format: uuid */
           id: string;
           is_active: boolean;
@@ -1237,6 +1253,8 @@ export interface components {
       /** Format: date-time */
       created_at?: string | null;
       description: string;
+      /** @description `owner/name` for one-click GitHub issues; empty disables the UI button. */
+      github_repo: string;
       /** Format: uuid */
       id: string;
       key: string;
@@ -1539,6 +1557,7 @@ export interface components {
     UpdateProject: {
       defect_url_template?: string | null;
       description?: string | null;
+      github_repo?: string | null;
       name?: string | null;
       quarantine_policy_enabled?: boolean | null;
     };
@@ -1547,6 +1566,17 @@ export interface components {
       description?: string | null;
       name?: string | null;
       status?: string | null;
+    };
+    UpdateWebhook: {
+      /** @description When omitted, the existing events list is preserved. */
+      events?: string[] | null;
+      /** @description When omitted, the existing format is preserved. */
+      format?: string | null;
+      /** @description When omitted, the existing active flag is preserved. */
+      is_active?: boolean | null;
+      /** @description When omitted, the existing secret is preserved. */
+      secret?: string | null;
+      url: string;
     };
     VisualTriage: {
       /** Format: double */
@@ -1564,6 +1594,8 @@ export interface components {
       /** Format: date-time */
       created_at: string;
       events: string[];
+      /** @description `json` (default), `slack`, or `discord`. */
+      format: string;
       /** Format: uuid */
       id: string;
       is_active: boolean;
@@ -1571,6 +1603,7 @@ export interface components {
     };
     WebhookCreated: {
       events: string[];
+      format: string;
       /** Format: uuid */
       id: string;
       url: string;
@@ -2041,6 +2074,40 @@ export interface operations {
       };
     };
   };
+  create_cluster_defect_github: {
+    parameters: {
+      path: {
+        /** @description Cluster id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description GitHub issue created and recorded */
+      201: {
+        content: {
+          "application/json": components["schemas"]["ClusterDefect"];
+        };
+      };
+      /** @description GitHub integration not configured */
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Defect already exists */
+      409: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
   override_cluster_label: {
     parameters: {
       path: {
@@ -2241,6 +2308,16 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["ImportResult"];
+        };
+      };
+    };
+  };
+  github_status: {
+    responses: {
+      /** @description GitHub integration status */
+      200: {
+        content: {
+          "application/json": components["schemas"]["GithubStatus"];
         };
       };
     };
@@ -3313,7 +3390,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["CreateWebhook"];
+        "application/json": components["schemas"]["UpdateWebhook"];
       };
     };
     responses: {

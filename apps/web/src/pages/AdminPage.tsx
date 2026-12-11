@@ -2,13 +2,20 @@ import { useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { Schemas } from '@suitrun/api-client'
-import { ApiError } from '@/api/client'
-import { useOidcStatus, usePatchUser, useUsers } from '@/api/queries'
+import {
+  useGithubStatus,
+  useOidcStatus,
+  usePatchUser,
+  useUsers,
+} from '@/api/queries'
+import { WebhooksSection } from '@/components/admin/WebhooksSection'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { serverErrorDetail } from '@/lib/api-error'
 import { useAuth } from '@/lib/auth'
+import { useProject } from '@/lib/project'
 
 type GlobalRole = Schemas['GlobalRole']
 
@@ -21,23 +28,18 @@ const ROLE_SET = {
 
 const ROLES = Object.keys(ROLE_SET) as GlobalRole[]
 
-function serverErrorDetail(err: unknown, fallback: string): string {
-  if (err instanceof ApiError && err.body && typeof err.body === 'object') {
-    const detail = (err.body as { detail?: unknown }).detail
-    if (typeof detail === 'string' && detail.trim()) return detail
-  }
-  return fallback
-}
-
 export function AdminPage() {
   const { t } = useTranslation()
   const { user: me } = useAuth()
+  const { projectId } = useProject()
   const [tab, setTab] = useState('users')
   const usersQuery = useUsers()
   const oidcQuery = useOidcStatus()
+  const githubQuery = useGithubStatus()
   const patchUser = usePatchUser()
   const users = usersQuery.data?.items ?? []
   const oidcEnabled = Boolean(oidcQuery.data?.enabled)
+  const githubEnabled = Boolean(githubQuery.data?.enabled)
 
   return (
     <div className="space-y-4 p-4">
@@ -133,7 +135,7 @@ export function AdminPage() {
           <p className="text-sm text-fg-muted">{t('common.empty')}</p>
         </TabsContent>
 
-        <TabsContent value="integrations" className="mt-3 space-y-4">
+        <TabsContent value="integrations" className="mt-3 space-y-6">
           <section className="space-y-2">
             <h2 className="text-sm font-semibold">SSO / IdP</h2>
             <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
@@ -142,7 +144,7 @@ export function AdminPage() {
                 <div className="text-xs uppercase text-fg-muted">oidc</div>
               </div>
               <Badge variant={oidcEnabled ? 'accent' : 'default'}>
-                {oidcEnabled ? 'enabled' : 'disabled'}
+                {oidcEnabled ? t('admin.enabled') : t('admin.disabled')}
               </Badge>
             </div>
             <div className="flex flex-wrap gap-3 pt-1">
@@ -166,6 +168,23 @@ export function AdminPage() {
               </a>
             </div>
           </section>
+
+          <section className="space-y-2">
+            <h2 className="text-sm font-semibold">{t('admin.github')}</h2>
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+              <div className="text-sm text-fg-muted">
+                {githubEnabled
+                  ? t('admin.githubEnabled')
+                  : t('admin.githubDisabled')}
+              </div>
+              <Badge variant={githubEnabled ? 'accent' : 'default'}>
+                {githubEnabled ? t('admin.enabled') : t('admin.disabled')}
+              </Badge>
+            </div>
+            <p className="text-xs text-fg-muted">{t('admin.githubRepoHint')}</p>
+          </section>
+
+          {projectId ? <WebhooksSection projectId={projectId} /> : null}
         </TabsContent>
       </Tabs>
     </div>

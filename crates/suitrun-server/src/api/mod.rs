@@ -330,6 +330,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/clusters/{id}/similar",
         "/clusters/{id}/override",
         "/clusters/{id}/defects",
+        "/clusters/{id}/defects/github",
         "/clusters/{id}/quarantine",
         "/tests/{id}/results",
         "/runs/{id}/results/bulk",
@@ -360,6 +361,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/imports/testlink-xml",
         "/imports/testrail-csv",
         "/integrations/oidc",
+        "/integrations/github",
         "/ai/draft-case",
         "/projects/{project_id}/recommend",
     ]
@@ -433,6 +435,10 @@ fn routes() -> Router<AppState> {
             post(runs::override_cluster_label),
         )
         .route("/clusters/{id}/defects", post(runs::create_cluster_defect))
+        .route(
+            "/clusters/{id}/defects/github",
+            post(runs::create_cluster_defect_github),
+        )
         .route(
             "/clusters/{id}/quarantine",
             post(runs::create_cluster_quarantine),
@@ -511,6 +517,7 @@ fn routes() -> Router<AppState> {
         .route("/imports/testlink-xml", post(admin::import_testlink_xml))
         .route("/imports/testrail-csv", post(admin::import_testrail_csv))
         .route("/integrations/oidc", get(admin::oidc_status))
+        .route("/integrations/github", get(admin::github_status))
         .route("/ai/draft-case", post(admin::ai_draft_case))
         .route(
             "/projects/{project_id}/recommend",

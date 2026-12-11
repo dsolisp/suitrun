@@ -35,6 +35,8 @@ export const keys = {
   requirement: (id: string) => ['requirement', id] as const,
   users: ['users'] as const,
   oidc: ['integrations', 'oidc'] as const,
+  github: ['integrations', 'github'] as const,
+  webhooks: (projectId: string) => ['webhooks', projectId] as const,
 }
 
 export function useProjects() {
@@ -223,6 +225,12 @@ export function useCreateClusterDefect(runId: string) {
   )
 }
 
+export function useCreateClusterGithubIssue(runId: string) {
+  return useClusterMutation<null>(runId, ({ clusterId }) =>
+    api.createClusterGithubIssue(clusterId),
+  )
+}
+
 export function useSuggestQuarantine(runId: string) {
   return useClusterMutation<Schemas['CreateClusterQuarantine']>(
     runId,
@@ -407,6 +415,43 @@ export function useOidcStatus() {
         issuer?: string | null
         client_id?: string | null
       }
+    },
+  })
+}
+
+export function useGithubStatus() {
+  return useQuery({
+    queryKey: keys.github,
+    queryFn: () => api.githubStatus(),
+  })
+}
+
+export function useUpdateProject(projectId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: Schemas['UpdateProject']) =>
+      api.updateProject(projectId, body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.projects })
+    },
+  })
+}
+
+export function useWebhooks(projectId: string) {
+  return useQuery({
+    queryKey: keys.webhooks(projectId),
+    queryFn: () => api.listWebhooks(projectId, PAGE),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useCreateWebhook(projectId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: Schemas['CreateWebhook']) =>
+      api.createWebhook(projectId, body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.webhooks(projectId) })
     },
   })
 }

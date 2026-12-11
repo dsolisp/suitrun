@@ -83,7 +83,7 @@ Inputs, outputs, and the CLI path: [`docs/ci-integration.md`](docs/ci-integratio
 - **MCP for agents** — Streamable HTTP tools for lookup, result ingest, and draft triage suggestions (Cursor / Claude). [MCP](docs/mcp.md) · [agent skills](docs/agents/)
 - **AI draft-case** — Ask the same OpenAI-compatible endpoint for a draft title, summary, and steps; the API never writes a case until a human saves it. [Draft case](docs/draft-case.md)
 - **PR test selection** — Rank cases for a list of changed files (report only). It never skips or fails CI jobs. [PR test selection](docs/pr-test-selection.md)
-- **Integrations** — Scoped API tokens, HMAC webhooks, and TestLink / TestRail importers for wiring Suitrun into the rest of the toolchain. [CI integration](docs/ci-integration.md) · [Import formats](docs/import-formats.md)
+- **Integrations** — Scoped API tokens, HMAC webhooks (JSON / Slack / Discord), and TestLink / TestRail importers for wiring Suitrun into the rest of the toolchain. [CI integration](docs/ci-integration.md) · [Webhooks](docs/webhooks.md) · [Import formats](docs/import-formats.md)
 
 ## Screenshots
 

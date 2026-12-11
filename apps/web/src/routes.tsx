@@ -165,6 +165,9 @@ const executionRoute = createRoute({
 const triageRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/runs/$runId/triage',
+  validateSearch: (search: Record<string, unknown>) => ({
+    cluster: typeof search.cluster === 'string' ? search.cluster : undefined,
+  }),
   component: TriagePage,
 })
 

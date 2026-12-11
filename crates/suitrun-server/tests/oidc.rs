@@ -270,6 +270,7 @@ fn suitrun_config(issuer: &str, public_url: &str, attach: std::path::PathBuf) ->
         oidc_allowed_domains: vec![],
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
+        github_token: None,
         ai: Default::default(),
     }
 }

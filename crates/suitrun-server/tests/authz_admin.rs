@@ -527,6 +527,7 @@ fn methods_and_body(
             "POST",
             Some(json!({"url": "https://example.com/d", "title": "d"})),
         )],
+        "/clusters/{id}/defects/github" => vec![("POST", None)],
         "/clusters/{id}/quarantine" => vec![(
             "POST",
             Some(json!({
@@ -704,6 +705,15 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
                     None,
                 )
                 .await;
+            continue;
+        }
+
+        if *tmpl == "/integrations/github" {
+            // Instance-wide status (no project id); any authenticated principal may read it.
+            let body = probe
+                .expect_bound_filtered_ok(tmpl, "GET", "/integrations/github", None)
+                .await;
+            assert!(body.get("enabled").is_some(), "{body}");
             continue;
         }
 

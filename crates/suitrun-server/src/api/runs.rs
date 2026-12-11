@@ -819,6 +819,58 @@ pub async fn suggest_defect(
     Ok(suggestion)
 }
 
+struct NewDefect<'a> {
+    cluster_id: Uuid,
+    project_id: Uuid,
+    actor_id: Uuid,
+    url: &'a str,
+    title: &'a str,
+    audit_action: &'a str,
+    meta: Value,
+}
+
+async fn insert_cluster_defect(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    d: NewDefect<'_>,
+) -> AppResult<ClusterDefect> {
+    let inserted = sqlx::query_as::<_, ClusterDefect>(
+        r#"
+        INSERT INTO result_defects (cluster_id, url, title, created_by)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (cluster_id) DO NOTHING
+        RETURNING id, cluster_id, url, title, created_by, created_at
+        "#,
+    )
+    .bind(d.cluster_id)
+    .bind(d.url)
+    .bind(d.title)
+    .bind(d.actor_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(defect) = inserted else {
+        return Err(AppError::Conflict(
+            "a defect already exists for this cluster".into(),
+        ));
+    };
+    let mut payload = d.meta;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("defect_id".into(), json!(defect.id));
+        obj.insert("url".into(), json!(defect.url));
+        obj.insert("title".into(), json!(defect.title));
+    }
+    crate::audit::insert_event(
+        &mut **tx,
+        Some(d.actor_id),
+        d.audit_action,
+        "cluster",
+        d.cluster_id,
+        Some(d.project_id),
+        payload,
+    )
+    .await?;
+    Ok(defect)
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/clusters/{id}/defects",
@@ -841,37 +893,152 @@ pub(crate) async fn create_cluster_defect(
     let project_id = user.require_owned(&state.db, Owned::Cluster, id).await?;
     let url = defect_url(&body.url)?;
     let mut tx = state.db.begin().await?;
-    let inserted = sqlx::query_as::<_, ClusterDefect>(
+    let defect = insert_cluster_defect(
+        &mut tx,
+        NewDefect {
+            cluster_id: id,
+            project_id,
+            actor_id: user.id,
+            url,
+            title: body.title.trim(),
+            audit_action: labeling::DEFECT_CREATE_ACTION,
+            meta: json!({}),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(defect)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/clusters/{id}/defects/github",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Cluster id")),
+    responses(
+        (status = 201, description = "GitHub issue created and recorded", body = ClusterDefect),
+        (status = 400, description = "GitHub integration not configured", body = crate::error::ErrorBody),
+        (status = 404, description = "Not found", body = crate::error::ErrorBody),
+        (status = 409, description = "Defect already exists", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn create_cluster_defect_github(
+    State(state): State<AppState>,
+    user: CasesEdit,
+    Path(id): Path<Uuid>,
+) -> AppResult<(StatusCode, Json<ClusterDefect>)> {
+    let project_id = user.require_owned(&state.db, Owned::Cluster, id).await?;
+    let Some(token) = state.config.github_token.as_deref() else {
+        return Err(AppError::BadRequest(
+            "GitHub integration is not configured (set SUITRUN_GITHUB_TOKEN)".into(),
+        ));
+    };
+    let github_repo: String = sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
+        .bind(project_id)
+        .fetch_one(&state.db)
+        .await?;
+    let (owner, repo) = crate::github::parse_repo(&github_repo)?;
+
+    // Hold the cluster row across the duplicate check, outbound GitHub call, and
+    // defect insert so concurrent clicks serialize (#112 exactly-one).
+    let mut tx = state.db.begin().await?;
+
+    #[derive(sqlx::FromRow)]
+    struct ClusterBits {
+        run_id: Uuid,
+        signature: String,
+        representative_text: String,
+        flake_stats: sqlx::types::Json<Value>,
+    }
+    let cluster = sqlx::query_as::<_, ClusterBits>(
         r#"
-        INSERT INTO result_defects (cluster_id, url, title, created_by)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (cluster_id) DO NOTHING
-        RETURNING id, cluster_id, url, title, created_by, created_at
+        SELECT run_id, signature, representative_text, flake_stats
+        FROM result_clusters WHERE id = $1
+        FOR UPDATE
         "#,
     )
     .bind(id)
-    .bind(url)
-    .bind(body.title.trim())
-    .bind(user.id)
     .fetch_optional(&mut *tx)
-    .await?;
-    let Some(defect) = inserted else {
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM result_defects WHERE cluster_id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if existing.is_some() {
         return Err(AppError::Conflict(
             "a defect already exists for this cluster".into(),
         ));
+    }
+
+    let case_key_total: i64 = sqlx::query_scalar(
+        r#"
+        SELECT count(DISTINCT c.external_key)
+        FROM result_cluster_members m
+        JOIN results r ON r.id = m.result_id
+        JOIN tests t ON t.id = r.test_id
+        JOIN cases c ON c.id = t.case_id
+        WHERE m.cluster_id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let case_keys: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT c.external_key
+        FROM result_cluster_members m
+        JOIN results r ON r.id = m.result_id
+        JOIN tests t ON t.id = r.test_id
+        JOIN cases c ON c.id = t.case_id
+        WHERE m.cluster_id = $1
+        ORDER BY c.external_key
+        LIMIT $2
+        "#,
+    )
+    .bind(id)
+    .bind(crate::github::MAX_CASES as i64)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let title = {
+        let sig = cluster.signature.trim();
+        let short = if sig.chars().count() > 72 {
+            let t: String = sig.chars().take(71).collect();
+            format!("{t}…")
+        } else {
+            sig.to_string()
+        };
+        format!("Suitrun failure: {short}")
     };
-    crate::audit::insert_event(
-        &mut *tx,
-        Some(user.id),
-        labeling::DEFECT_CREATE_ACTION,
-        "cluster",
+    let body = crate::github::issue_markdown(
+        cluster.run_id,
         id,
-        Some(project_id),
-        json!({
-            "defect_id": defect.id,
-            "url": defect.url,
-            "title": defect.title,
-        }),
+        state.config.public_url.as_deref(),
+        &cluster.representative_text,
+        &case_keys,
+        case_key_total as usize,
+        &cluster.flake_stats.0,
+    );
+    let issue =
+        crate::github::create_issue(&state.github_api_base, token, &owner, &repo, &title, &body)
+            .await?;
+
+    let defect = insert_cluster_defect(
+        &mut tx,
+        NewDefect {
+            cluster_id: id,
+            project_id,
+            actor_id: user.id,
+            url: &issue.html_url,
+            title: &issue.title,
+            audit_action: labeling::DEFECT_GITHUB_ACTION,
+            meta: json!({ "github_number": issue.number }),
+        },
     )
     .await?;
     tx.commit().await?;

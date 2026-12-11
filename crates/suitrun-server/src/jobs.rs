@@ -68,6 +68,7 @@ pub struct WorkerClients {
     pub http: reqwest::Client,
     pub ai: AiConfig,
     pub attachment_dir: PathBuf,
+    pub public_url: Option<String>,
 }
 
 impl WorkerClients {
@@ -76,6 +77,7 @@ impl WorkerClients {
             http: state.http.clone(),
             ai: state.config.ai.clone(),
             attachment_dir: state.config.attachment_dir.clone(),
+            public_url: state.config.public_url.clone(),
         }
     }
 
@@ -85,6 +87,7 @@ impl WorkerClients {
             http,
             ai: AiConfig::default(),
             attachment_dir,
+            public_url: Some("http://suitrun.test".into()),
         }
     }
 }
@@ -365,6 +368,16 @@ async fn triage_handler(ctx: JobContext) -> Result<(), JobError> {
     let TriagePayload { run_id } = serde_json::from_value(ctx.payload)
         .map_err(|e| JobError::permanent(format!("triage payload: {e}")))?;
     crate::triage::triage_run(&ctx.pool, run_id).await?;
+    // Emit after clustering so the payload can include cluster counts. AI side
+    // effects below must not gate or duplicate this event.
+    // Best-effort: clustering already committed; a failed enqueue must not undo
+    // triage. Delivery is at-least-once only when enqueue succeeds — see docs/webhooks.md.
+    if let Err(e) =
+        crate::webhooks::enqueue_run_triaged(&ctx.pool, ctx.clients.public_url.as_deref(), run_id)
+            .await
+    {
+        tracing::error!(error = %e, %run_id, "failed to enqueue run.triaged webhook");
+    }
     // Embeddings + labels are optional AI side effects; never fail the triage job.
     crate::embeddings::embed_run(&ctx.pool, &ctx.clients.http, &ctx.clients.ai, run_id).await;
     crate::labeling::label_run(&ctx.pool, &ctx.clients.http, &ctx.clients.ai, run_id).await;
@@ -986,6 +999,7 @@ mod tests {
             oidc_allowed_domains: vec![],
             bootstrap_admin_email: "admin@suitrun.local".into(),
             bootstrap_admin_password: "adminadmin".into(),
+            github_token: None,
             ai: Default::default(),
         }
     }

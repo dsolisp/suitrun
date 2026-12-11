@@ -28,6 +28,7 @@ fn test_config(dir: &Path) -> Config {
         oidc_allowed_domains: vec![],
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
+        github_token: None,
         ai: Default::default(),
     }
 }
@@ -201,6 +202,7 @@ db_test!(result_evidence_round_trip, |pool, dir| {
             20260101000016,
             20260101000017,
             20260101000018,
+            20260101000019,
         ]
     );
 

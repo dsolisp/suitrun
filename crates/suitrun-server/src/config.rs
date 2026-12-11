@@ -103,6 +103,8 @@ pub struct Config {
     pub oidc_allowed_domains: Vec<String>,
     pub bootstrap_admin_email: String,
     pub bootstrap_admin_password: String,
+    /// GitHub personal access / app token for one-click issues. Never returned by the API.
+    pub github_token: Option<String>,
     pub ai: AiConfig,
 }
 
@@ -128,12 +130,18 @@ impl Config {
                 .unwrap_or_else(|_| "admin@suitrun.local".into()),
             bootstrap_admin_password: std::env::var("SUITRUN_ADMIN_PASSWORD")
                 .unwrap_or_else(|_| DEFAULT_ADMIN_PASSWORD.into()),
+            github_token: env_nonempty("SUITRUN_GITHUB_TOKEN"),
             ai: AiConfig::from_env(),
         }
     }
 
     pub fn oidc_enabled(&self) -> bool {
         self.oidc_issuer.is_some() && self.oidc_client_id.is_some() && self.public_url.is_some()
+    }
+
+    /// True when a GitHub token is configured (repo is still per-project).
+    pub fn github_issues_enabled(&self) -> bool {
+        self.github_token.is_some()
     }
 
     /// True when allowlist is empty or `email`'s domain matches (case-insensitive).

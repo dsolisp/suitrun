@@ -1,6 +1,6 @@
 use super::prelude::*;
 use crate::auth::{CasesView, IntegrationsManage, ReportsView};
-use crate::webhooks::{ping_webhook, validate_webhook_url};
+use crate::webhooks::{ping_webhook, validate_webhook_format, validate_webhook_url};
 use chrono::{DateTime, Utc};
 
 #[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -25,6 +25,8 @@ pub struct Webhook {
     pub id: Uuid,
     pub url: String,
     pub events: Vec<String>,
+    /// `json` (default), `slack`, or `discord`.
+    pub format: String,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
 }
@@ -34,6 +36,7 @@ pub struct WebhookCreated {
     pub id: Uuid,
     pub url: String,
     pub events: Vec<String>,
+    pub format: String,
 }
 
 fn by_status_map(rows: Vec<StatusCount>) -> Value {
@@ -437,12 +440,19 @@ pub struct CreateWebhook {
     pub secret: String,
     #[serde(default)]
     pub events: Vec<String>,
+    /// `json` (default), `slack`, or `discord`.
+    #[serde(default = "default_webhook_format")]
+    pub format: String,
     #[serde(default = "default_true")]
     pub is_active: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_webhook_format() -> String {
+    "json".into()
 }
 
 #[utoipa::path(get, path = "/api/v1/projects/{project_id}/webhooks", tag = "webhooks", security(("bearer" = [])), params(("project_id" = Uuid, Path), ListQuery),
@@ -457,7 +467,7 @@ pub(crate) async fn list_webhooks(
     Ok(Json(
         list_scoped_page(
             &state.db,
-            r#"SELECT id, url, events, is_active, created_at FROM webhooks WHERE project_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3"#,
+            r#"SELECT id, url, events, format, is_active, created_at FROM webhooks WHERE project_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3"#,
             "SELECT count(*) FROM webhooks WHERE project_id = $1",
             project_id,
             q,
@@ -476,37 +486,68 @@ pub(crate) async fn create_webhook(
 ) -> AppResult<(StatusCode, Json<WebhookCreated>)> {
     user.require_project(project_id)?;
     validate_webhook_url(&body.url)?;
+    let format = validate_webhook_format(&body.format)?;
     let row = sqlx::query_as(
-        r#"INSERT INTO webhooks (project_id, url, secret, events, is_active) VALUES ($1, $2, $3, $4, $5) RETURNING id, url, events"#,
+        r#"INSERT INTO webhooks (project_id, url, secret, events, format, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, url, events, format"#,
     )
     .bind(project_id)
     .bind(&body.url)
     .bind(&body.secret)
     .bind(&body.events)
+    .bind(format)
     .bind(body.is_active)
     .fetch_one(&state.db)
     .await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-#[utoipa::path(put, path = "/api/v1/webhooks/{id}", tag = "webhooks", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreateWebhook,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct UpdateWebhook {
+    pub url: String,
+    /// When omitted, the existing secret is preserved.
+    #[serde(default)]
+    pub secret: Option<String>,
+    /// When omitted, the existing events list is preserved.
+    #[serde(default)]
+    pub events: Option<Vec<String>>,
+    /// When omitted, the existing format is preserved.
+    #[serde(default)]
+    pub format: Option<String>,
+    /// When omitted, the existing active flag is preserved.
+    #[serde(default)]
+    pub is_active: Option<bool>,
+}
+
+#[utoipa::path(put, path = "/api/v1/webhooks/{id}", tag = "webhooks", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateWebhook,
     responses((status = 200, description = "Updated", body = IdUpdated)))]
 pub(crate) async fn update_webhook(
     State(state): State<AppState>,
     user: IntegrationsManage,
     Path(id): Path<Uuid>,
-    Json(body): Json<CreateWebhook>,
+    Json(body): Json<UpdateWebhook>,
 ) -> AppResult<Json<IdUpdated>> {
     user.require_owned(&state.db, Owned::Webhook, id).await?;
     validate_webhook_url(&body.url)?;
+    let format = match body.format.as_deref() {
+        None => None,
+        Some(raw) => Some(validate_webhook_format(raw)?),
+    };
     ensure_affected(
         sqlx::query(
-            r#"UPDATE webhooks SET url = $2, secret = $3, events = $4, is_active = $5 WHERE id = $1"#,
+            r#"UPDATE webhooks SET
+                url = $2,
+                secret = COALESCE($3, secret),
+                events = COALESCE($4, events),
+                format = COALESCE($5, format),
+                is_active = COALESCE($6, is_active)
+             WHERE id = $1"#,
         )
         .bind(id)
         .bind(&body.url)
-        .bind(&body.secret)
-        .bind(&body.events)
+        .bind(body.secret.as_deref())
+        .bind(body.events.as_ref())
+        .bind(format)
         .bind(body.is_active)
         .execute(&state.db)
         .await?

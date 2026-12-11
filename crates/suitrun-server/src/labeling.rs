@@ -19,6 +19,7 @@ pub const LABEL_MODEL_ACTION: &str = "triage.label.model";
 pub const LABEL_OVERRIDE_ACTION: &str = "triage.label.override";
 pub const LABEL_SUGGEST_ACTION: &str = "triage.label.suggest";
 pub const DEFECT_CREATE_ACTION: &str = "triage.defect.create";
+pub const DEFECT_GITHUB_ACTION: &str = "triage.defect.github";
 pub const DEFECT_SUGGEST_ACTION: &str = "triage.defect.suggest";
 pub const QUARANTINE_SUGGEST_ACTION: &str = "triage.quarantine.suggest";
 /// Model id stored on MCP/agent draft label rows (`shadow=true`).

@@ -1,13 +1,19 @@
 import { useTranslation } from 'react-i18next'
 import { api } from '@/api/client'
-import { useCluster, useSimilarClusters } from '@/api/queries'
+import {
+  useCluster,
+  useGithubStatus,
+  useSimilarClusters,
+} from '@/api/queries'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CreateDefectAction } from '@/components/triage/CreateDefectAction'
+import { CreateGithubIssueAction } from '@/components/triage/CreateGithubIssueAction'
 import { OverrideLabelAction } from '@/components/triage/OverrideLabelAction'
 import { SuggestQuarantineAction } from '@/components/triage/SuggestQuarantineAction'
 import { VisualEvidence } from '@/components/triage/VisualEvidence'
 import { labelCaption } from '@/components/triage/labels'
+import { useProject } from '@/lib/project'
 
 type Props = {
   runId: string
@@ -30,6 +36,8 @@ async function downloadArtifact(
 
 export function ClusterDetailPanel({ runId, clusterId }: Props) {
   const { t } = useTranslation()
+  const { project } = useProject()
+  const githubQuery = useGithubStatus()
   const detailQuery = useCluster(clusterId)
   const similarQuery = useSimilarClusters(clusterId)
   const detail = detailQuery.data
@@ -43,6 +51,9 @@ export function ClusterDetailPanel({ runId, clusterId }: Props) {
     similarQuery.data && !similarQuery.data.disabled
       ? similarQuery.data.items
       : []
+  const githubEnabled =
+    Boolean(githubQuery.data?.enabled) &&
+    Boolean(project?.github_repo?.trim())
 
   return (
     <div className="space-y-4">
@@ -69,6 +80,13 @@ export function ClusterDetailPanel({ runId, clusterId }: Props) {
             clusterId={clusterId}
             disabled={Boolean(detail.defect)}
           />
+          {githubEnabled ? (
+            <CreateGithubIssueAction
+              runId={runId}
+              clusterId={clusterId}
+              disabled={Boolean(detail.defect)}
+            />
+          ) : null}
           <SuggestQuarantineAction runId={runId} clusterId={clusterId} />
         </div>
       </div>
