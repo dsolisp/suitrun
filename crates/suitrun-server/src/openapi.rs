@@ -130,6 +130,8 @@ use suitrun_api_types::{
         crate::api::admin::GlobalRole,
         crate::api::admin::PatchUser,
         crate::api::admin::AdminUser,
+        crate::api::admin::GithubStatus,
+        crate::api::reports::UpdateWebhook,
     )),
     tags(
         (name = "health", description = "Liveness"),

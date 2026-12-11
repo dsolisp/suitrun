@@ -15,6 +15,7 @@ type User = {
   email: string
   displayName: string
   role?: string
+  permissions: string[]
 }
 
 type AuthContextValue = {
@@ -35,7 +36,15 @@ function mapUser(raw: Schemas['AuthUser']): User {
     email: raw.email,
     displayName: raw.display_name,
     role: raw.global_role,
+    permissions: raw.permissions ?? [],
   }
+}
+
+export function userCan(user: User | null, permission: string): boolean {
+  if (!user) return false
+  return (
+    user.permissions.includes(permission) || user.permissions.includes('admin')
+  )
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {

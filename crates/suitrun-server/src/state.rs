@@ -7,12 +7,18 @@ use uuid::Uuid;
 
 use crate::config::Config;
 
+/// Fixed production GitHub REST API base. Not configurable from env (SSRF).
+pub const GITHUB_API_BASE: &str = "https://api.github.com";
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
     pub config: Arc<Config>,
     pub run_events: broadcast::Sender<RunEvent>,
     pub http: reqwest::Client,
+    /// GitHub REST API base (no trailing slash). Production is always
+    /// [`GITHUB_API_BASE`]; tests may override via [`AppState::with_github_api_base`].
+    pub github_api_base: String,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -45,6 +51,14 @@ impl AppState {
             config: Arc::new(config),
             run_events,
             http: http_client(),
+            github_api_base: GITHUB_API_BASE.into(),
         }
+    }
+
+    /// Test-only seam to point GitHub issue create at a mock listener.
+    #[cfg(test)]
+    pub fn with_github_api_base(mut self, base: impl Into<String>) -> Self {
+        self.github_api_base = base.into().trim_end_matches('/').to_string();
+        self
     }
 }

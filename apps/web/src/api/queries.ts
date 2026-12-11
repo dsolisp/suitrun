@@ -226,15 +226,9 @@ export function useCreateClusterDefect(runId: string) {
 }
 
 export function useCreateClusterGithubIssue(runId: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (input: { clusterId: string }) =>
-      api.createClusterGithubIssue(input.clusterId),
-    onSuccess: (_data, input) => {
-      void qc.invalidateQueries({ queryKey: keys.cluster(input.clusterId) })
-      void qc.invalidateQueries({ queryKey: keys.runClusters(runId) })
-    },
-  })
+  return useClusterMutation<null>(runId, ({ clusterId }) =>
+    api.createClusterGithubIssue(clusterId),
+  )
 }
 
 export function useSuggestQuarantine(runId: string) {
@@ -428,10 +422,7 @@ export function useOidcStatus() {
 export function useGithubStatus() {
   return useQuery({
     queryKey: keys.github,
-    queryFn: async () => {
-      const raw = await api.githubStatus()
-      return (raw ?? { enabled: false }) as { enabled?: boolean }
-    },
+    queryFn: () => api.githubStatus(),
   })
 }
 

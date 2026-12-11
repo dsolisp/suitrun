@@ -356,11 +356,25 @@ pub(crate) async fn oidc_status(State(state): State<AppState>) -> Json<Value> {
 }
 
 /// Whether one-click GitHub issues are available (token present). Never returns the token.
-#[utoipa::path(get, path = "/api/v1/integrations/github", tag = "integrations", responses((status = 200, description = "GitHub integration status")))]
-pub(crate) async fn github_status(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({
-        "enabled": state.config.github_issues_enabled(),
-    }))
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct GithubStatus {
+    pub enabled: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/integrations/github",
+    tag = "integrations",
+    security(("bearer" = [])),
+    responses((status = 200, description = "GitHub integration status", body = GithubStatus))
+)]
+pub(crate) async fn github_status(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> Json<GithubStatus> {
+    Json(GithubStatus {
+        enabled: state.config.github_issues_enabled(),
+    })
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]

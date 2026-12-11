@@ -39,7 +39,6 @@ pub fn cfg(dir: &Path, ai: AiConfig) -> Config {
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
         github_token: None,
-        github_api_base: "https://api.github.com".into(),
         ai,
     }
 }
@@ -252,7 +251,10 @@ pub async fn boot(pool: sqlx::PgPool, dir: &Path, ai: AiConfig) -> (AppState, Ro
 }
 
 pub async fn boot_config(pool: sqlx::PgPool, config: Config) -> (AppState, Router, String) {
-    let state = AppState::new(pool, config);
+    boot_app(AppState::new(pool, config)).await
+}
+
+pub async fn boot_app(state: AppState) -> (AppState, Router, String) {
     auth::bootstrap_admin(&state).await.unwrap();
     let app = api::router(state.clone());
     let (_, login) = send(

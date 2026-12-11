@@ -1534,13 +1534,24 @@
         "tags": [
           "integrations"
         ],
-        "summary": "Whether one-click GitHub issues are available (token present). Never returns the token.",
         "operationId": "github_status",
         "responses": {
           "200": {
-            "description": "GitHub integration status"
+            "description": "GitHub integration status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubStatus"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/api/v1/integrations/oidc": {
@@ -4043,7 +4054,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateWebhook"
+                "$ref": "#/components/schemas/UpdateWebhook"
               }
             }
           },
@@ -5840,6 +5851,18 @@
           "project_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "GithubStatus": {
+        "type": "object",
+        "description": "Whether one-click GitHub issues are available (token present). Never returns the token.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
           }
         }
       },
@@ -8642,6 +8665,36 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateWebhook": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When omitted, the existing format is preserved."
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
           }
         }
       },

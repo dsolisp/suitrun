@@ -94,7 +94,6 @@ export interface paths {
     post: operations["import_testrail_csv"];
   };
   "/api/v1/integrations/github": {
-    /** Whether one-click GitHub issues are available (token present). Never returns the token. */
     get: operations["github_status"];
   };
   "/api/v1/integrations/oidc": {
@@ -747,6 +746,10 @@ export interface components {
       parent_id?: string | null;
       /** Format: uuid */
       project_id: string;
+    };
+    /** @description Whether one-click GitHub issues are available (token present). Never returns the token. */
+    GithubStatus: {
+      enabled: boolean;
     };
     /**
      * @description System roles assignable via admin PATCH (OpenAPI enum → web schema).
@@ -1564,6 +1567,14 @@ export interface components {
       name?: string | null;
       status?: string | null;
     };
+    UpdateWebhook: {
+      events?: string[];
+      /** @description When omitted, the existing format is preserved. */
+      format?: string | null;
+      is_active?: boolean;
+      secret?: string;
+      url: string;
+    };
     VisualTriage: {
       /** Format: double */
       diff_ratio: number;
@@ -2298,12 +2309,13 @@ export interface operations {
       };
     };
   };
-  /** Whether one-click GitHub issues are available (token present). Never returns the token. */
   github_status: {
     responses: {
       /** @description GitHub integration status */
       200: {
-        content: never;
+        content: {
+          "application/json": components["schemas"]["GithubStatus"];
+        };
       };
     };
   };
@@ -3375,7 +3387,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["CreateWebhook"];
+        "application/json": components["schemas"]["UpdateWebhook"];
       };
     };
     responses: {

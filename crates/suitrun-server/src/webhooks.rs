@@ -1,4 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -13,6 +14,61 @@ use crate::{
     jobs::{self, job_transition, JobContext, JobError},
     state::{self, AppState},
 };
+
+/// When true, SSRF checks allow private/loopback webhook URLs (tests only).
+static TEST_ALLOW_PRIVATE_WEBHOOKS: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+mod ssrf_test_override {
+    use super::TEST_ALLOW_PRIVATE_WEBHOOKS;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    fn ssrf_test_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    /// RAII guard that lets webhook delivery hit a local mock listener in tests.
+    /// Holds a process-wide lock so parallel tests cannot race the override flag.
+    pub struct AllowPrivateWebhooks {
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl AllowPrivateWebhooks {
+        pub fn enter() -> Self {
+            let guard = ssrf_test_lock().lock().unwrap();
+            TEST_ALLOW_PRIVATE_WEBHOOKS.store(true, Ordering::SeqCst);
+            Self { _guard: guard }
+        }
+    }
+
+    impl Drop for AllowPrivateWebhooks {
+        fn drop(&mut self) {
+            TEST_ALLOW_PRIVATE_WEBHOOKS.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Hold the SSRF test lock without enabling private URLs (negative cases).
+    pub struct DenyPrivateWebhooks {
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl DenyPrivateWebhooks {
+        pub fn enter() -> Self {
+            let guard = ssrf_test_lock().lock().unwrap();
+            TEST_ALLOW_PRIVATE_WEBHOOKS.store(false, Ordering::SeqCst);
+            Self { _guard: guard }
+        }
+    }
+}
+
+#[cfg(test)]
+pub use ssrf_test_override::{AllowPrivateWebhooks, DenyPrivateWebhooks};
+
+fn test_allow_private() -> bool {
+    TEST_ALLOW_PRIVATE_WEBHOOKS.load(Ordering::SeqCst)
+}
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -125,6 +181,9 @@ fn validate_resolved(addrs: &[SocketAddr]) -> Result<(), String> {
     if addrs.is_empty() {
         return Err("webhook host resolved to no addresses".into());
     }
+    if test_allow_private() {
+        return Ok(());
+    }
     for addr in addrs {
         if is_blocked_ip(addr.ip()) {
             return Err(format!(
@@ -144,6 +203,9 @@ fn delivery_http_builder() -> reqwest::ClientBuilder {
 }
 
 fn reject_blocked_host(url: &url::Url) -> Result<(), String> {
+    if test_allow_private() {
+        return Ok(());
+    }
     let Some(host) = url.host() else {
         return Err("webhook url requires a host".into());
     };
@@ -242,6 +304,43 @@ pub fn validate_webhook_format(raw: &str) -> AppResult<&str> {
     }
 }
 
+const SLACK_TEXT_MAX: usize = 3_000;
+const DISCORD_CONTENT_MAX: usize = 2_000;
+
+/// Escape Slack mrkdwn specials so `<!channel>` / `&` cannot inject pings.
+pub fn escape_slack_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Human-readable `by_status` (deterministic key order), e.g. `2 failed, 10 passed`.
+pub fn format_by_status(by_status: &Value) -> String {
+    let Some(map) = by_status.as_object() else {
+        return String::new();
+    };
+    let mut parts: Vec<(String, i64)> = map
+        .iter()
+        .filter_map(|(k, v)| v.as_i64().map(|n| (k.clone(), n)))
+        .filter(|(_, n)| *n != 0)
+        .collect();
+    parts.sort_by(|a, b| a.0.cmp(&b.0));
+    parts
+        .into_iter()
+        .map(|(k, n)| format!("{n} {k}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 /// One-line chat text for Slack/Discord. Detailed for `run.triaged` and closed
 /// `run.updated`; other events get a generic line (no template language).
 pub fn chat_notification_text(event: &str, body: &Value) -> String {
@@ -263,15 +362,20 @@ pub fn chat_notification_text(event: &str, body: &Value) -> String {
             let link = payload.get("run_url").and_then(Value::as_str).unwrap_or("");
             let totals = payload
                 .get("by_status")
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "{}".into());
+                .map(format_by_status)
+                .unwrap_or_default();
+            let status_bit = if totals.is_empty() {
+                String::new()
+            } else {
+                format!(" Statuses: {totals}.")
+            };
             if link.is_empty() {
                 format!(
-                    "Suitrun triage finished for {name}: {clusters} clusters, {new_sigs} new signatures. Statuses: {totals}"
+                    "Suitrun triage finished for {name}: {clusters} clusters, {new_sigs} new signatures.{status_bit}"
                 )
             } else {
                 format!(
-                    "Suitrun triage finished for {name}: {clusters} clusters, {new_sigs} new signatures. Statuses: {totals} — {link}"
+                    "Suitrun triage finished for {name}: {clusters} clusters, {new_sigs} new signatures.{status_bit} — {link}"
                 )
             }
         }
@@ -294,10 +398,21 @@ pub(crate) fn format_delivery_bytes(
     body: &Value,
 ) -> Result<Vec<u8>, String> {
     match format {
-        "slack" => serde_json::to_vec(&json!({ "text": chat_notification_text(event, body) }))
-            .map_err(|e| e.to_string()),
-        "discord" => serde_json::to_vec(&json!({ "content": chat_notification_text(event, body) }))
-            .map_err(|e| e.to_string()),
+        "slack" => {
+            let text = truncate_chars(
+                &escape_slack_text(&chat_notification_text(event, body)),
+                SLACK_TEXT_MAX,
+            );
+            serde_json::to_vec(&json!({ "text": text })).map_err(|e| e.to_string())
+        }
+        "discord" => {
+            let content = truncate_chars(&chat_notification_text(event, body), DISCORD_CONTENT_MAX);
+            serde_json::to_vec(&json!({
+                "content": content,
+                "allowed_mentions": { "parse": [] },
+            }))
+            .map_err(|e| e.to_string())
+        }
         _ => serde_json::to_vec(body).map_err(|e| e.to_string()),
     }
 }
@@ -581,12 +696,15 @@ pub async fn enqueue_run_triaged(
     let new_signature_count: i64 = sqlx::query_scalar(
         r#"
         SELECT count(*) FROM result_clusters c
+        JOIN runs r ON r.id = c.run_id
         WHERE c.run_id = $1
           AND NOT EXISTS (
             SELECT 1 FROM result_clusters p
+            JOIN runs pr ON pr.id = p.run_id
             WHERE p.project_id = c.project_id
               AND p.signature = c.signature
               AND p.run_id <> c.run_id
+              AND (pr.created_at, pr.id) < (r.created_at, r.id)
           )
         "#,
     )
@@ -696,6 +814,7 @@ mod tests {
 
     #[test]
     fn validate_resolved_rejects_private_and_mixed() {
+        let _deny = DenyPrivateWebhooks::enter();
         let private: SocketAddr = "127.0.0.1:443".parse().unwrap();
         let public: SocketAddr = "8.8.8.8:443".parse().unwrap();
         assert!(validate_resolved(&[private]).is_err());
@@ -706,6 +825,7 @@ mod tests {
 
     #[test]
     fn validates_urls() {
+        let _deny = DenyPrivateWebhooks::enter();
         for raw in [
             "http://127.0.0.1/hook",
             "http://localhost/hook",
@@ -787,6 +907,7 @@ mod tests {
 
     #[tokio::test]
     async fn pin_rejects_host_that_resolves_private() {
+        let _deny = DenyPrivateWebhooks::enter();
         let url = url::Url::parse("http://localhost/hook").unwrap();
         let err = pinned_delivery_client(&url).await.unwrap_err();
         let msg = match &err {
@@ -818,70 +939,65 @@ mod tests {
         assert_eq!(resp.text().await.unwrap(), "ok");
     }
 
-    #[tokio::test]
-    async fn slack_and_discord_delivery_bodies_hit_mock() {
-        use std::sync::Mutex;
-        let seen = Arc::new(Mutex::new(Vec::<(bool, Value)>::new()));
-        let seen_c = seen.clone();
-        let app = Router::new().route(
-            "/hook",
-            post(move |req: axum::http::Request<axum::body::Body>| {
-                let seen = seen_c.clone();
-                async move {
-                    let has_sig = req.headers().contains_key("X-Suitrun-Signature");
-                    let bytes = axum::body::to_bytes(req.into_body(), 64 * 1024)
-                        .await
-                        .unwrap();
-                    let body: Value = serde_json::from_slice(&bytes).unwrap();
-                    seen.lock().unwrap().push((has_sig, body));
-                    axum::http::StatusCode::OK
-                }
-            }),
+    #[test]
+    fn format_by_status_is_deterministic() {
+        assert_eq!(
+            format_by_status(&json!({"failed": 2, "passed": 10, "blocked": 0})),
+            "2 failed, 10 passed"
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert_eq!(format_by_status(&json!({})), "");
+    }
 
+    #[test]
+    fn slack_escapes_channel_ping_and_caps_length() {
+        let text = escape_slack_text("hi <!channel> & <!here>");
+        assert_eq!(text, "hi &lt;!channel&gt; &amp; &lt;!here&gt;");
+
+        let long_name = "x".repeat(2_500);
         let envelope = json!({
             "event": "run.triaged",
             "payload": {
-                "run_name": "ci",
-                "cluster_count": 3,
-                "new_signature_count": 1,
-                "by_status": {"failed": 3},
+                "run_name": format!("<!channel> {long_name} @everyone"),
+                "cluster_count": 1,
+                "new_signature_count": 0,
+                "by_status": {"failed": 1},
                 "run_url": "http://suitrun.test/r"
             }
         });
-        let client = delivery_http_builder()
-            .resolve_to_addrs("hooks.test", &[addr])
-            .build()
-            .unwrap();
+        let slack: Value = serde_json::from_slice(
+            &format_delivery_bytes("slack", "run.triaged", &envelope).unwrap(),
+        )
+        .unwrap();
+        let t = slack["text"].as_str().unwrap();
+        assert!(t.chars().count() <= SLACK_TEXT_MAX);
+        assert!(!t.contains("<!channel>"));
+        assert!(t.contains("&lt;!channel&gt;"));
 
-        for (format, field, expect_sig) in [
-            ("slack", "text", false),
-            ("discord", "content", false),
-            ("json", "event", true),
-        ] {
-            let bytes = format_delivery_bytes(format, "run.triaged", &envelope).unwrap();
-            let mut req = client
-                .post("http://hooks.test/hook")
-                .header("Content-Type", "application/json")
-                .body(bytes.clone());
-            if format == "json" {
-                req = req.header("X-Suitrun-Signature", sign_payload("s", &bytes));
-            }
-            let resp = req.send().await.unwrap();
-            assert_eq!(resp.status().as_u16(), 200, "{format}");
-            let (has_sig, body) = seen.lock().unwrap().pop().unwrap();
-            assert_eq!(has_sig, expect_sig, "{format}");
-            assert!(body.get(field).is_some(), "{format} {body}");
-        }
+        let discord: Value = serde_json::from_slice(
+            &format_delivery_bytes("discord", "run.triaged", &envelope).unwrap(),
+        )
+        .unwrap();
+        let c = discord["content"].as_str().unwrap();
+        assert!(c.chars().count() <= DISCORD_CONTENT_MAX);
+        assert_eq!(discord["allowed_mentions"]["parse"], json!([]));
+    }
 
-        // SSRF still rejects loopback webhook URLs.
+    #[test]
+    fn ssrf_rejects_loopback_without_test_override() {
+        let _deny = DenyPrivateWebhooks::enter();
         assert!(validate_webhook_url("http://127.0.0.1/hook").is_err());
     }
 
     async fn seed_webhook(pool: &sqlx::PgPool, url: &str, events: &[&str]) -> Uuid {
+        seed_webhook_format(pool, url, events, "json").await
+    }
+
+    async fn seed_webhook_format(
+        pool: &sqlx::PgPool,
+        url: &str,
+        events: &[&str],
+        format: &str,
+    ) -> Uuid {
         let key = format!("wh{}", &Uuid::new_v4().simple().to_string()[..8]);
         let project_id: Uuid = sqlx::query_scalar(
             "INSERT INTO projects (key, name) VALUES ($1, 'hooks') RETURNING id",
@@ -892,13 +1008,14 @@ mod tests {
         .unwrap();
         sqlx::query(
             r#"
-            INSERT INTO webhooks (project_id, url, secret, events, is_active)
-            VALUES ($1, $2, 's', $3, TRUE)
+            INSERT INTO webhooks (project_id, url, secret, events, format, is_active)
+            VALUES ($1, $2, 's3cret', $3, $4, TRUE)
             "#,
         )
         .bind(project_id)
         .bind(url)
         .bind(events)
+        .bind(format)
         .execute(pool)
         .await
         .unwrap();
@@ -924,6 +1041,7 @@ mod tests {
     });
 
     db_test!(delivery_rejects_private_url, |pool, dir| {
+        let _deny = DenyPrivateWebhooks::enter();
         let project_id = seed_webhook(&pool, "http://127.0.0.1/hook", &["*"]).await;
         enqueue_event(&pool, project_id, "webhook.ping", json!({}))
             .await
@@ -948,4 +1066,106 @@ mod tests {
         assert_eq!(del_status, "failed");
         assert_eq!(jobs::run_once_for_tests(&pool, &clients).await, 0);
     });
+
+    db_test!(
+        slack_and_discord_delivery_bodies_via_deliver_job,
+        |pool, dir| {
+            use std::sync::Mutex;
+            let seen = Arc::new(Mutex::new(Vec::<(String, bool, Vec<u8>)>::new()));
+            let seen_c = seen.clone();
+            let app = Router::new().route(
+                "/hook",
+                post(move |req: axum::http::Request<axum::body::Body>| {
+                    let seen = seen_c.clone();
+                    async move {
+                        let has_sig = req.headers().contains_key("x-suitrun-signature");
+                        let sig = req
+                            .headers()
+                            .get("x-suitrun-signature")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        let bytes = axum::body::to_bytes(req.into_body(), 64 * 1024)
+                            .await
+                            .unwrap()
+                            .to_vec();
+                        seen.lock().unwrap().push((sig, has_sig, bytes));
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let hook_url = format!("http://{addr}/hook");
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            {
+                let _deny = DenyPrivateWebhooks::enter();
+                assert!(validate_webhook_url(&hook_url).is_err());
+            }
+            let _allow = AllowPrivateWebhooks::enter();
+
+            let payload = json!({
+                "run_name": "ci",
+                "cluster_count": 3,
+                "new_signature_count": 1,
+                "by_status": {"failed": 3},
+                "run_url": "http://suitrun.test/r"
+            });
+            let http = crate::state::http_client();
+            let clients = jobs::WorkerClients::for_tests(http, dir.clone());
+
+            for (format, expect_sig) in [("slack", false), ("discord", false), ("json", true)] {
+                sqlx::query("DELETE FROM job_queue")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("DELETE FROM webhook_deliveries")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("DELETE FROM webhooks")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+
+                let project_id =
+                    seed_webhook_format(&pool, &hook_url, &["run.triaged"], format).await;
+                assert_eq!(
+                    enqueue_event(&pool, project_id, "run.triaged", payload.clone())
+                        .await
+                        .unwrap(),
+                    1
+                );
+                assert_eq!(jobs::run_once_for_tests(&pool, &clients).await, 1);
+
+                let (sig, has_sig, raw) = seen.lock().unwrap().pop().expect(format);
+                assert_eq!(has_sig, expect_sig, "{format}");
+                let body: Value = serde_json::from_slice(&raw).unwrap();
+                match format {
+                    "slack" => {
+                        let text = body["text"].as_str().unwrap();
+                        assert!(text.contains("3 clusters"));
+                        assert!(text.contains("3 failed"));
+                        assert!(body.get("event").is_none());
+                    }
+                    "discord" => {
+                        assert!(body["content"].as_str().unwrap().contains("3 clusters"));
+                        assert_eq!(body["allowed_mentions"]["parse"], json!([]));
+                    }
+                    "json" => {
+                        assert_eq!(body["event"], "run.triaged");
+                        assert_eq!(sig, sign_payload("s3cret", &raw));
+                    }
+                    _ => unreachable!(),
+                }
+                let del_status: String =
+                    sqlx::query_scalar("SELECT status FROM webhook_deliveries LIMIT 1")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(del_status, "delivered", "{format}");
+            }
+        }
+    );
 }

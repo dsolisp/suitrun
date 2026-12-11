@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { Link, useParams } from '@tanstack/react-router'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useParams, useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import {
   statusCounts,
@@ -13,6 +13,9 @@ import { ClusterList } from '@/components/triage/ClusterList'
 export function TriagePage() {
   const { t } = useTranslation()
   const { runId } = useParams({ from: '/_app/runs/$runId/triage' })
+  const { cluster: clusterFromUrl } = useSearch({
+    from: '/_app/runs/$runId/triage',
+  })
   const runQuery = useRun(runId)
   const summaryQuery = useRunSummary(runId)
   const run = runQuery.data
@@ -26,8 +29,20 @@ export function TriagePage() {
     pollWhenEmpty: run?.status === 'closed' && failedCount > 0,
   })
   const clusters = clustersQuery.data?.items ?? []
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const activeId = selectedId ?? clusters[0]?.id ?? null
+  const [selectedId, setSelectedId] = useState<string | null>(
+    clusterFromUrl ?? null,
+  )
+
+  useEffect(() => {
+    if (clusterFromUrl) setSelectedId(clusterFromUrl)
+  }, [clusterFromUrl])
+
+  const activeId =
+    (selectedId && clusters.some((c) => c.id === selectedId)
+      ? selectedId
+      : null) ??
+    clusters[0]?.id ??
+    null
 
   if (runQuery.isLoading || clustersQuery.isLoading) {
     return <div className="p-4 text-sm text-fg-muted">{t('common.loading')}</div>

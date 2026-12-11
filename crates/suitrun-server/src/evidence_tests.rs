@@ -29,7 +29,6 @@ fn test_config(dir: &Path) -> Config {
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
         github_token: None,
-        github_api_base: "https://api.github.com".into(),
         ai: Default::default(),
     }
 }

@@ -146,6 +146,7 @@ export function ExecutionPage() {
           <Link
             to="/runs/$runId/triage"
             params={{ runId: run.id }}
+            search={{ cluster: undefined }}
             className="text-xs text-accent hover:underline"
           >
             {t('execution.openTriage')}

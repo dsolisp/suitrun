@@ -105,8 +105,6 @@ pub struct Config {
     pub bootstrap_admin_password: String,
     /// GitHub personal access / app token for one-click issues. Never returned by the API.
     pub github_token: Option<String>,
-    /// GitHub REST API base (no trailing slash). Override in tests for a mock server.
-    pub github_api_base: String,
     pub ai: AiConfig,
 }
 
@@ -133,9 +131,6 @@ impl Config {
             bootstrap_admin_password: std::env::var("SUITRUN_ADMIN_PASSWORD")
                 .unwrap_or_else(|_| DEFAULT_ADMIN_PASSWORD.into()),
             github_token: env_nonempty("SUITRUN_GITHUB_TOKEN"),
-            github_api_base: env_nonempty("SUITRUN_GITHUB_API_BASE")
-                .map(|u| u.trim_end_matches('/').into())
-                .unwrap_or_else(|| "https://api.github.com".into()),
             ai: AiConfig::from_env(),
         }
     }

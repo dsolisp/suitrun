@@ -2,21 +2,18 @@ import { useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { Schemas } from '@suitrun/api-client'
-import { ApiError } from '@/api/client'
 import {
-  useCreateWebhook,
   useGithubStatus,
   useOidcStatus,
   usePatchUser,
   useUsers,
-  useWebhooks,
 } from '@/api/queries'
+import { WebhooksSection } from '@/components/admin/WebhooksSection'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { serverErrorDetail } from '@/lib/api-error'
 import { useAuth } from '@/lib/auth'
 import { useProject } from '@/lib/project'
 
@@ -31,14 +28,6 @@ const ROLE_SET = {
 
 const ROLES = Object.keys(ROLE_SET) as GlobalRole[]
 
-function serverErrorDetail(err: unknown, fallback: string): string {
-  if (err instanceof ApiError && err.body && typeof err.body === 'object') {
-    const detail = (err.body as { detail?: unknown }).detail
-    if (typeof detail === 'string' && detail.trim()) return detail
-  }
-  return fallback
-}
-
 export function AdminPage() {
   const { t } = useTranslation()
   const { user: me } = useAuth()
@@ -47,16 +36,10 @@ export function AdminPage() {
   const usersQuery = useUsers()
   const oidcQuery = useOidcStatus()
   const githubQuery = useGithubStatus()
-  const webhooksQuery = useWebhooks(projectId)
-  const createWebhook = useCreateWebhook(projectId)
   const patchUser = usePatchUser()
   const users = usersQuery.data?.items ?? []
   const oidcEnabled = Boolean(oidcQuery.data?.enabled)
   const githubEnabled = Boolean(githubQuery.data?.enabled)
-  const [hookUrl, setHookUrl] = useState('')
-  const [hookFormat, setHookFormat] = useState('json')
-  const [hookEvents, setHookEvents] = useState('run.triaged,run.updated')
-  const [hookError, setHookError] = useState('')
 
   return (
     <div className="space-y-4 p-4">
@@ -161,7 +144,7 @@ export function AdminPage() {
                 <div className="text-xs uppercase text-fg-muted">oidc</div>
               </div>
               <Badge variant={oidcEnabled ? 'accent' : 'default'}>
-                {oidcEnabled ? 'enabled' : 'disabled'}
+                {oidcEnabled ? t('admin.enabled') : t('admin.disabled')}
               </Badge>
             </div>
             <div className="flex flex-wrap gap-3 pt-1">
@@ -195,101 +178,13 @@ export function AdminPage() {
                   : t('admin.githubDisabled')}
               </div>
               <Badge variant={githubEnabled ? 'accent' : 'default'}>
-                {githubEnabled ? 'enabled' : 'disabled'}
+                {githubEnabled ? t('admin.enabled') : t('admin.disabled')}
               </Badge>
             </div>
             <p className="text-xs text-fg-muted">{t('admin.githubRepoHint')}</p>
           </section>
 
-          <section className="space-y-3">
-            <h2 className="text-sm font-semibold">{t('admin.webhooks')}</h2>
-            {(webhooksQuery.data?.items ?? []).length === 0 ? (
-              <p className="text-sm text-fg-muted">{t('common.empty')}</p>
-            ) : (
-              <ul className="space-y-2">
-                {(webhooksQuery.data?.items ?? []).map((wh) => (
-                  <li
-                    key={wh.id}
-                    className="rounded-lg border border-border px-3 py-2 text-sm"
-                  >
-                    <div className="font-mono text-xs break-all">{wh.url}</div>
-                    <div className="mt-1 text-xs text-fg-muted">
-                      {wh.format} · {(wh.events ?? []).join(', ') || '*'}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="grid gap-2 sm:grid-cols-2">
-              <div className="space-y-1 sm:col-span-2">
-                <Label htmlFor="hook-url">{t('admin.webhookUrl')}</Label>
-                <Input
-                  id="hook-url"
-                  value={hookUrl}
-                  onChange={(e) => setHookUrl(e.target.value)}
-                  placeholder="https://hooks.example.com/suitrun"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="hook-format">{t('admin.webhookFormat')}</Label>
-                <Select
-                  id="hook-format"
-                  value={hookFormat}
-                  onChange={(e) => setHookFormat(e.target.value)}
-                >
-                  <option value="json">json</option>
-                  <option value="slack">slack</option>
-                  <option value="discord">discord</option>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="hook-events">{t('admin.webhookEvents')}</Label>
-                <Input
-                  id="hook-events"
-                  value={hookEvents}
-                  onChange={(e) => setHookEvents(e.target.value)}
-                />
-              </div>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              disabled={!hookUrl.trim() || createWebhook.isPending || !projectId}
-              onClick={() => {
-                setHookError('')
-                const events = hookEvents
-                  .split(',')
-                  .map((e) => e.trim())
-                  .filter(Boolean)
-                createWebhook.mutate(
-                  {
-                    url: hookUrl.trim(),
-                    format: hookFormat,
-                    events,
-                    is_active: true,
-                    secret: '',
-                  },
-                  {
-                    onSuccess: () => {
-                      setHookUrl('')
-                    },
-                    onError: (err) => {
-                      setHookError(
-                        serverErrorDetail(err, t('admin.webhookFailed')),
-                      )
-                    },
-                  },
-                )
-              }}
-            >
-              {t('admin.webhookCreate')}
-            </Button>
-            {hookError ? (
-              <p className="text-sm text-status-failed" role="alert">
-                {hookError}
-              </p>
-            ) : null}
-          </section>
+          {projectId ? <WebhooksSection projectId={projectId} /> : null}
         </TabsContent>
       </Tabs>
     </div>

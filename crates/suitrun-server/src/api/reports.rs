@@ -502,20 +502,37 @@ pub(crate) async fn create_webhook(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-#[utoipa::path(put, path = "/api/v1/webhooks/{id}", tag = "webhooks", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreateWebhook,
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct UpdateWebhook {
+    pub url: String,
+    #[serde(default)]
+    pub secret: String,
+    #[serde(default)]
+    pub events: Vec<String>,
+    /// When omitted, the existing format is preserved.
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default = "default_true")]
+    pub is_active: bool,
+}
+
+#[utoipa::path(put, path = "/api/v1/webhooks/{id}", tag = "webhooks", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateWebhook,
     responses((status = 200, description = "Updated", body = IdUpdated)))]
 pub(crate) async fn update_webhook(
     State(state): State<AppState>,
     user: IntegrationsManage,
     Path(id): Path<Uuid>,
-    Json(body): Json<CreateWebhook>,
+    Json(body): Json<UpdateWebhook>,
 ) -> AppResult<Json<IdUpdated>> {
     user.require_owned(&state.db, Owned::Webhook, id).await?;
     validate_webhook_url(&body.url)?;
-    let format = validate_webhook_format(&body.format)?;
+    let format = match body.format.as_deref() {
+        None => None,
+        Some(raw) => Some(validate_webhook_format(raw)?),
+    };
     ensure_affected(
         sqlx::query(
-            r#"UPDATE webhooks SET url = $2, secret = $3, events = $4, format = $5, is_active = $6 WHERE id = $1"#,
+            r#"UPDATE webhooks SET url = $2, secret = $3, events = $4, format = COALESCE($5, format), is_active = $6 WHERE id = $1"#,
         )
         .bind(id)
         .bind(&body.url)

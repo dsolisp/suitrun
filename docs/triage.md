@@ -50,9 +50,13 @@ From the cluster detail panel (or the matching APIs) you can record a defect URL
 
 One-click handoff to GitHub (not a built-in tracker):
 
-1. Set `SUITRUN_GITHUB_TOKEN` on the server (never returned by the API). Off when unset.
-2. Set the project’s `github_repo` to `owner/name` via `PUT /api/v1/projects/{id}`.
-3. `POST /api/v1/clusters/{id}/defects/github` (`cases.edit`) creates one GitHub issue (title, normalized failure text, capped case keys, flake stats, Suitrun link), then records the returned URL through the same defect path as a manual URL. A second call is **409** and does not call GitHub again.
+1. Set `SUITRUN_GITHUB_TOKEN` on the server (never returned by the API). Off when unset. The API base is fixed to `https://api.github.com` (not env-configurable).
+2. Set the project’s `github_repo` to `owner/name` via `PUT /api/v1/projects/{id}` (slug only; rejects `.` / `..` / `.git` / URLs).
+3. `POST /api/v1/clusters/{id}/defects/github` (`cases.edit`) creates one GitHub issue (title, fenced failure text, distinct case keys capped at 20, flake stats, Suitrun link with `?cluster=`), then records the returned URL through the same defect path as a manual URL. Concurrent clicks serialize on the cluster row; a second call is **409** and does not call GitHub again.
+
+`GET /api/v1/integrations/github` (authenticated) returns `{ "enabled": true|false }` — never the token.
+
+Outbound GitHub errors map to clear 4xx when possible: **400** for 401/403/404/422 from GitHub (bad token, denied, missing repo, validation); **503** for GitHub 5xx and transport failures. Responses never echo the token.
 
 The cluster UI shows **Create GitHub issue** only when the token is configured and `github_repo` is set.
 

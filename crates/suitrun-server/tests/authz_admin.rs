@@ -314,7 +314,6 @@ const SKIP: &[&str] = &[
     "/auth/tokens",
     "/auth/tokens/{id}",
     "/integrations/oidc",
-    "/integrations/github",
 ];
 
 /// `(template, METHOD)` pairs from the live OpenAPI doc (paths without `/api/v1`).
@@ -706,6 +705,15 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
                     None,
                 )
                 .await;
+            continue;
+        }
+
+        if *tmpl == "/integrations/github" {
+            // Instance-wide status (no project id); any authenticated principal may read it.
+            let body = probe
+                .expect_bound_filtered_ok(tmpl, "GET", "/integrations/github", None)
+                .await;
+            assert!(body.get("enabled").is_some(), "{body}");
             continue;
         }
 

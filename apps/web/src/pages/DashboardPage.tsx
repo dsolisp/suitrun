@@ -15,6 +15,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { serverErrorDetail } from '@/lib/api-error'
+import { useAuth, userCan } from '@/lib/auth'
 import { useProject } from '@/lib/project'
 
 const STATUSES: ExecutionStatus[] = [
@@ -27,6 +29,7 @@ const STATUSES: ExecutionStatus[] = [
 
 export function DashboardPage() {
   const { t } = useTranslation()
+  const { user } = useAuth()
   const { project, projectId } = useProject()
   const summary = useProjectSummary(projectId)
   const runsQuery = useRuns(projectId)
@@ -34,6 +37,11 @@ export function DashboardPage() {
   const requirementsQuery = useRequirements(projectId)
   const updateProject = useUpdateProject(projectId)
   const [githubRepoDraft, setGithubRepoDraft] = useState<string | null>(null)
+  const [settingsMsg, setSettingsMsg] = useState<{
+    kind: 'ok' | 'err'
+    text: string
+  } | null>(null)
+  const canManageProject = userCan(user, 'project.manage')
 
   const runs = runsQuery.data?.items ?? []
   const openRuns = runs.filter((r) => r.status !== 'closed').length
@@ -175,40 +183,75 @@ export function DashboardPage() {
         </Card>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('dashboard.projectSettings')}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="space-y-1">
-            <Label htmlFor="github-repo">{t('admin.githubRepo')}</Label>
-            <p className="text-xs text-fg-muted">{t('admin.githubRepoHint')}</p>
-            <div className="flex flex-wrap gap-2">
-              <Input
-                id="github-repo"
-                className="max-w-sm font-mono"
-                placeholder="owner/name"
-                value={githubRepoValue}
-                onChange={(e) => setGithubRepoDraft(e.target.value)}
-              />
-              <Button
-                type="button"
-                size="sm"
-                disabled={updateProject.isPending}
-                onClick={() => {
-                  const next = githubRepoValue.trim()
-                  updateProject.mutate(
-                    { github_repo: next },
-                    { onSuccess: () => setGithubRepoDraft(null) },
-                  )
-                }}
-              >
-                {t('admin.githubRepoSave')}
-              </Button>
+      {canManageProject ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('dashboard.projectSettings')}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="space-y-1">
+              <Label htmlFor="github-repo">{t('admin.githubRepo')}</Label>
+              <p className="text-xs text-fg-muted">{t('admin.githubRepoHint')}</p>
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  id="github-repo"
+                  className="max-w-sm font-mono"
+                  placeholder="owner/name"
+                  value={githubRepoValue}
+                  onChange={(e) => {
+                    setSettingsMsg(null)
+                    setGithubRepoDraft(e.target.value)
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={updateProject.isPending}
+                  onClick={() => {
+                    const next = githubRepoValue.trim()
+                    setSettingsMsg(null)
+                    updateProject.mutate(
+                      { github_repo: next },
+                      {
+                        onSuccess: () => {
+                          setGithubRepoDraft(null)
+                          setSettingsMsg({
+                            kind: 'ok',
+                            text: t('dashboard.projectSettingsSaved'),
+                          })
+                        },
+                        onError: (err) => {
+                          setSettingsMsg({
+                            kind: 'err',
+                            text: serverErrorDetail(
+                              err,
+                              t('dashboard.projectSettingsSaveFailed'),
+                            ),
+                          })
+                        },
+                      },
+                    )
+                  }}
+                >
+                  {t('admin.githubRepoSave')}
+                </Button>
+              </div>
+              {settingsMsg ? (
+                <p
+                  className={
+                    settingsMsg.kind === 'err'
+                      ? 'text-sm text-status-failed'
+                      : 'text-sm text-fg-muted'
+                  }
+                  role={settingsMsg.kind === 'err' ? 'alert' : undefined}
+                >
+                  {settingsMsg.text}
+                </p>
+              ) : null}
             </div>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      ) : null}
     </div>
   )
 }

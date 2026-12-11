@@ -1,22 +1,14 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ApiError } from '@/api/client'
 import { useCreateClusterGithubIssue } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/triage/ConfirmDialog'
+import { serverErrorDetail } from '@/lib/api-error'
 
 type Props = {
   runId: string
   clusterId: string
   disabled?: boolean
-}
-
-function errorDetail(err: unknown, fallback: string): string {
-  if (err instanceof ApiError && err.body && typeof err.body === 'object') {
-    const detail = (err.body as { detail?: unknown }).detail
-    if (typeof detail === 'string' && detail.trim()) return detail
-  }
-  return fallback
 }
 
 export function CreateGithubIssueAction({ runId, clusterId, disabled }: Props) {
@@ -47,9 +39,9 @@ export function CreateGithubIssueAction({ runId, clusterId, disabled }: Props) {
         onConfirm={async () => {
           setError('')
           try {
-            await mutation.mutateAsync({ clusterId })
+            await mutation.mutateAsync({ clusterId, body: null })
           } catch (err) {
-            setError(errorDetail(err, t('triage.githubIssueFailed')))
+            setError(serverErrorDetail(err, t('triage.githubIssueFailed')))
             throw err
           }
         }}

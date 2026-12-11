@@ -938,24 +938,11 @@ pub(crate) async fn create_cluster_defect_github(
         .bind(project_id)
         .fetch_one(&state.db)
         .await?;
-    if github_repo.trim().is_empty() {
-        return Err(AppError::BadRequest(
-            "project github_repo is not set (owner/name)".into(),
-        ));
-    }
     let (owner, repo) = crate::github::parse_repo(&github_repo)?;
 
-    // Conflict before any outbound call so a second click never hits GitHub.
-    let existing: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM result_defects WHERE cluster_id = $1")
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?;
-    if existing.is_some() {
-        return Err(AppError::Conflict(
-            "a defect already exists for this cluster".into(),
-        ));
-    }
+    // Hold the cluster row across the duplicate check, outbound GitHub call, and
+    // defect insert so concurrent clicks serialize (#112 exactly-one).
+    let mut tx = state.db.begin().await?;
 
     #[derive(sqlx::FromRow)]
     struct ClusterBits {
@@ -968,26 +955,53 @@ pub(crate) async fn create_cluster_defect_github(
         r#"
         SELECT run_id, signature, representative_text, flake_stats
         FROM result_clusters WHERE id = $1
+        FOR UPDATE
         "#,
     )
     .bind(id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
 
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM result_defects WHERE cluster_id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if existing.is_some() {
+        return Err(AppError::Conflict(
+            "a defect already exists for this cluster".into(),
+        ));
+    }
+
+    let case_key_total: i64 = sqlx::query_scalar(
+        r#"
+        SELECT count(DISTINCT c.external_key)
+        FROM result_cluster_members m
+        JOIN results r ON r.id = m.result_id
+        JOIN tests t ON t.id = r.test_id
+        JOIN cases c ON c.id = t.case_id
+        WHERE m.cluster_id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+
     let case_keys: Vec<String> = sqlx::query_scalar(
         r#"
-        SELECT c.external_key
+        SELECT DISTINCT c.external_key
         FROM result_cluster_members m
         JOIN results r ON r.id = m.result_id
         JOIN tests t ON t.id = r.test_id
         JOIN cases c ON c.id = t.case_id
         WHERE m.cluster_id = $1
         ORDER BY c.external_key
+        LIMIT 20
         "#,
     )
     .bind(id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let title = {
@@ -1006,19 +1020,13 @@ pub(crate) async fn create_cluster_defect_github(
         state.config.public_url.as_deref(),
         &cluster.representative_text,
         &case_keys,
+        case_key_total as usize,
         &cluster.flake_stats.0,
     );
-    let issue = crate::github::create_issue(
-        &state.config.github_api_base,
-        token,
-        &owner,
-        &repo,
-        &title,
-        &body,
-    )
-    .await?;
+    let issue =
+        crate::github::create_issue(&state.github_api_base, token, &owner, &repo, &title, &body)
+            .await?;
 
-    let mut tx = state.db.begin().await?;
     let defect = insert_cluster_defect(
         &mut tx,
         NewDefect {

@@ -57,6 +57,7 @@ function RunRow({
         <Link
           to="/runs/$runId/triage"
           params={{ runId }}
+          search={{ cluster: undefined }}
           className="text-accent hover:underline"
         >
           {t('triage.open')}
