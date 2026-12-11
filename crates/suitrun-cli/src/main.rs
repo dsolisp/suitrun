@@ -68,6 +68,28 @@ enum Commands {
         #[arg(long)]
         run_id: Option<Uuid>,
     },
+    /// Triage helpers (gold export for local eval)
+    Triage {
+        #[command(subcommand)]
+        command: TriageCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum TriageCmd {
+    /// Export human-labeled clusters as gold.jsonl
+    ExportGold {
+        #[arg(long)]
+        project_id: Uuid,
+        #[arg(long)]
+        out: PathBuf,
+        /// Only labels at or after this ISO-8601 timestamp.
+        #[arg(long)]
+        since: Option<String>,
+        /// Max lines (server clamps safely).
+        #[arg(long)]
+        limit: Option<i64>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -294,7 +316,66 @@ async fn main() -> Result<()> {
             files,
             run_id,
         } => recommend(&client, project_id, files, run_id).await?,
+        Commands::Triage {
+            command:
+                TriageCmd::ExportGold {
+                    project_id,
+                    out,
+                    since,
+                    limit,
+                },
+        } => triage_export_gold(&client, project_id, &out, since.as_deref(), limit).await?,
     }
+    Ok(())
+}
+
+fn encode_query_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+async fn triage_export_gold(
+    client: &ApiClient,
+    project_id: Uuid,
+    out: &Path,
+    since: Option<&str>,
+    limit: Option<i64>,
+) -> Result<()> {
+    let mut path = format!("/api/v1/projects/{project_id}/triage/gold.jsonl");
+    let mut qs = Vec::new();
+    if let Some(s) = since.filter(|s| !s.is_empty()) {
+        qs.push(format!("since={}", encode_query_component(s)));
+    }
+    if let Some(n) = limit {
+        qs.push(format!("limit={n}"));
+    }
+    if !qs.is_empty() {
+        path.push('?');
+        path.push_str(&qs.join("&"));
+    }
+    let (status, body) = client
+        .get_text(&path)
+        .await
+        .context("GET /projects/.../triage/gold.jsonl")?;
+    if !status.is_success() {
+        bail!("export-gold failed ({status}): {body}");
+    }
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create parent dir {}", parent.display()))?;
+        }
+    }
+    std::fs::write(out, body.as_bytes()).with_context(|| format!("write {}", out.display()))?;
+    eprintln!("wrote {} bytes to {}", body.len(), out.display());
     Ok(())
 }
 

@@ -9,25 +9,12 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use serde::Deserialize;
 use serde_json::json;
-use suitrun_api_types::RawFailure;
 
 use crate::config::AiConfig;
+use crate::gold::{self, GoldItem};
 use crate::labeling::{self, AdapterError, Label};
 use crate::triage::{self, signature_from_raw};
-
-#[derive(Debug, Clone, Deserialize)]
-struct GoldItem {
-    id: String,
-    /// Expected cluster bucket (same key ⇒ same signature after normalize).
-    cluster_key: String,
-    raw_failure: RawFailure,
-    /// Human ground truth.
-    label: Label,
-    /// Deterministic stand-in for a model prediction (CI; no LLM).
-    mock_label: Label,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 struct ClusterMetrics {
@@ -80,17 +67,6 @@ fn ratio(num: usize, den: usize) -> f64 {
     } else {
         num as f64 / den as f64
     }
-}
-
-fn load_jsonl(text: &str) -> Result<Vec<GoldItem>, String> {
-    text.lines()
-        .enumerate()
-        .map(|(i, line)| (i, line.trim()))
-        .filter(|(_, line)| !line.is_empty())
-        .map(|(i, line)| {
-            serde_json::from_str(line).map_err(|e| format!("gold.jsonl line {}: {e}", i + 1))
-        })
-        .collect()
 }
 
 fn signatures(items: &[GoldItem]) -> Vec<String> {
@@ -216,7 +192,7 @@ const LIVE_MODEL_ENV: &str = "SUITRUN_AI_MODEL";
 
 #[test]
 fn triage_gold_eval() {
-    let items = load_jsonl(GOLD_JSONL).expect("parse gold.jsonl");
+    let items = gold::load_gold_or_fallback(GOLD_JSONL).expect("parse gold.jsonl");
     assert!(
         items.len() >= 10,
         "expected at least 10 gold items, got {}",
@@ -288,7 +264,7 @@ async fn triage_gold_eval_live() {
         ..AiConfig::from_env()
     };
 
-    let items = load_jsonl(GOLD_JSONL).expect("parse gold.jsonl");
+    let items = gold::load_gold_or_fallback(GOLD_JSONL).expect("parse gold.jsonl");
     crate::tls::ensure_crypto_provider();
     let http = reqwest::Client::new();
     let mut pairs = Vec::with_capacity(items.len());

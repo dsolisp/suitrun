@@ -1,11 +1,15 @@
 use super::prelude::*;
 use crate::auth::{CasesEdit, CasesView, RunsManage};
+use axum::body::Body;
+use axum::http::header;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::Response;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 
+use crate::gold;
 use crate::jobs;
 use crate::labeling::{self, Label, LabelSource, LabelStatus, SuggestedAction};
 use crate::state::RunEvent;
@@ -1113,4 +1117,50 @@ pub(crate) async fn create_cluster_quarantine(
     )
     .await?;
     Ok((StatusCode::CREATED, Json(rows)))
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct GoldExportQuery {
+    /// Only labels created at or after this ISO-8601 timestamp.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    /// Max lines (clamped to 1..=5000; default 1000).
+    #[serde(default = "default_gold_export_limit")]
+    pub limit: i64,
+}
+
+fn default_gold_export_limit() -> i64 {
+    gold::EXPORT_LIMIT_DEFAULT
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{project_id}/triage/gold.jsonl",
+    tag = "triage",
+    security(("bearer" = [])),
+    params(
+        ("project_id" = Uuid, Path, description = "Project id"),
+        GoldExportQuery
+    ),
+    responses(
+        (status = 200, description = "NDJSON gold lines (empty body when none)", content_type = "application/x-ndjson"),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorBody),
+        (status = 404, description = "Project not found", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn export_triage_gold(
+    State(state): State<AppState>,
+    user: CasesView,
+    Path(project_id): Path<Uuid>,
+    Query(q): Query<GoldExportQuery>,
+) -> AppResult<Response> {
+    user.require_project(project_id)?;
+    crate::api::projects::load_project(&state, project_id).await?;
+    let body = gold::export_project_jsonl(&state.db, project_id, q.since, q.limit).await?;
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-ndjson")
+        .body(Body::from(body))
+        .unwrap())
 }

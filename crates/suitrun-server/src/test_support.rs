@@ -91,6 +91,14 @@ pub async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
     )
 }
 
+/// Like [`send`] but keeps the raw body text (NDJSON / empty 200).
+pub async fn send_text(app: &Router, req: Request<Body>) -> (StatusCode, String) {
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// MCP Streamable HTTP JSON-RPC POST (sets discover/tool headers).
 pub async fn mcp_post(
     app: &Router,

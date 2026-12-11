@@ -627,6 +627,7 @@ async fn role_permission_matrix(pool: PgPool) {
     )
     .await;
     let github_defect = format!("/clusters/{cluster_id}/defects/github");
+    let gold_export = format!("/projects/{}/triage/gold.jsonl", s.project_id);
 
     // role, method, path, body, want
     let rows: &[(&str, &str, &str, Option<&Value>, StatusCode)] = &[
@@ -634,6 +635,11 @@ async fn role_permission_matrix(pool: PgPool) {
         ("lead", "GET", &cases_get, None, StatusCode::OK),
         ("tester", "GET", &cases_get, None, StatusCode::OK),
         ("viewer", "GET", &cases_get, None, StatusCode::OK),
+        // cases.view: gold export
+        ("admin", "GET", &gold_export, None, StatusCode::OK),
+        ("lead", "GET", &gold_export, None, StatusCode::OK),
+        ("tester", "GET", &gold_export, None, StatusCode::OK),
+        ("viewer", "GET", &gold_export, None, StatusCode::OK),
         ("tester", "GET", &history_get, None, StatusCode::OK),
         ("viewer", "GET", &history_get, None, StatusCode::OK),
         ("tester", "GET", &compare_path, None, StatusCode::OK),

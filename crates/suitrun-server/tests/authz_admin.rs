@@ -644,6 +644,7 @@ fn methods_and_body(
         "/projects/{project_id}/recommend" => {
             vec![("POST", Some(json!({"changed_files": ["a.rs"]})))]
         }
+        "/projects/{project_id}/triage/gold.jsonl" => vec![("GET", None)],
         _ => vec![("GET", None)],
     }
 }

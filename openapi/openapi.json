@@ -2796,6 +2796,79 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/triage/gold.jsonl": {
+      "get": {
+        "tags": [
+          "triage"
+        ],
+        "operationId": "export_triage_gold",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only labels created at or after this ISO-8601 timestamp.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Max lines (clamped to 1..=5000; default 1000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "NDJSON gold lines (empty body when none)",
+            "content": {
+              "application/x-ndjson": {}
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/webhooks": {
       "get": {
         "tags": [
@@ -7753,7 +7826,8 @@
         "enum": [
           "path_token",
           "requirement_link",
-          "failure_history"
+          "failure_history",
+          "semantic"
         ]
       },
       "Recall": {
@@ -7792,6 +7866,13 @@
               "type": "string"
             }
           },
+          "diff_summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional short natural-language diff summary (AI on only; ignored when AI is off)."
+          },
           "run_id": {
             "type": [
               "string",
@@ -7812,6 +7893,17 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Recall"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recall_token_only": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Recall",
+                "description": "Token-only recall (no `semantic` reason) for the same `run_id` when AI is on."
               },
               {
                 "type": "null"

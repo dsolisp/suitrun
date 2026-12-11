@@ -50,6 +50,15 @@ async fn result_for_run(pool: &sqlx::PgPool, run_id: uuid::Uuid) -> uuid::Uuid {
     .unwrap()
 }
 
+/// Drop pending case embeds so AI-on seeds do not inflate visual job counts
+/// or pollute the shared mock request log with `/embeddings` calls.
+async fn drop_case_embed_jobs(pool: &sqlx::PgPool) {
+    sqlx::query("DELETE FROM job_queue WHERE kind = 'case_embed'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 db_test!(
     visual_diff_vlm_override_and_status_unchanged,
     |pool, dir| {
@@ -88,6 +97,7 @@ db_test!(
 
         upload_pair(&app, &token, &result_id_s, &identical, &identical).await;
         let clients = WorkerClients::from_state(&state);
+        drop_case_embed_jobs(&pool).await;
         assert_eq!(jobs::run_once_for_tests(&pool, &clients).await, 1);
         assert!(
             requests.lock().unwrap().is_empty(),
@@ -105,6 +115,7 @@ db_test!(
         let run_id2 = seed_failed_run(&app, &token).await;
         let result2 = result_for_run(&pool, run_id2).await.to_string();
         upload_pair(&app, &token, &result2, &identical, &changed).await;
+        drop_case_embed_jobs(&pool).await;
         assert_eq!(jobs::run_once_for_tests(&pool, &clients).await, 1);
         assert_eq!(requests.lock().unwrap().len(), 1);
         let (_, r2) = send(
@@ -131,6 +142,7 @@ db_test!(
         let result_n_s = result_n.to_string();
         upload_pair(&app_n, &token_n, &result_n_s, &identical, &changed).await;
         let clients_n = WorkerClients::from_state(&state_n);
+        drop_case_embed_jobs(&pool).await;
         assert_eq!(jobs::run_once_for_tests(&pool, &clients_n).await, 1);
         assert_eq!(noise_reqs.lock().unwrap().len(), 1);
         let (_, rn) = send(

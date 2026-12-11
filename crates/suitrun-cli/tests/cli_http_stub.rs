@@ -107,6 +107,13 @@ fn spawn_stub(paths: Arc<Mutex<Vec<String>>>) -> String {
                     &mut stream,
                     r#"{"items":[],"total":0,"limit":5,"offset":0}"#,
                 );
+            } else if path.ends_with("/triage/gold.jsonl") {
+                let line = r#"{"id":"g1","cluster_key":"sig","raw_failure":{"type":"Error","message":"x"},"label":"flaky","mock_label":"flaky"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}\n",
+                    line.len() + 1
+                );
+                let _ = stream.write_all(resp.as_bytes());
             } else if path.starts_with("/api/v1/runs/") && path.matches('/').count() == 4 {
                 // GET /api/v1/runs/{id}
                 write_json(&mut stream, r#"{"status":"open"}"#);
@@ -263,4 +270,60 @@ fn summary_open_failures_pending_and_closed_zero_skips_wait() {
         !logged.iter().any(|p| p.contains("/clusters")),
         "zero failures must not wait on clusters: {logged:?}"
     );
+}
+
+#[test]
+fn triage_export_gold_writes_file_and_passes_query() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub(paths.clone());
+    let out =
+        std::env::temp_dir().join(format!("suitrun-gold-export-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let project = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let since = "2026-01-01T00:00:00Z";
+
+    let out_s = out.to_string_lossy().to_string();
+    let run = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "triage",
+            "export-gold",
+            "--project-id",
+            project,
+            "--out",
+            &out_s,
+            "--since",
+            since,
+            "--limit",
+            "25",
+        ])
+        .output()
+        .expect("export-gold");
+    assert!(
+        run.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let body = std::fs::read_to_string(&out).expect("read gold");
+    assert!(body.contains("\"cluster_key\":\"sig\""), "{body}");
+    let logged = paths.lock().unwrap().clone();
+    let hit = logged
+        .iter()
+        .find(|p| p.contains("/triage/gold.jsonl"))
+        .expect("gold request");
+    assert!(
+        hit.contains(&format!("/projects/{project}/triage/gold.jsonl")),
+        "{hit}"
+    );
+    assert!(hit.contains("limit=25"), "{hit}");
+    assert!(
+        hit.contains("since=2026-01-01T00%3A00%3A00Z")
+            || hit.contains("since=2026-01-01T00:00:00Z"),
+        "{hit}"
+    );
+    let _ = std::fs::remove_file(&out);
 }

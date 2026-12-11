@@ -154,6 +154,9 @@ export interface paths {
     get: operations["list_shared_steps"];
     post: operations["create_shared_step"];
   };
+  "/api/v1/projects/{project_id}/triage/gold.jsonl": {
+    get: operations["export_triage_gold"];
+  };
   "/api/v1/projects/{project_id}/webhooks": {
     get: operations["list_webhooks"];
     post: operations["create_webhook"];
@@ -1311,7 +1314,7 @@ export interface components {
       type?: string | null;
     };
     /** @enum {string} */
-    ReasonCode: "path_token" | "requirement_link" | "failure_history";
+    ReasonCode: "path_token" | "requirement_link" | "failure_history" | "semantic";
     Recall: {
       hit: number;
       missed: components["schemas"]["CaseRef"][];
@@ -1319,11 +1322,14 @@ export interface components {
     };
     RecommendRequest: {
       changed_files: string[];
+      /** @description Optional short natural-language diff summary (AI on only; ignored when AI is off). */
+      diff_summary?: string | null;
       /** Format: uuid */
       run_id?: string | null;
     };
     RecommendResult: {
       recall?: components["schemas"]["Recall"] | null;
+      recall_token_only?: components["schemas"]["Recall"] | null;
       recommendations: components["schemas"]["Recommendation"][];
       risk_notes: string[];
     };
@@ -2832,6 +2838,40 @@ export interface operations {
       201: {
         content: {
           "application/json": components["schemas"]["SharedStepCreated"];
+        };
+      };
+    };
+  };
+  export_triage_gold: {
+    parameters: {
+      query?: {
+        /** @description Only labels created at or after this ISO-8601 timestamp. */
+        since?: string;
+        /** @description Max lines (clamped to 1..=5000; default 1000). */
+        limit?: number;
+      };
+      path: {
+        /** @description Project id */
+        project_id: string;
+      };
+    };
+    responses: {
+      /** @description NDJSON gold lines (empty body when none) */
+      200: {
+        content: {
+          "application/x-ndjson": unknown;
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+      /** @description Project not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
         };
       };
     };

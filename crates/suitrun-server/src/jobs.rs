@@ -44,6 +44,12 @@ pub const KIND_VISUAL_TRIAGE: &str = "visual_triage";
 /// Payload is `{ webhook_id, delivery_id, event, body }`.
 pub const KIND_WEBHOOK_DELIVERY: &str = "webhook_delivery";
 
+/// Payload is `{ "case_id": "<uuid>" }`. Refreshes `cases.embedding` when AI is on.
+pub const KIND_CASE_EMBED: &str = "case_embed";
+
+/// Payload is `{ "project_id": "<uuid>" }`. Backfills missing case embeddings.
+pub const KIND_CASE_EMBED_BACKFILL: &str = "case_embed_backfill";
+
 /// Audit action written when triage finishes clustering a run.
 pub const TRIAGE_CLUSTERED_ACTION: &str = "triage.clustered";
 
@@ -195,6 +201,8 @@ async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
         KIND_TRIAGE => triage_handler(ctx).await,
         KIND_VISUAL_TRIAGE => visual_triage_handler(ctx).await,
         KIND_WEBHOOK_DELIVERY => crate::webhooks::deliver_job(ctx).await,
+        KIND_CASE_EMBED => case_embed_handler(ctx).await,
+        KIND_CASE_EMBED_BACKFILL => case_embed_backfill_handler(ctx).await,
         #[cfg(test)]
         KIND_TEST_ALWAYS_RETRY => Err(JobError::retry("database unavailable")),
         #[cfg(test)]
@@ -269,6 +277,77 @@ pub async fn enqueue_visual_triage_if_ready(
         result_id.to_string(),
     )
     .await
+}
+
+/// Enqueue a case embedding refresh when AI is enabled. No-op when AI is off.
+pub async fn enqueue_case_embed(
+    pool: &PgPool,
+    ai: &crate::config::AiConfig,
+    case_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    if !ai.enabled {
+        return Ok(None);
+    }
+    enqueue_deduped(
+        pool,
+        KIND_CASE_EMBED,
+        json!({ "case_id": case_id }),
+        format!("case_embed:{case_id}"),
+    )
+    .await
+}
+
+/// Enqueue a project-scoped backfill of missing case embeddings when AI is on.
+pub async fn enqueue_case_embed_backfill(
+    pool: &PgPool,
+    ai: &crate::config::AiConfig,
+    project_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    if !ai.enabled {
+        return Ok(None);
+    }
+    enqueue_deduped(
+        pool,
+        KIND_CASE_EMBED_BACKFILL,
+        json!({ "project_id": project_id }),
+        format!("case_embed_backfill:{project_id}"),
+    )
+    .await
+}
+
+async fn case_embed_handler(ctx: JobContext) -> Result<(), JobError> {
+    #[derive(Deserialize)]
+    struct Payload {
+        case_id: Uuid,
+    }
+    let payload: Payload = serde_json::from_value(ctx.payload.clone())
+        .map_err(|e| JobError::permanent(format!("case_embed payload: {e}")))?;
+    crate::embeddings::embed_case(
+        &ctx.pool,
+        &ctx.clients.http,
+        &ctx.clients.ai,
+        payload.case_id,
+    )
+    .await;
+    Ok(())
+}
+
+async fn case_embed_backfill_handler(ctx: JobContext) -> Result<(), JobError> {
+    #[derive(Deserialize)]
+    struct Payload {
+        project_id: Uuid,
+    }
+    let payload: Payload = serde_json::from_value(ctx.payload.clone())
+        .map_err(|e| JobError::permanent(format!("case_embed_backfill payload: {e}")))?;
+    crate::embeddings::embed_cases_backfill(
+        &ctx.pool,
+        &ctx.clients.http,
+        &ctx.clients.ai,
+        payload.project_id,
+        100,
+    )
+    .await;
+    Ok(())
 }
 
 /// Insert a `webhook_delivery` job. Each delivery row gets its own job.

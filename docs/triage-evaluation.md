@@ -17,7 +17,28 @@ Synthetic fixtures under [`testdata/triage-gold/`](../testdata/triage-gold/) as 
 | `mock_label` | yes | Deterministic stand-in for a model prediction (CI; no live LLM) |
 | `notes` | no | Why the human chose the label |
 
-Grow a private set from real pipelines by redacting tokens (auth headers, hostnames, emails, customer ids), keeping failure shape, and assigning `cluster_key` + `label` + `mock_label`. Do not commit customer data.
+Grow a private set from real pipelines by exporting human overrides (below), reviewing the file before sharing, keeping failure shape, and assigning `cluster_key` + `label` + `mock_label`. Do not commit customer data.
+
+## Export human labels from Suitrun
+
+`GET /api/v1/projects/{id}/triage/gold.jsonl` (`cases.view`) returns NDJSON (`application/x-ndjson`) for clusters with a **human** `cluster_labels` row (`source = 'human'`). Model-only clusters are omitted. Empty projects return **200 with an empty body**.
+
+| Query | Notes |
+|-------|--------|
+| `since` | Optional ISO-8601 timestamp; only labels created at or after this time |
+| `limit` | Optional; server clamps to 1..=5000 (default 1000) |
+
+Each line matches the gold schema above: `cluster_key` is the cluster fingerprint, `label` is the human label, `mock_label` is the latest model label when present (else the human label), `notes` is the override rationale. Failure text, log snippets, and notes pass through the same triage redaction path used for LLM prompts (Authorization/Bearer, API keys, tokens, etc.). Review exported files before sharing outside your team.
+
+CLI:
+
+```bash
+suitrun-cli triage export-gold \
+  --url "$SUITRUN_URL" --token "$SUITRUN_TOKEN" \
+  --project-id "$SUITRUN_PROJECT_ID" \
+  --out ./gold.jsonl \
+  [--since 2026-01-01T00:00:00Z] [--limit 500]
+```
 
 ## Run the offline eval
 
@@ -27,7 +48,13 @@ Pure Rust metrics (cluster purity, signature collision rate, label accuracy over
 cargo test -p suitrun triage_gold_eval -- --nocapture
 ```
 
-The CI `rust` job runs `cargo test`, so this assertion ships with the default pipeline. The test fails if clustering regressions split or merge `cluster_key` buckets; it prints metric lines with `--nocapture`.
+Point either offline or live eval at an exported file with a single override (same `load_jsonl` parser):
+
+```bash
+SUITRUN_GOLD_PATH=./gold.jsonl cargo test -p suitrun triage_gold_eval -- --nocapture
+```
+
+The CI `rust` job runs `cargo test`, so the committed fixture assertion ships with the default pipeline. The test fails if clustering regressions split or merge `cluster_key` buckets; it prints metric lines with `--nocapture`.
 
 False-quarantine rate: share of human `product_bug` items whose prediction is `flaky`. The gold eval asserts `false_quarantine_rate ≤ 0.25` so CI blocks shipping if the fixture regresses above that bar for the opt-in quarantine policy.
 

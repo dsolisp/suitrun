@@ -1,6 +1,7 @@
-//! Cluster embeddings for similar-failure search (issue #64).
+//! Cluster embeddings for similar-failure search (issue #64) and case
+//! embeddings for semantic recommend (issue #111).
 //!
-//! Runs in the triage worker path only. Never blocks result ingest.
+//! Worker-only writes. Never blocks result ingest or case HTTP writes.
 //! With AI off this module is a no-op and `similar` returns `{disabled:true,items:[]}`.
 
 use pgvector::Vector;
@@ -158,4 +159,128 @@ pub async fn similar_clusters(
     .fetch_all(pool)
     .await?;
     Ok(Some(rows))
+}
+
+/// Text embedded for a case: title + external_key (+ latest summary when present).
+pub(crate) fn case_embed_source(external_key: &str, title: &str, summary: &str) -> String {
+    let mut parts = Vec::with_capacity(3);
+    let title = title.trim();
+    let key = external_key.trim();
+    let summary = summary.trim();
+    if !title.is_empty() {
+        parts.push(title);
+    }
+    if !key.is_empty() {
+        parts.push(key);
+    }
+    if !summary.is_empty() {
+        parts.push(summary);
+    }
+    triage::normalize_text(&parts.join("\n"))
+}
+
+#[derive(sqlx::FromRow)]
+struct CaseEmbedRow {
+    id: Uuid,
+    external_key: String,
+    title: String,
+    summary: String,
+}
+
+async fn load_case_embed_row(pool: &PgPool, case_id: Uuid) -> Option<CaseEmbedRow> {
+    sqlx::query_as(
+        r#"
+        SELECT c.id, c.external_key, c.title, COALESCE(cv.summary, '') AS summary
+        FROM cases c
+        LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
+        WHERE c.id = $1
+        "#,
+    )
+    .bind(case_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Embed one case (overwrite). AI off → no-op.
+pub async fn embed_case(pool: &PgPool, http: &reqwest::Client, ai: &AiConfig, case_id: Uuid) {
+    if !ai.enabled {
+        return;
+    }
+    let Some(row) = load_case_embed_row(pool, case_id).await else {
+        return;
+    };
+    let text = case_embed_source(&row.external_key, &row.title, &row.summary);
+    if text.is_empty() {
+        return;
+    }
+    match embed_text(http, ai, &text).await {
+        Ok(vec) => {
+            if let Err(e) = sqlx::query("UPDATE cases SET embedding = $2 WHERE id = $1")
+                .bind(case_id)
+                .bind(vec)
+                .execute(pool)
+                .await
+            {
+                tracing::warn!(%case_id, error = %e, "case embeddings: store failed");
+            }
+        }
+        Err(e) => tracing::warn!(%case_id, error = %e, "case embeddings: skipped"),
+    }
+}
+
+/// Embed up to `limit` cases in a project that still lack an embedding. AI off → no-op.
+pub async fn embed_cases_backfill(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    ai: &AiConfig,
+    project_id: Uuid,
+    limit: i64,
+) {
+    if !ai.enabled {
+        return;
+    }
+    let limit = limit.clamp(1, 200);
+    let Ok(rows) = sqlx::query_as::<_, CaseEmbedRow>(
+        r#"
+        SELECT c.id, c.external_key, c.title, COALESCE(cv.summary, '') AS summary
+        FROM cases c
+        LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
+        WHERE c.project_id = $1 AND c.embedding IS NULL
+        ORDER BY c.external_key
+        LIMIT $2
+        "#,
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    else {
+        tracing::warn!(%project_id, "case embeddings: backfill load failed");
+        return;
+    };
+    for row in rows {
+        let text = case_embed_source(&row.external_key, &row.title, &row.summary);
+        if text.is_empty() {
+            continue;
+        }
+        match embed_text(http, ai, &text).await {
+            Ok(vec) => {
+                if let Err(e) = sqlx::query(
+                    "UPDATE cases SET embedding = $2 WHERE id = $1 AND embedding IS NULL",
+                )
+                .bind(row.id)
+                .bind(vec)
+                .execute(pool)
+                .await
+                {
+                    tracing::warn!(case_id = %row.id, error = %e, "case embeddings: backfill store failed");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(case_id = %row.id, error = %e, "case embeddings: backfill skipped");
+            }
+        }
+    }
 }

@@ -287,6 +287,7 @@ pub(crate) async fn insert_case(
     .await?;
     insert_steps(&mut *tx, version_id, &body.steps).await?;
     tx.commit().await?;
+    let _ = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, case_id).await;
     Ok(CaseCreated {
         id: case_id,
         external_key,
@@ -462,6 +463,9 @@ pub(crate) async fn update_case(
         .await?
         .rows_affected(),
     )?;
+    if body.title.is_some() {
+        let _ = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await;
+    }
     Ok(Json(load_case(&state, id).await?))
 }
 
@@ -538,6 +542,7 @@ async fn insert_case_version(
     .await?;
     insert_steps(&mut *tx, row.id, &body.steps).await?;
     tx.commit().await?;
+    let _ = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await;
     Ok(row)
 }
 
@@ -723,6 +728,9 @@ pub struct RecommendRequest {
     pub changed_files: Vec<String>,
     #[serde(default)]
     pub run_id: Option<Uuid>,
+    /// Optional short natural-language diff summary (AI on only; ignored when AI is off).
+    #[serde(default)]
+    pub diff_summary: Option<String>,
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/recommend", tag = "ai", security(("bearer" = [])),
@@ -736,6 +744,13 @@ pub(crate) async fn recommend_cases(
 ) -> AppResult<Json<crate::recommend::RecommendResult>> {
     user.require_project(project_id)?;
     Ok(Json(
-        crate::recommend::recommend(&state, project_id, &body.changed_files, body.run_id).await?,
+        crate::recommend::recommend(
+            &state,
+            project_id,
+            &body.changed_files,
+            body.run_id,
+            body.diff_summary.as_deref(),
+        )
+        .await?,
     ))
 }
