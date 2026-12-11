@@ -36,7 +36,7 @@ Delivery uses a no-redirect, no-proxy client and pins resolved addresses so conn
 
 Slack/Discord formatters cover `run.triaged` and closed `run.updated` with a short line; other events get `Suitrun event: <name>`. There is no template language. Slack text escapes `&`, `<`, and `>` so `<!channel>` cannot ping.
 
-`PUT /api/v1/webhooks/{id}` takes an `UpdateWebhook` body. Omitting `format` leaves the stored format unchanged (`COALESCE`).
+`PUT /api/v1/webhooks/{id}` takes an `UpdateWebhook` body. Omitting `secret`, `events`, or `format` leaves that stored field unchanged (`COALESCE`). Send an empty `events` array to subscribe to all events; send `secret: ""` only when you intentionally clear the signing secret.
 
 ## `run.triaged` payload
 

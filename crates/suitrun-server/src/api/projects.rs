@@ -18,8 +18,8 @@ pub struct Project {
     pub description: String,
     pub case_counter: i64,
     pub quarantine_policy_enabled: bool,
-    /// `owner/name` for one-click GitHub issues; empty disables the UI button.
-    pub github_repo: String,
+    /// `owner/name` for one-click GitHub issues; null/absent disables the UI button.
+    pub github_repo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<DateTime<Utc>>,
 }
@@ -163,12 +163,13 @@ pub(crate) async fn update_project(
     Json(body): Json<UpdateProject>,
 ) -> AppResult<Json<Project>> {
     user.require_project(id)?;
-    let github_repo = match body.github_repo.as_deref() {
-        None => None,
-        Some("") => Some(String::new()),
+    // Three-state: omit → keep; `""` → NULL; otherwise normalize owner/name.
+    let (set_github_repo, github_repo_val) = match body.github_repo.as_deref() {
+        None => (false, None),
+        Some("") => (true, None),
         Some(raw) => {
             let (owner, name) = crate::github::parse_repo(raw)?;
-            Some(format!("{owner}/{name}"))
+            (true, Some(format!("{owner}/{name}")))
         }
     };
     ensure_affected(
@@ -178,7 +179,7 @@ pub(crate) async fn update_project(
                 description = COALESCE($3, description),
                 defect_url_template = COALESCE($4, defect_url_template),
                 quarantine_policy_enabled = COALESCE($5, quarantine_policy_enabled),
-                github_repo = COALESCE($6, github_repo),
+                github_repo = CASE WHEN $6 THEN $7 ELSE github_repo END,
                 updated_at = now()
              WHERE id = $1"#,
         )
@@ -187,7 +188,8 @@ pub(crate) async fn update_project(
         .bind(body.description.as_deref())
         .bind(body.defect_url_template.as_deref())
         .bind(body.quarantine_policy_enabled)
-        .bind(github_repo.as_deref())
+        .bind(set_github_repo)
+        .bind(github_repo_val.as_deref())
         .execute(&state.db)
         .await?
         .rows_affected(),

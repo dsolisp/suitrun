@@ -11,6 +11,12 @@ type Props = {
   projectId: string
 }
 
+function generateWebhookSecret(): string {
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 export function WebhooksSection({ projectId }: Props) {
   const { t } = useTranslation()
   const webhooksQuery = useWebhooks(projectId)
@@ -20,8 +26,15 @@ export function WebhooksSection({ projectId }: Props) {
   const [hookEvents, setHookEvents] = useState('run.triaged,run.updated')
   const [hookSecret, setHookSecret] = useState('')
   const [hookError, setHookError] = useState('')
+  const [copied, setCopied] = useState(false)
 
   const items = webhooksQuery.data?.items ?? []
+  const needsSecret = hookFormat === 'json'
+  const canCreate =
+    Boolean(hookUrl.trim()) &&
+    Boolean(projectId) &&
+    !createWebhook.isPending &&
+    (!needsSecret || Boolean(hookSecret.trim()))
 
   return (
     <section className="space-y-3">
@@ -43,9 +56,9 @@ export function WebhooksSection({ projectId }: Props) {
             >
               <div className="font-mono text-xs break-all">{wh.url}</div>
               <div className="mt-1 text-xs text-fg-muted">
-                {t(`admin.webhookFormat.${wh.format ?? 'json'}`)} ·{' '}
-                {(wh.events ?? []).length
-                  ? (wh.events ?? []).join(', ')
+                {t(`admin.webhookFormat.${wh.format}`)} ·{' '}
+                {wh.events.length
+                  ? wh.events.join(', ')
                   : t('admin.webhookEventsAll')}
               </div>
             </li>
@@ -82,46 +95,75 @@ export function WebhooksSection({ projectId }: Props) {
             onChange={(e) => setHookEvents(e.target.value)}
           />
         </div>
-        {hookFormat === 'json' ? (
+        {needsSecret ? (
           <div className="space-y-1 sm:col-span-2">
             <Label htmlFor="hook-secret">{t('admin.webhookSecret')}</Label>
-            <Input
-              id="hook-secret"
-              type="password"
-              autoComplete="off"
-              value={hookSecret}
-              onChange={(e) => setHookSecret(e.target.value)}
-              placeholder={t('admin.webhookSecretHint')}
-            />
+            <div className="flex flex-wrap gap-2">
+              <Input
+                id="hook-secret"
+                className="min-w-0 flex-1 font-mono"
+                autoComplete="off"
+                value={hookSecret}
+                onChange={(e) => {
+                  setCopied(false)
+                  setHookSecret(e.target.value)
+                }}
+                placeholder={t('admin.webhookSecretHint')}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setCopied(false)
+                  setHookSecret(generateWebhookSecret())
+                }}
+              >
+                {t('admin.webhookSecretGenerate')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!hookSecret}
+                onClick={() => {
+                  void navigator.clipboard.writeText(hookSecret).then(() => {
+                    setCopied(true)
+                  })
+                }}
+              >
+                {copied
+                  ? t('admin.webhookSecretCopied')
+                  : t('admin.webhookSecretCopy')}
+              </Button>
+            </div>
+            <p className="text-xs text-fg-muted">{t('admin.webhookSecretNote')}</p>
           </div>
         ) : null}
       </div>
       <Button
         type="button"
         size="sm"
-        disabled={!hookUrl.trim() || createWebhook.isPending || !projectId}
+        disabled={!canCreate}
         onClick={() => {
           setHookError('')
           const events = hookEvents
             .split(',')
             .map((e) => e.trim())
             .filter(Boolean)
-          const secret =
-            hookFormat === 'json'
-              ? hookSecret.trim() || crypto.randomUUID()
-              : ''
           createWebhook.mutate(
             {
               url: hookUrl.trim(),
               format: hookFormat,
               events,
               is_active: true,
-              secret,
+              secret: needsSecret ? hookSecret.trim() : '',
             },
             {
               onSuccess: () => {
                 setHookUrl('')
                 setHookSecret('')
+                setCopied(false)
               },
               onError: (err) => {
                 setHookError(serverErrorDetail(err, t('admin.webhookFailed')))

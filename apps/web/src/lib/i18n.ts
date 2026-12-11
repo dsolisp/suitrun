@@ -261,8 +261,6 @@ const resources = {
         githubRepoSave: 'Save repo',
         githubRepoHint:
           'Required for Create GitHub issue on triage clusters.',
-        githubRepoSaved: 'Repository saved.',
-        githubRepoFailed: 'Could not save github_repo.',
         webhooks: 'Webhooks',
         webhookUrl: 'URL',
         webhookFormatLabel: 'Format',
@@ -274,7 +272,12 @@ const resources = {
         webhookEvents: 'Events (comma-separated)',
         webhookEventsAll: 'all events',
         webhookSecret: 'Signing secret',
-        webhookSecretHint: 'Leave blank to auto-generate',
+        webhookSecretHint: 'Paste a secret or generate one',
+        webhookSecretGenerate: 'Generate',
+        webhookSecretCopy: 'Copy',
+        webhookSecretCopied: 'Copied',
+        webhookSecretNote:
+          'Copy the secret now — Suitrun never shows it again after create.',
         webhookCreate: 'Add webhook',
         webhookFailed: 'Could not create webhook.',
         webhookLoadFailed: 'Could not load webhooks.',

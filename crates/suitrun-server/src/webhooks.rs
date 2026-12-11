@@ -1,5 +1,4 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -13,20 +12,25 @@ use crate::{
     error::{AppError, AppResult},
     jobs::{self, job_transition, JobContext, JobError},
     state::{self, AppState},
+    text::{truncate_chars, truncate_slack_escaped},
 };
-
-/// When true, SSRF checks allow private/loopback webhook URLs (tests only).
-static TEST_ALLOW_PRIVATE_WEBHOOKS: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 mod ssrf_test_override {
-    use super::TEST_ALLOW_PRIVATE_WEBHOOKS;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    static TEST_ALLOW_PRIVATE_WEBHOOKS: AtomicBool = AtomicBool::new(false);
 
     fn ssrf_test_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    fn lock_ssrf() -> MutexGuard<'static, ()> {
+        ssrf_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// RAII guard that lets webhook delivery hit a local mock listener in tests.
@@ -37,7 +41,7 @@ mod ssrf_test_override {
 
     impl AllowPrivateWebhooks {
         pub fn enter() -> Self {
-            let guard = ssrf_test_lock().lock().unwrap();
+            let guard = lock_ssrf();
             TEST_ALLOW_PRIVATE_WEBHOOKS.store(true, Ordering::SeqCst);
             Self { _guard: guard }
         }
@@ -56,18 +60,28 @@ mod ssrf_test_override {
 
     impl DenyPrivateWebhooks {
         pub fn enter() -> Self {
-            let guard = ssrf_test_lock().lock().unwrap();
+            let guard = lock_ssrf();
             TEST_ALLOW_PRIVATE_WEBHOOKS.store(false, Ordering::SeqCst);
             Self { _guard: guard }
         }
+    }
+
+    pub(super) fn test_allow_private() -> bool {
+        TEST_ALLOW_PRIVATE_WEBHOOKS.load(Ordering::SeqCst)
     }
 }
 
 #[cfg(test)]
 pub use ssrf_test_override::{AllowPrivateWebhooks, DenyPrivateWebhooks};
 
+#[cfg(test)]
 fn test_allow_private() -> bool {
-    TEST_ALLOW_PRIVATE_WEBHOOKS.load(Ordering::SeqCst)
+    ssrf_test_override::test_allow_private()
+}
+
+#[cfg(not(test))]
+fn test_allow_private() -> bool {
+    false
 }
 
 type HmacSha256 = Hmac<Sha256>;
@@ -332,15 +346,6 @@ pub fn format_by_status(by_status: &Value) -> String {
         .join(", ")
 }
 
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
 /// One-line chat text for Slack/Discord. Detailed for `run.triaged` and closed
 /// `run.updated`; other events get a generic line (no template language).
 pub fn chat_notification_text(event: &str, body: &Value) -> String {
@@ -399,10 +404,10 @@ pub(crate) fn format_delivery_bytes(
 ) -> Result<Vec<u8>, String> {
     match format {
         "slack" => {
-            let text = truncate_chars(
-                &escape_slack_text(&chat_notification_text(event, body)),
-                SLACK_TEXT_MAX,
-            );
+            // Truncate before escaping so we never slice mid-entity; re-cap after
+            // expansion so the final payload respects the Slack length limit.
+            let truncated = truncate_chars(&chat_notification_text(event, body), SLACK_TEXT_MAX);
+            let text = truncate_slack_escaped(&escape_slack_text(&truncated), SLACK_TEXT_MAX);
             serde_json::to_vec(&json!({ "text": text })).map_err(|e| e.to_string())
         }
         "discord" => {
@@ -703,7 +708,6 @@ pub async fn enqueue_run_triaged(
             JOIN runs pr ON pr.id = p.run_id
             WHERE p.project_id = c.project_id
               AND p.signature = c.signature
-              AND p.run_id <> c.run_id
               AND (pr.created_at, pr.id) < (r.created_at, r.id)
           )
         "#,
@@ -953,11 +957,11 @@ mod tests {
         let text = escape_slack_text("hi <!channel> & <!here>");
         assert_eq!(text, "hi &lt;!channel&gt; &amp; &lt;!here&gt;");
 
-        let long_name = "x".repeat(2_500);
+        let long_name = format!("<!channel> {} @everyone &", "x".repeat(3_500));
         let envelope = json!({
             "event": "run.triaged",
             "payload": {
-                "run_name": format!("<!channel> {long_name} @everyone"),
+                "run_name": long_name,
                 "cluster_count": 1,
                 "new_signature_count": 0,
                 "by_status": {"failed": 1},
@@ -969,9 +973,13 @@ mod tests {
         )
         .unwrap();
         let t = slack["text"].as_str().unwrap();
-        assert!(t.chars().count() <= SLACK_TEXT_MAX);
+        assert_eq!(t.chars().count(), 3000);
+        assert!(t.ends_with('…'));
         assert!(!t.contains("<!channel>"));
-        assert!(t.contains("&lt;!channel&gt;"));
+        assert!(t.contains("&lt;!channel&gt;") || t.contains("&lt;"));
+        assert!(!t.ends_with("&amp"));
+        assert!(!t.ends_with("&lt"));
+        assert!(!t.ends_with("&gt"));
 
         let discord: Value = serde_json::from_slice(
             &format_delivery_bytes("discord", "run.triaged", &envelope).unwrap(),

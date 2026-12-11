@@ -243,7 +243,7 @@ export function DashboardPage() {
                       ? 'text-sm text-status-failed'
                       : 'text-sm text-fg-muted'
                   }
-                  role={settingsMsg.kind === 'err' ? 'alert' : undefined}
+                  role={settingsMsg.kind === 'err' ? 'alert' : 'status'}
                 >
                   {settingsMsg.text}
                 </p>

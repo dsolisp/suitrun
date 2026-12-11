@@ -238,6 +238,14 @@ db_test!(
         let body = last_body.lock().unwrap().clone();
         let md = body["body"].as_str().unwrap();
         assert!(md.contains("## Failure"));
+        assert!(
+            md.contains("Expected 200 got 500"),
+            "seeded failure message must reach GitHub body: {md}"
+        );
+        assert!(
+            md.contains("at LoginPage.submit(LoginPage.ts:42)"),
+            "seeded stack line must reach GitHub body: {md}"
+        );
         assert!(md.contains("## Affected cases"));
         assert!(md.contains("Open cluster"));
         assert!(md.contains(&format!("?cluster={cluster_id}")));
@@ -279,6 +287,101 @@ db_test!(
         assert_eq!(n, 1);
     }
 );
+
+db_test!(github_issue_caps_distinct_case_keys_at_20, |pool, dir| {
+    use crate::test_support::seed_run_with_cases;
+
+    let (gh_base, hits, last_body, _, _) = mock_github().await;
+    let (_state, app, token) =
+        boot_with_github(pool.clone(), &dir, Some("ghs_test_token"), gh_base).await;
+
+    let titles: Vec<String> = (0..22).map(|i| format!("case-{i:02}")).collect();
+    let title_refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let fx = seed_run_with_cases(&app, &token, &title_refs).await;
+    let failure = json!({
+        "status": "failed",
+        "raw_failure": {
+            "type": "AssertionError",
+            "message": "same boom for cluster",
+            "stack": "at boom(file.ts:1)"
+        }
+    });
+    for c in &fx.cases {
+        let (st, res) = send(
+            &app,
+            auth(
+                "POST",
+                &format!("/tests/{}/results", c.test_id),
+                &token,
+                Some(&failure.to_string()),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{res}");
+    }
+    // Duplicate result on the first case — same signature, must not double-count the key.
+    let (st, res) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/tests/{}/results", fx.cases[0].test_id),
+            &token,
+            Some(&failure.to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+
+    triage::triage_run(&pool, fx.run_id).await.unwrap();
+    let cluster_id: Uuid = sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
+        .bind(fx.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let member_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM result_cluster_members WHERE cluster_id = $1")
+            .bind(cluster_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(member_count, 23, "22 cases + 1 duplicate result");
+    sqlx::query("UPDATE projects SET github_repo = 'acme/app' WHERE id = $1")
+        .bind(fx.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (st, defect) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/clusters/{cluster_id}/defects/github"),
+            &token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{defect}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let md = last_body.lock().unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let listed: Vec<&str> = md
+        .lines()
+        .filter(|l| l.starts_with("- `") && l.ends_with('`'))
+        .collect();
+    assert_eq!(listed.len(), 20, "body keys: {listed:?}");
+    let mut seen = std::collections::BTreeSet::new();
+    for line in &listed {
+        assert!(seen.insert(*line), "duplicate key line {line}");
+    }
+    assert!(
+        md.contains("- _…and 2 more_"),
+        "expected exact overflow count: {md}"
+    );
+});
 
 db_test!(github_issue_concurrent_clicks_one_outbound, |pool, dir| {
     let (gh_base, hits, _, _, _) = mock_github().await;
@@ -457,6 +560,65 @@ db_test!(update_project_rejects_bad_github_repo, |pool, dir| {
     }
 });
 
+db_test!(
+    update_project_normalizes_and_clears_github_repo,
+    |pool, dir| {
+        let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
+        let key = format!("p{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let (_, project) = send(
+            &app,
+            auth(
+                "POST",
+                "/projects",
+                &token,
+                Some(&format!(r#"{{"key":"{key}","name":"P"}}"#)),
+            ),
+        )
+        .await;
+        let pid = project["id"].as_str().unwrap();
+
+        let (st, body) = send(
+            &app,
+            auth(
+                "PUT",
+                &format!("/projects/{pid}"),
+                &token,
+                Some(r#"{"github_repo":" acme/widget "}"#),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["github_repo"], "acme/widget");
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
+                .bind(Uuid::parse_str(pid).unwrap())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.as_deref(), Some("acme/widget"));
+
+        let (st, body) = send(
+            &app,
+            auth(
+                "PUT",
+                &format!("/projects/{pid}"),
+                &token,
+                Some(r#"{"github_repo":""}"#),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert!(body["github_repo"].is_null(), "{body}");
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
+                .bind(Uuid::parse_str(pid).unwrap())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(stored.is_none(), "{stored:?}");
+    }
+);
+
 db_test!(webhook_format_persists_and_update_preserves, |pool, dir| {
     let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
     let key = format!("w{}", &Uuid::new_v4().simple().to_string()[..8]);
@@ -506,9 +668,7 @@ db_test!(webhook_format_persists_and_update_preserves, |pool, dir| {
             "PUT",
             &format!("/webhooks/{wid}"),
             &token,
-            Some(
-                r#"{"url":"https://hooks.example.com/slack2","secret":"s3cret","events":["run.triaged"],"is_active":true}"#,
-            ),
+            Some(r#"{"url":"https://hooks.example.com/slack2","is_active":true}"#),
         ),
     )
     .await;
@@ -521,6 +681,15 @@ db_test!(webhook_format_persists_and_update_preserves, |pool, dir| {
     assert_eq!(st, StatusCode::OK, "{list}");
     assert_eq!(list["items"][0]["format"], "slack");
     assert_eq!(list["items"][0]["url"], "https://hooks.example.com/slack2");
+    assert_eq!(list["items"][0]["events"], json!(["run.triaged"]));
+
+    let wid_uuid = Uuid::parse_str(wid).unwrap();
+    let secret_after_omit: String = sqlx::query_scalar("SELECT secret FROM webhooks WHERE id = $1")
+        .bind(wid_uuid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(secret_after_omit, "s3cret");
 
     let (st, _) = send(
         &app,
@@ -529,7 +698,7 @@ db_test!(webhook_format_persists_and_update_preserves, |pool, dir| {
             &format!("/webhooks/{wid}"),
             &token,
             Some(
-                r#"{"url":"https://hooks.example.com/discord","secret":"","events":["run.triaged"],"format":"discord","is_active":true}"#,
+                r#"{"url":"https://hooks.example.com/discord","format":"discord","is_active":true}"#,
             ),
         ),
     )
@@ -542,6 +711,36 @@ db_test!(webhook_format_persists_and_update_preserves, |pool, dir| {
     .await;
     assert_eq!(st, StatusCode::OK, "{list}");
     assert_eq!(list["items"][0]["format"], "discord");
+    assert_eq!(list["items"][0]["events"], json!(["run.triaged"]));
+    let secret_after_format: String =
+        sqlx::query_scalar("SELECT secret FROM webhooks WHERE id = $1")
+            .bind(wid_uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(secret_after_format, "s3cret");
+
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/webhooks/{wid}"),
+            &token,
+            Some(
+                r#"{"url":"https://hooks.example.com/discord2","secret":"kept-unless-set","is_active":true}"#,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, list) = send(
+        &app,
+        auth("GET", &format!("/projects/{pid}/webhooks"), &token, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    assert_eq!(list["items"][0]["format"], "discord");
+    assert_eq!(list["items"][0]["events"], json!(["run.triaged"]));
 
     let (st, j) = send(
         &app,
@@ -549,12 +748,77 @@ db_test!(webhook_format_persists_and_update_preserves, |pool, dir| {
             "POST",
             &format!("/projects/{pid}/webhooks"),
             &token,
-            Some(r#"{"url":"https://hooks.example.com/json","events":["run.updated"]}"#),
+            Some(
+                r#"{"url":"https://hooks.example.com/json","secret":"json-secret","events":["run.updated"]}"#,
+            ),
         ),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{j}");
     assert_eq!(j["format"], "json");
+});
+
+db_test!(update_webhook_omitted_fields_preserve_db, |pool, dir| {
+    let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
+    let key = format!("w{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (_, project) = send(
+        &app,
+        auth(
+            "POST",
+            "/projects",
+            &token,
+            Some(&format!(r#"{{"key":"{key}","name":"W"}}"#)),
+        ),
+    )
+    .await;
+    let pid = project["id"].as_str().unwrap();
+    let (st, created) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/projects/{pid}/webhooks"),
+            &token,
+            Some(
+                r#"{"url":"https://hooks.example.com/a","secret":"original-secret","events":["run.triaged","run.updated"],"format":"slack","is_active":true}"#,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let wid = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/webhooks/{wid}"),
+            &token,
+            Some(r#"{"url":"https://hooks.example.com/b","is_active":true}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    #[derive(sqlx::FromRow)]
+    struct HookRow {
+        secret: String,
+        events: Vec<String>,
+        format: String,
+        url: String,
+    }
+    let row: HookRow =
+        sqlx::query_as("SELECT secret, events, format, url FROM webhooks WHERE id = $1")
+            .bind(wid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row.url, "https://hooks.example.com/b");
+    assert_eq!(row.secret, "original-secret");
+    assert_eq!(
+        row.events,
+        vec!["run.triaged".to_string(), "run.updated".to_string()]
+    );
+    assert_eq!(row.format, "slack");
 });
 
 db_test!(run_triaged_emitted_once_after_triage_job, |pool, dir| {

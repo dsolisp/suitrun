@@ -6994,8 +6994,7 @@
                 "name",
                 "description",
                 "case_counter",
-                "quarantine_policy_enabled",
-                "github_repo"
+                "quarantine_policy_enabled"
               ],
               "properties": {
                 "case_counter": {
@@ -7013,8 +7012,11 @@
                   "type": "string"
                 },
                 "github_repo": {
-                  "type": "string",
-                  "description": "`owner/name` for one-click GitHub issues; empty disables the UI button."
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "`owner/name` for one-click GitHub issues; null/absent disables the UI button."
                 },
                 "id": {
                   "type": "string",
@@ -7559,8 +7561,7 @@
           "name",
           "description",
           "case_counter",
-          "quarantine_policy_enabled",
-          "github_repo"
+          "quarantine_policy_enabled"
         ],
         "properties": {
           "case_counter": {
@@ -7578,8 +7579,11 @@
             "type": "string"
           },
           "github_repo": {
-            "type": "string",
-            "description": "`owner/name` for one-click GitHub issues; empty disables the UI button."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`owner/name` for one-click GitHub issues; null/absent disables the UI button."
           },
           "id": {
             "type": "string",
@@ -8675,10 +8679,14 @@
         ],
         "properties": {
           "events": {
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
               "type": "string"
-            }
+            },
+            "description": "When omitted, the existing events list is preserved."
           },
           "format": {
             "type": [
@@ -8691,7 +8699,11 @@
             "type": "boolean"
           },
           "secret": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When omitted, the existing secret is preserved."
           },
           "url": {
             "type": "string"

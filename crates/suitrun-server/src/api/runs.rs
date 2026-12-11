@@ -934,11 +934,12 @@ pub(crate) async fn create_cluster_defect_github(
             "GitHub integration is not configured (set SUITRUN_GITHUB_TOKEN)".into(),
         ));
     };
-    let github_repo: String = sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
-        .bind(project_id)
-        .fetch_one(&state.db)
-        .await?;
-    let (owner, repo) = crate::github::parse_repo(&github_repo)?;
+    let github_repo: Option<String> =
+        sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
+            .bind(project_id)
+            .fetch_one(&state.db)
+            .await?;
+    let (owner, repo) = crate::github::parse_repo(github_repo.as_deref().unwrap_or(""))?;
 
     // Hold the cluster row across the duplicate check, outbound GitHub call, and
     // defect insert so concurrent clicks serialize (#112 exactly-one).
@@ -997,10 +998,11 @@ pub(crate) async fn create_cluster_defect_github(
         JOIN cases c ON c.id = t.case_id
         WHERE m.cluster_id = $1
         ORDER BY c.external_key
-        LIMIT 20
+        LIMIT $2
         "#,
     )
     .bind(id)
+    .bind(crate::github::MAX_CASES as i64)
     .fetch_all(&mut *tx)
     .await?;
 

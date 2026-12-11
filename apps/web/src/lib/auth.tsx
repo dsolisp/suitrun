@@ -36,7 +36,7 @@ function mapUser(raw: Schemas['AuthUser']): User {
     email: raw.email,
     displayName: raw.display_name,
     role: raw.global_role,
-    permissions: raw.permissions ?? [],
+    permissions: raw.permissions,
   }
 }
 

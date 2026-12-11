@@ -505,10 +505,12 @@ pub(crate) async fn create_webhook(
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct UpdateWebhook {
     pub url: String,
+    /// When omitted, the existing secret is preserved.
     #[serde(default)]
-    pub secret: String,
+    pub secret: Option<String>,
+    /// When omitted, the existing events list is preserved.
     #[serde(default)]
-    pub events: Vec<String>,
+    pub events: Option<Vec<String>>,
     /// When omitted, the existing format is preserved.
     #[serde(default)]
     pub format: Option<String>,
@@ -532,12 +534,18 @@ pub(crate) async fn update_webhook(
     };
     ensure_affected(
         sqlx::query(
-            r#"UPDATE webhooks SET url = $2, secret = $3, events = $4, format = COALESCE($5, format), is_active = $6 WHERE id = $1"#,
+            r#"UPDATE webhooks SET
+                url = $2,
+                secret = COALESCE($3, secret),
+                events = COALESCE($4, events),
+                format = COALESCE($5, format),
+                is_active = $6
+             WHERE id = $1"#,
         )
         .bind(id)
         .bind(&body.url)
-        .bind(&body.secret)
-        .bind(&body.events)
+        .bind(body.secret.as_deref())
+        .bind(body.events.as_ref())
         .bind(format)
         .bind(body.is_active)
         .execute(&state.db)

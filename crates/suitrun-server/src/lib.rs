@@ -22,6 +22,7 @@ pub mod quarantine;
 pub mod recommend;
 pub mod scopes;
 pub mod state;
+pub mod text;
 pub mod tls;
 pub mod triage;
 pub mod visual;

@@ -5,10 +5,12 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::text::truncate_chars;
 use crate::webhooks;
 
 const MAX_STACK_CHARS: usize = 4_000;
-const MAX_CASES: usize = 20;
+/// Cap on distinct case keys listed in a GitHub issue body.
+pub(crate) const MAX_CASES: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct CreatedIssue {
@@ -49,15 +51,6 @@ pub fn parse_repo(raw: &str) -> AppResult<(String, String)> {
     Ok((owner.to_string(), name.to_string()))
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
 /// Fence longer than any backtick run in `text` (min 3) so untrusted text cannot break out.
 pub fn code_fence(text: &str) -> String {
     let mut longest = 0usize;
@@ -79,6 +72,7 @@ pub fn sanitize_case_key(key: &str) -> String {
 }
 
 /// Build a markdown issue body (no secrets, no raw artifact bytes).
+/// `case_keys` must already be capped by the caller (`MAX_CASES`).
 pub fn issue_markdown(
     run_id: Uuid,
     cluster_id: Uuid,
@@ -88,7 +82,7 @@ pub fn issue_markdown(
     case_key_total: usize,
     flake_stats: &serde_json::Value,
 ) -> String {
-    let failure = truncate(representative_text.trim(), MAX_STACK_CHARS);
+    let failure = truncate_chars(representative_text.trim(), MAX_STACK_CHARS);
     let fence = code_fence(&failure);
     let mut body = String::new();
     body.push_str("## Failure\n\n");
@@ -103,13 +97,16 @@ pub fn issue_markdown(
     if case_keys.is_empty() {
         body.push_str("_none_\n\n");
     } else {
-        for key in case_keys.iter().take(MAX_CASES) {
+        for key in case_keys {
             body.push_str("- `");
             body.push_str(&sanitize_case_key(key));
             body.push_str("`\n");
         }
-        if case_key_total > MAX_CASES {
-            body.push_str(&format!("- _…and {} more_\n", case_key_total - MAX_CASES));
+        if case_key_total > case_keys.len() {
+            body.push_str(&format!(
+                "- _…and {} more_\n",
+                case_key_total - case_keys.len()
+            ));
         }
         body.push('\n');
     }
@@ -146,14 +143,11 @@ fn map_github_status(status: reqwest::StatusCode) -> AppError {
         403 => AppError::BadRequest("GitHub denied access to this repository".into()),
         404 => AppError::BadRequest("GitHub repository not found or inaccessible".into()),
         422 => AppError::BadRequest("GitHub rejected the issue (validation error)".into()),
-        code if status.is_server_error() => {
-            AppError::Unavailable(format!("GitHub issue create failed with HTTP {code}"))
-        }
         code => AppError::Unavailable(format!("GitHub issue create failed with HTTP {code}")),
     }
 }
 
-/// POST `/repos/{owner}/{repo}/issues` via the SSRF-safe delivery client.
+/// POST `/repos/{owner}/{repo}/issues` via the SSRF-safe outbound client.
 pub async fn create_issue(
     api_base: &str,
     token: &str,
@@ -259,6 +253,26 @@ mod tests {
     #[test]
     fn sanitize_case_key_neutralizes_fence_and_mentions() {
         assert_eq!(sanitize_case_key("a`b@everyone"), "a'b(at)everyone");
+    }
+
+    #[test]
+    fn issue_markdown_truncates_failure_to_literal_4000() {
+        let long = "y".repeat(4500);
+        let md = issue_markdown(
+            Uuid::nil(),
+            Uuid::from_u128(1),
+            None,
+            &long,
+            &[],
+            0,
+            &json!(null),
+        );
+        let start = md.find("```\n").unwrap() + 4;
+        let end = md[start..].find("\n```").unwrap() + start;
+        let failure = &md[start..end];
+        assert_eq!(failure.chars().count(), 4000);
+        assert!(failure.ends_with('…'));
+        assert!(failure.starts_with('y'));
     }
 
     #[test]
