@@ -204,8 +204,7 @@ pub struct ArtifactSha {
 }
 
 /// Paginated list envelope (matches server `Page<T>` JSON).
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Deserialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub total: i64,
@@ -248,12 +247,9 @@ pub struct RunCompare {
 }
 
 /// Subset of a triage cluster used by CLI markdown summaries.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Deserialize)]
 pub struct ClusterBrief {
     pub signature: String,
     pub size: i32,
     pub effective_label: Option<String>,
-    #[serde(default)]
-    pub representative_text: String,
 }

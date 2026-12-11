@@ -85,7 +85,7 @@ jobs:
           # base-run-id: ${{ vars.SUITRUN_MAIN_RUN_ID }}
 ```
 
-Rendering lives in `suitrun-cli runs summary --format markdown` (polls clusters briefly; skips them if triage is still pending). Compare two runs with `suitrun-cli runs compare --run-id … --base …` (`--fail-on-new-failures` exits non-zero on clean regressions).
+Rendering lives in `suitrun-cli runs summary --format markdown`. For a **closed** run with failures, `--wait-clusters-secs` (default 10) polls until clusters appear or the budget expires; a closed run with **zero** failures skips the wait immediately. Open runs mark triage pending without sleeping. Compare two runs with `suitrun-cli runs compare --run-id … --base …` (`--fail-on-new-failures` exits non-zero on clean regressions).
 
 ## 1. Create a CI token
 

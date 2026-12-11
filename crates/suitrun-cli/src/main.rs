@@ -184,7 +184,7 @@ enum RunsCmd {
         /// Optional base run for newly-failing section
         #[arg(long)]
         base: Option<Uuid>,
-        /// Poll clusters up to this many seconds (0 = do not wait)
+        /// Closed runs with failures: poll for clusters up to this many seconds (0 = fetch once, no poll). Closed runs with zero failures skip waiting. Open runs mark triage pending without sleeping.
         #[arg(long, default_value_t = 10)]
         wait_clusters_secs: u64,
     },
@@ -341,29 +341,29 @@ async fn fetch_all_compare(
     const PAGE: i64 = 200;
     let mut offset = 0_i64;
     let mut items = Vec::new();
-    let first: suitrun_api_types::RunCompare = client
-        .get_json(&format!(
-            "/api/v1/runs/{run_id}/compare?base={base}&limit={PAGE}&offset=0"
-        ))
-        .await
-        .context("GET /runs/.../compare")?;
-    let total = first.total;
-    let head_run_id = first.head_run_id;
-    let base_run_id = first.base_run_id;
-    items.extend(first.items);
-    offset += PAGE;
-    while (items.len() as i64) < total {
+    let mut head_run_id = run_id;
+    let mut base_run_id = base;
+    let mut total = 0_i64;
+    loop {
         let page: suitrun_api_types::RunCompare = client
             .get_json(&format!(
                 "/api/v1/runs/{run_id}/compare?base={base}&limit={PAGE}&offset={offset}"
             ))
             .await
             .context("GET /runs/.../compare")?;
+        if offset == 0 {
+            total = page.total;
+            head_run_id = page.head_run_id;
+            base_run_id = page.base_run_id;
+        }
         if page.items.is_empty() {
             break;
         }
         items.extend(page.items);
-        offset += PAGE;
+        if !summary::need_another_compare_page(items.len(), total) {
+            break;
+        }
+        offset = summary::advance_compare_offset(offset, PAGE);
     }
     Ok(suitrun_api_types::RunCompare {
         head_run_id,
@@ -383,7 +383,7 @@ async fn runs_compare(
 ) -> Result<()> {
     let cmp = fetch_all_compare(client, run_id, base).await?;
     print!("{}", summary::render_compare_text(&cmp));
-    if fail_on_new_failures && summary::has_blocking_new_failures(&cmp.items) {
+    if summary::should_exit_fail_on_new_failures(fail_on_new_failures, &cmp.items) {
         bail!("newly failing cases vs base (use without --fail-on-new-failures to ignore)");
     }
     Ok(())
@@ -416,39 +416,43 @@ async fn runs_summary(
         + summary::status_count(&summary.by_status, "quarantined");
     let mut clusters: Vec<suitrun_api_types::ClusterBrief> = Vec::new();
     let mut triage_pending = false;
-    if fail_count > 0 {
-        let run: RunStatusBrief = client
-            .get_json(&format!("/api/v1/runs/{run_id}"))
-            .await
-            .context("GET /runs/...")?;
-        if run.status != "closed" {
-            // Triage only runs after close; do not burn the wait budget.
-            triage_pending = true;
-        } else if wait_clusters_secs == 0 {
-            let page: suitrun_api_types::Page<suitrun_api_types::ClusterBrief> = client
-                .get_json(&format!("/api/v1/runs/{run_id}/clusters?limit=5"))
+    // Closed + zero failures: skip cluster wait entirely (no sleep).
+    match summary::cluster_wait_plan(fail_count, wait_clusters_secs) {
+        summary::ClusterWaitPlan::Skip => {}
+        summary::ClusterWaitPlan::Probe { poll } => {
+            let run: RunStatusBrief = client
+                .get_json(&format!("/api/v1/runs/{run_id}"))
                 .await
-                .context("GET /runs/.../clusters")?;
-            clusters = page.items;
-            triage_pending = clusters.is_empty();
-        } else {
-            let deadline =
-                std::time::Instant::now() + std::time::Duration::from_secs(wait_clusters_secs);
-            loop {
+                .context("GET /runs/...")?;
+            if summary::triage_pending_if_run_open(&run.status) {
+                // Triage only runs after close; do not burn the wait budget.
+                triage_pending = true;
+            } else if !poll {
                 let page: suitrun_api_types::Page<suitrun_api_types::ClusterBrief> = client
                     .get_json(&format!("/api/v1/runs/{run_id}/clusters?limit=5"))
                     .await
                     .context("GET /runs/.../clusters")?;
-                if !page.items.is_empty() {
-                    clusters = page.items;
-                    triage_pending = false;
-                    break;
+                clusters = page.items;
+                triage_pending = clusters.is_empty();
+            } else {
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_secs(wait_clusters_secs);
+                loop {
+                    let page: suitrun_api_types::Page<suitrun_api_types::ClusterBrief> = client
+                        .get_json(&format!("/api/v1/runs/{run_id}/clusters?limit=5"))
+                        .await
+                        .context("GET /runs/.../clusters")?;
+                    if !page.items.is_empty() {
+                        clusters = page.items;
+                        triage_pending = false;
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        triage_pending = true;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
-                if std::time::Instant::now() >= deadline {
-                    triage_pending = true;
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
         }
     }

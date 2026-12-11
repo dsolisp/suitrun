@@ -51,7 +51,7 @@ pub struct ProjectReportSummary {
     pub tests_by_status: Value,
 }
 
-pub use suitrun_api_types::{RunCompare, RunCompareItem, RunReportSummary};
+use suitrun_api_types::{RunCompare, RunCompareItem, RunReportSummary};
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SearchOut {
@@ -159,6 +159,15 @@ struct RunCompareRow {
 
 /// Compare head vs base by `case_id`.
 ///
+/// Duplicate `tests` rows for the same `case_id` (possible when `config_id` is
+/// NULL) are collapsed with `DISTINCT ON (case_id)` ordered by
+/// `position ASC, id ASC` so the lowest-position row wins (stable even though
+/// `tests.id` is a random UUID).
+///
+/// Result rows are ordered by bucket
+/// (`newly_failing`, `still_failing`, `fixed`, `only_in_head`, `only_in_base`)
+/// then `external_key`.
+///
 /// `flaky_or_quarantined` is true when either side's status is `quarantined`, an
 /// active `result_quarantines` row exists for the case, or a flaky-candidate
 /// cluster on the **head or base** run includes the case.
@@ -188,17 +197,18 @@ pub(crate) async fn compare_runs(
     let (limit, offset) = q.bounds();
 
     // One query: dedupe per case_id, classify buckets, page + total via window.
+    // Tie-break for DISTINCT ON: lowest `position`, then lowest `id`.
     let rows: Vec<RunCompareRow> = sqlx::query_as(
         r#"
         WITH head_tests AS (
             SELECT DISTINCT ON (case_id) case_id, latest_status
             FROM tests WHERE run_id = $1
-            ORDER BY case_id, id
+            ORDER BY case_id, position ASC, id ASC
         ),
         base_tests AS (
             SELECT DISTINCT ON (case_id) case_id, latest_status
             FROM tests WHERE run_id = $2
-            ORDER BY case_id, id
+            ORDER BY case_id, position ASC, id ASC
         ),
         paired AS (
             SELECT
@@ -278,6 +288,16 @@ pub(crate) async fn compare_runs(
             t.total
         FROM totals t
         LEFT JOIN paged p ON true
+        ORDER BY
+            CASE p.bucket
+                WHEN 'newly_failing' THEN 0
+                WHEN 'still_failing' THEN 1
+                WHEN 'fixed' THEN 2
+                WHEN 'only_in_head' THEN 3
+                WHEN 'only_in_base' THEN 4
+                ELSE 5
+            END,
+            p.external_key
         "#,
     )
     .bind(head_id)

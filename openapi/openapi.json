@@ -3454,7 +3454,7 @@
           "reports"
         ],
         "summary": "Compare head vs base by `case_id`.",
-        "description": "`flaky_or_quarantined` is true when either side's status is `quarantined`, an\nactive `result_quarantines` row exists for the case, or a flaky-candidate\ncluster on the **head or base** run includes the case.",
+        "description": "Duplicate `tests` rows for the same `case_id` (possible when `config_id` is\nNULL) are collapsed with `DISTINCT ON (case_id)` ordered by\n`position ASC, id ASC` so the lowest-position row wins (stable even though\n`tests.id` is a random UUID).\n\nResult rows are ordered by bucket\n(`newly_failing`, `still_failing`, `fixed`, `only_in_head`, `only_in_base`)\nthen `external_key`.\n\n`flaky_or_quarantined` is true when either side's status is `quarantined`, an\nactive `result_quarantines` row exists for the case, or a flaky-candidate\ncluster on the **head or base** run includes the case.",
         "operationId": "compare_runs",
         "parameters": [
           {

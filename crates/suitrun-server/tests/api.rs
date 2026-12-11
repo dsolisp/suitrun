@@ -613,7 +613,7 @@ async fn role_permission_matrix(pool: PgPool) {
     let run_put = format!("/runs/{}", s.run_id);
     let run_body = json!({"name": "renamed-by-role"});
     let report_get = format!("/projects/{}/reports/summary", s.project_id);
-    let compare_get = format!("/runs/{}/compare?base={}", s.run_id, s.run_id);
+    let compare_path = format!("/runs/{}/compare?base={}", s.run_id, s.run_id);
     let admin_users = "/admin/users".to_string();
 
     // role, method, path, body, want
@@ -624,8 +624,8 @@ async fn role_permission_matrix(pool: PgPool) {
         ("viewer", "GET", &cases_get, None, StatusCode::OK),
         ("tester", "GET", &history_get, None, StatusCode::OK),
         ("viewer", "GET", &history_get, None, StatusCode::OK),
-        ("tester", "GET", &compare_get, None, StatusCode::OK),
-        ("viewer", "GET", &compare_get, None, StatusCode::OK),
+        ("tester", "GET", &compare_path, None, StatusCode::OK),
+        ("viewer", "GET", &compare_path, None, StatusCode::OK),
         (
             "admin",
             "POST",
@@ -745,21 +745,6 @@ async fn create_run_with_cases(
     run["id"].as_str().unwrap().to_string()
 }
 
-async fn create_empty_run(app: &Router, session: &str, project_id: &str, name: &str) -> String {
-    let (st, run) = json(
-        app,
-        req(
-            "POST",
-            &format!("/projects/{project_id}/runs"),
-            Some(session),
-            Some(json!({"name": name, "case_ids": []})),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{run}");
-    run["id"].as_str().unwrap().to_string()
-}
-
 async fn tests_by_case(
     app: &Router,
     session: &str,
@@ -829,13 +814,14 @@ async fn compare_get(app: &Router, token: &str, head: &str, base: &str, qs: &str
 }
 
 /// Attach a second `tests` row for the same case (NULL config_id bypasses UNIQUE).
-async fn insert_dup_test(pool: &PgPool, run_id: &str, case_id: &str) {
+/// Uses a high `position` so `DISTINCT ON (... ORDER BY position ASC, id ASC)` keeps the original.
+async fn insert_dup_test(pool: &PgPool, run_id: &str, case_id: &str, status: &str) {
     let run = Uuid::parse_str(run_id).unwrap();
     let case = Uuid::parse_str(case_id).unwrap();
     sqlx::query(
         r#"
-        INSERT INTO tests (run_id, case_id, case_version_id, position)
-        SELECT $1, c.id, v.id, 999
+        INSERT INTO tests (run_id, case_id, case_version_id, position, latest_status)
+        SELECT $1, c.id, v.id, 999, $3
         FROM cases c
         JOIN case_versions v ON v.case_id = c.id AND v.version = c.current_version
         WHERE c.id = $2
@@ -843,6 +829,7 @@ async fn insert_dup_test(pool: &PgPool, run_id: &str, case_id: &str) {
     )
     .bind(run)
     .bind(case)
+    .bind(status)
     .execute(pool)
     .await
     .unwrap();
@@ -909,11 +896,11 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
     .await;
     let a = seed(&app, &session).await;
 
-    let (case_fixed, _) =
+    let (case_fixed, key_fixed) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "fixed-case").await;
-    let (case_still, _) =
+    let (case_still, key_still) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "still-case").await;
-    let (case_new, _) =
+    let (case_new, key_new) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "new-fail-case").await;
     let (case_skipped, _) = create_case(
         &app,
@@ -923,7 +910,7 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         "not-really-fixed",
     )
     .await;
-    let (case_head_only, _) = create_case(
+    let (case_head_only, key_head_only) = create_case(
         &app,
         &session,
         &a.project_id,
@@ -931,7 +918,7 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         "head-only-case",
     )
     .await;
-    let (case_base_only, _) = create_case(
+    let (case_base_only, key_base_only) = create_case(
         &app,
         &session,
         &a.project_id,
@@ -939,7 +926,7 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         "base-only-case",
     )
     .await;
-    let (case_quar, _) =
+    let (case_quar, key_quar) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "quar-case").await;
 
     let base_id = create_run_with_cases(
@@ -989,14 +976,51 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
     post_status(&app, &write, &base_tests[&case_quar], "passed").await;
     post_status(&app, &write, &head_tests[&case_quar], "quarantined").await;
 
-    // Duplicate test rows must not inflate buckets.
-    insert_dup_test(&pool, &head_id, &case_new).await;
+    // Duplicate failing rows on both sides must not inflate buckets (mutation: drop DISTINCT ON).
+    insert_dup_test(&pool, &head_id, &case_new, "failed").await;
+    insert_dup_test(&pool, &base_id, &case_fixed, "failed").await;
 
     let diff = compare_get(&app, &session, &head_id, &base_id, "").await;
     assert_eq!(diff["head_run_id"], head_id);
     assert_eq!(diff["base_run_id"], base_id);
     assert_eq!(diff["total"], 6, "{diff}");
     let items = diff["items"].as_array().unwrap();
+
+    // Exact order: bucket rank, then external_key.
+    let mut newly_keys = [key_new.clone(), key_quar.clone()];
+    newly_keys.sort();
+    let expected_order: Vec<(&str, &str)> = [
+        ("newly_failing", newly_keys[0].as_str()),
+        ("newly_failing", newly_keys[1].as_str()),
+        ("still_failing", key_still.as_str()),
+        ("fixed", key_fixed.as_str()),
+        ("only_in_head", key_head_only.as_str()),
+        ("only_in_base", key_base_only.as_str()),
+    ]
+    .into_iter()
+    .collect();
+    let actual_order: Vec<(String, String)> = items
+        .iter()
+        .map(|i| {
+            (
+                i["bucket"].as_str().unwrap().to_string(),
+                i["external_key"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual_order.len(),
+        expected_order.len(),
+        "order length: {diff}"
+    );
+    for (i, (bucket, key)) in expected_order.iter().enumerate() {
+        assert_eq!(
+            (&actual_order[i].0.as_str(), actual_order[i].1.as_str()),
+            (bucket, *key),
+            "item[{i}] order: {diff}"
+        );
+    }
+
     assert_eq!(
         case_ids_in(items, "newly_failing"),
         {
@@ -1045,8 +1069,8 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         "{identical}"
     );
 
-    let empty_a = create_empty_run(&app, &session, &a.project_id, "empty-a").await;
-    let empty_b = create_empty_run(&app, &session, &a.project_id, "empty-b").await;
+    let empty_a = create_run_with_cases(&app, &session, &a.project_id, "empty-a", &[]).await;
+    let empty_b = create_run_with_cases(&app, &session, &a.project_id, "empty-b", &[]).await;
     let blank = compare_get(&app, &session, &empty_a, &empty_b, "").await;
     assert_eq!(blank["items"].as_array().unwrap().len(), 0, "{blank}");
     assert_eq!(blank["total"], 0);
@@ -1056,9 +1080,21 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
     assert_eq!(page["offset"], 0);
     assert_eq!(page["total"], 6, "{page}");
     assert_eq!(page["items"].as_array().unwrap().len(), 2, "{page}");
+    assert_eq!(
+        page["items"][0]["external_key"].as_str().unwrap(),
+        newly_keys[0].as_str(),
+        "{page}"
+    );
+    assert_eq!(
+        page["items"][1]["external_key"].as_str().unwrap(),
+        newly_keys[1].as_str(),
+        "{page}"
+    );
     let page2 = compare_get(&app, &session, &head_id, &base_id, "&limit=2&offset=2").await;
     assert_eq!(page2["offset"], 2);
     assert_eq!(page2["items"].as_array().unwrap().len(), 2, "{page2}");
+    assert_eq!(page2["items"][0]["bucket"], "still_failing", "{page2}");
+    assert_eq!(page2["items"][1]["bucket"], "fixed", "{page2}");
     let ids1: Vec<_> = page["items"]
         .as_array()
         .unwrap()

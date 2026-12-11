@@ -185,7 +185,16 @@ export interface paths {
   "/api/v1/runs/{id}/compare": {
     /**
      * Compare head vs base by `case_id`.
-     * @description `flaky_or_quarantined` is true when either side's status is `quarantined`, an
+     * @description Duplicate `tests` rows for the same `case_id` (possible when `config_id` is
+     * NULL) are collapsed with `DISTINCT ON (case_id)` ordered by
+     * `position ASC, id ASC` so the lowest-position row wins (stable even though
+     * `tests.id` is a random UUID).
+     *
+     * Result rows are ordered by bucket
+     * (`newly_failing`, `still_failing`, `fixed`, `only_in_head`, `only_in_base`)
+     * then `external_key`.
+     *
+     * `flaky_or_quarantined` is true when either side's status is `quarantined`, an
      * active `result_quarantines` row exists for the case, or a flaky-candidate
      * cluster on the **head or base** run includes the case.
      */
@@ -3077,7 +3086,16 @@ export interface operations {
   };
   /**
    * Compare head vs base by `case_id`.
-   * @description `flaky_or_quarantined` is true when either side's status is `quarantined`, an
+   * @description Duplicate `tests` rows for the same `case_id` (possible when `config_id` is
+   * NULL) are collapsed with `DISTINCT ON (case_id)` ordered by
+   * `position ASC, id ASC` so the lowest-position row wins (stable even though
+   * `tests.id` is a random UUID).
+   *
+   * Result rows are ordered by bucket
+   * (`newly_failing`, `still_failing`, `fixed`, `only_in_head`, `only_in_base`)
+   * then `external_key`.
+   *
+   * `flaky_or_quarantined` is true when either side's status is `quarantined`, an
    * active `result_quarantines` row exists for the case, or a flaky-candidate
    * cluster on the **head or base** run includes the case.
    */

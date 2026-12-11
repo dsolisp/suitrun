@@ -19,7 +19,47 @@ pub fn has_blocking_new_failures(items: &[RunCompareItem]) -> bool {
         .any(|i| i.bucket == "newly_failing" && !i.flaky_or_quarantined)
 }
 
+/// Whether `--fail-on-new-failures` should exit non-zero.
+pub fn should_exit_fail_on_new_failures(flag: bool, items: &[RunCompareItem]) -> bool {
+    flag && has_blocking_new_failures(items)
+}
+
+/// Keep paging compare results until `items_len` reaches `total`.
+pub fn need_another_compare_page(items_len: usize, total: i64) -> bool {
+    (items_len as i64) < total
+}
+
+pub fn advance_compare_offset(offset: i64, page_size: i64) -> i64 {
+    offset + page_size
+}
+
+/// Cluster wait for markdown summary: skip when there are no failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterWaitPlan {
+    Skip,
+    /// `poll == false` means fetch once; `true` means poll up to wait budget.
+    Probe {
+        poll: bool,
+    },
+}
+
+pub fn cluster_wait_plan(fail_count: i64, wait_clusters_secs: u64) -> ClusterWaitPlan {
+    if fail_count <= 0 {
+        ClusterWaitPlan::Skip
+    } else {
+        ClusterWaitPlan::Probe {
+            poll: wait_clusters_secs > 0,
+        }
+    }
+}
+
+/// Open runs cannot have finished triage yet.
+pub fn triage_pending_if_run_open(run_status: &str) -> bool {
+    run_status != "closed"
+}
+
 /// Escape text for inline markdown (code spans / labels in PR comments).
+/// Labels are also embedded inside `**...**`, so `*` / `_` / `#` / `\` / `[]` are neutralized.
 pub fn md_inline(raw: &str) -> String {
     let flat: String = raw
         .chars()
@@ -29,7 +69,7 @@ pub fn md_inline(raw: &str) -> String {
         })
         .collect();
     let flat = flat.trim();
-    // Break autolinks / mentions and neutralize backticks / HTML-ish chars.
+    // Break autolinks / mentions and neutralize markdown / HTML-ish chars.
     let mut out = String::with_capacity(flat.len());
     for c in flat.chars() {
         match c {
@@ -38,6 +78,12 @@ pub fn md_inline(raw: &str) -> String {
             '>' => out.push_str("&gt;"),
             '@' => out.push('﹫'),
             '|' => out.push_str("\\|"),
+            '[' => out.push('［'),
+            ']' => out.push('］'),
+            '*' => out.push('∗'),
+            '_' => out.push('＿'),
+            '#' => out.push('＃'),
+            '\\' => out.push('⧵'),
             other => out.push(other),
         }
     }
@@ -196,7 +242,6 @@ mod tests {
             signature: "AssertionError: boom".into(),
             size: 3,
             effective_label: Some("product_bug".into()),
-            representative_text: "boom".into(),
         }];
         let md = render_markdown(
             &summary(8, 3, 0),
@@ -207,7 +252,7 @@ mod tests {
         );
         assert!(md.contains("8 passed · 3 failed · 0 quarantined"));
         assert!(md.contains("### Top clusters"));
-        assert!(md.contains("**product_bug** (3)"));
+        assert!(md.contains("**product＿bug** (3)"), "{md}");
         assert!(md.contains("AssertionError: boom"));
     }
 
@@ -251,18 +296,17 @@ mod tests {
             items: vec![RunCompareItem {
                 bucket: "newly_failing".into(),
                 case_id: Uuid::nil(),
-                external_key: "a`b\n@user <script>|x".into(),
+                external_key: "a`b\n@user <script>|x[y]*_#\\z".into(),
                 title: "t".into(),
                 head_status: Some("failed".into()),
                 base_status: Some("passed".into()),
-                flaky_or_quarantined: false,
+                flaky_or_quarantined: true,
             }],
         };
         let clusters = [ClusterBrief {
             signature: "sig`@evil".into(),
             size: 1,
-            effective_label: Some("lab`el".into()),
-            representative_text: String::new(),
+            effective_label: Some("lab`*el_#".into()),
         }];
         let md = render_markdown(
             &summary(0, 1, 0),
@@ -271,12 +315,55 @@ mod tests {
             &clusters,
             false,
         );
-        assert!(md.contains("aˈb"));
-        assert!(md.contains("﹫user"));
-        assert!(md.contains("&lt;script&gt;"));
-        assert!(md.contains("\\|x") || md.contains("\\|"));
-        assert!(md.contains("sigˈ﹫evil") || md.contains("sigˈ"));
-        assert!(md.contains("labˈel"));
+        assert!(
+            md.contains(
+                "- `aˈb ﹫user &lt;script&gt;\\|x［y］∗＿＃⧵z` — failed (was passed) _(flaky/quarantined)_"
+            ),
+            "{md}"
+        );
+        assert!(
+            !md.contains("`aˈb\n"),
+            "raw newline must not survive in key: {md}"
+        );
+        assert!(md.contains("**labˈ∗el＿＃**"), "{md}");
+        assert!(md.contains("`sigˈ﹫evil`"), "{md}");
+        let text = render_compare_text(&cmp);
+        assert!(text.contains(" *"), "flaky marker in compare text: {text}");
+    }
+
+    #[test]
+    fn compare_pagination_helpers() {
+        assert!(need_another_compare_page(0, 1));
+        assert!(need_another_compare_page(200, 400));
+        assert!(!need_another_compare_page(400, 400));
+        assert!(!need_another_compare_page(401, 400));
+        assert_eq!(advance_compare_offset(0, 200), 200);
+        assert_eq!(advance_compare_offset(200, 200), 400);
+    }
+
+    #[test]
+    fn fail_on_new_failures_exit_respects_flag() {
+        let blocking = [item("newly_failing", "a", false)];
+        let flaky = [item("newly_failing", "a", true)];
+        assert!(should_exit_fail_on_new_failures(true, &blocking));
+        assert!(!should_exit_fail_on_new_failures(false, &blocking));
+        assert!(!should_exit_fail_on_new_failures(true, &flaky));
+        assert!(!should_exit_fail_on_new_failures(true, &[]));
+    }
+
+    #[test]
+    fn cluster_wait_skips_zero_failures_and_flags_open_runs() {
+        assert_eq!(cluster_wait_plan(0, 10), ClusterWaitPlan::Skip);
+        assert_eq!(
+            cluster_wait_plan(2, 0),
+            ClusterWaitPlan::Probe { poll: false }
+        );
+        assert_eq!(
+            cluster_wait_plan(2, 10),
+            ClusterWaitPlan::Probe { poll: true }
+        );
+        assert!(triage_pending_if_run_open("open"));
+        assert!(!triage_pending_if_run_open("closed"));
     }
 
     #[test]

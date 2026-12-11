@@ -1,7 +1,7 @@
 use utoipa::OpenApi;
 
 use crate::error::ErrorBody;
-pub use suitrun_api_types::{
+use suitrun_api_types::{
     BulkIngestResponse, CreatedResultRef, RunCompare, RunCompareItem, RunReportSummary,
     UnmatchedItem,
 };
