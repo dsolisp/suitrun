@@ -314,6 +314,7 @@ const SKIP: &[&str] = &[
     "/auth/tokens",
     "/auth/tokens/{id}",
     "/integrations/oidc",
+    "/integrations/github",
 ];
 
 /// `(template, METHOD)` pairs from the live OpenAPI doc (paths without `/api/v1`).
@@ -527,6 +528,7 @@ fn methods_and_body(
             "POST",
             Some(json!({"url": "https://example.com/d", "title": "d"})),
         )],
+        "/clusters/{id}/defects/github" => vec![("POST", None)],
         "/clusters/{id}/quarantine" => vec![(
             "POST",
             Some(json!({

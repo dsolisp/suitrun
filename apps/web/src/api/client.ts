@@ -31,6 +31,14 @@ export const api = {
       }),
     ),
 
+  updateProject: (id: string, body: Schemas['UpdateProject']) =>
+    unwrap(
+      client.PUT('/api/v1/projects/{id}', {
+        params: { path: { id } },
+        body,
+      }),
+    ),
+
   listFolders: (projectId: string, query?: PageQuery) =>
     unwrap(
       client.GET('/api/v1/projects/{project_id}/folders', {
@@ -179,6 +187,28 @@ export const api = {
       }),
     ),
 
+  createClusterGithubIssue: (id: string) =>
+    unwrap(
+      client.POST('/api/v1/clusters/{id}/defects/github', {
+        params: { path: { id } },
+      }),
+    ),
+
+  listWebhooks: (projectId: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/projects/{project_id}/webhooks', {
+        params: { path: { project_id: projectId }, query },
+      }),
+    ),
+
+  createWebhook: (projectId: string, body: Schemas['CreateWebhook']) =>
+    unwrap(
+      client.POST('/api/v1/projects/{project_id}/webhooks', {
+        params: { path: { project_id: projectId } },
+        body,
+      }),
+    ),
+
   suggestClusterQuarantine: (
     id: string,
     body: Schemas['CreateClusterQuarantine'],
@@ -309,4 +339,7 @@ export const api = {
 
   oidcStatus: () =>
     unwrap(client.GET('/api/v1/integrations/oidc')),
+
+  githubStatus: () =>
+    unwrap(client.GET('/api/v1/integrations/github')),
 }

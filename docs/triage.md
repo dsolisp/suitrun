@@ -46,6 +46,16 @@ Model and human writes go to `audit_events`. Enable LLM labeling with `SUITRUN_A
 
 From the cluster detail panel (or the matching APIs) you can record a defect URL or approve a quarantine entry.
 
+### Create GitHub issue
+
+One-click handoff to GitHub (not a built-in tracker):
+
+1. Set `SUITRUN_GITHUB_TOKEN` on the server (never returned by the API). Off when unset.
+2. Set the project’s `github_repo` to `owner/name` via `PUT /api/v1/projects/{id}`.
+3. `POST /api/v1/clusters/{id}/defects/github` (`cases.edit`) creates one GitHub issue (title, normalized failure text, capped case keys, flake stats, Suitrun link), then records the returned URL through the same defect path as a manual URL. A second call is **409** and does not call GitHub again.
+
+The cluster UI shows **Create GitHub issue** only when the token is configured and `github_repo` is set.
+
 ### Opt-in quarantine policy (CI)
 
 Per-project flag `quarantine_policy_enabled` (default **off**). When off, approved entries are stored but ingest never rewrites status and CLI `strict` stays unmatched/errors-only.

@@ -1007,6 +1007,73 @@
         ]
       }
     },
+    "/api/v1/clusters/{id}/defects/github": {
+      "post": {
+        "tags": [
+          "triage"
+        ],
+        "operationId": "create_cluster_defect_github",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Cluster id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "GitHub issue created and recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterDefect"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "GitHub integration not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Defect already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/clusters/{id}/override": {
       "post": {
         "tags": [
@@ -1460,6 +1527,20 @@
             "bearer": []
           }
         ]
+      }
+    },
+    "/api/v1/integrations/github": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "summary": "Whether one-click GitHub issues are available (token present). Never returns the token.",
+        "operationId": "github_status",
+        "responses": {
+          "200": {
+            "description": "GitHub integration status"
+          }
+        }
       }
     },
     "/api/v1/integrations/oidc": {
@@ -5532,6 +5613,10 @@
               "type": "string"
             }
           },
+          "format": {
+            "type": "string",
+            "description": "`json` (default), `slack`, or `discord`."
+          },
           "is_active": {
             "type": "boolean"
           },
@@ -6886,7 +6971,8 @@
                 "name",
                 "description",
                 "case_counter",
-                "quarantine_policy_enabled"
+                "quarantine_policy_enabled",
+                "github_repo"
               ],
               "properties": {
                 "case_counter": {
@@ -6902,6 +6988,10 @@
                 },
                 "description": {
                   "type": "string"
+                },
+                "github_repo": {
+                  "type": "string",
+                  "description": "`owner/name` for one-click GitHub issues; empty disables the UI button."
                 },
                 "id": {
                   "type": "string",
@@ -7309,6 +7399,7 @@
                 "id",
                 "url",
                 "events",
+                "format",
                 "is_active",
                 "created_at"
               ],
@@ -7322,6 +7413,10 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "format": {
+                  "type": "string",
+                  "description": "`json` (default), `slack`, or `discord`."
                 },
                 "id": {
                   "type": "string",
@@ -7441,7 +7536,8 @@
           "name",
           "description",
           "case_counter",
-          "quarantine_policy_enabled"
+          "quarantine_policy_enabled",
+          "github_repo"
         ],
         "properties": {
           "case_counter": {
@@ -7457,6 +7553,10 @@
           },
           "description": {
             "type": "string"
+          },
+          "github_repo": {
+            "type": "string",
+            "description": "`owner/name` for one-click GitHub issues; empty disables the UI button."
           },
           "id": {
             "type": "string",
@@ -8496,6 +8596,12 @@
               "null"
             ]
           },
+          "github_repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": [
               "string",
@@ -8609,6 +8715,7 @@
           "id",
           "url",
           "events",
+          "format",
           "is_active",
           "created_at"
         ],
@@ -8622,6 +8729,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "format": {
+            "type": "string",
+            "description": "`json` (default), `slack`, or `discord`."
           },
           "id": {
             "type": "string",
@@ -8640,7 +8751,8 @@
         "required": [
           "id",
           "url",
-          "events"
+          "events",
+          "format"
         ],
         "properties": {
           "events": {
@@ -8648,6 +8760,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "format": {
+            "type": "string"
           },
           "id": {
             "type": "string",

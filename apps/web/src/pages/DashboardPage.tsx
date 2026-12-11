@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import {
@@ -6,10 +7,14 @@ import {
   useProjectSummary,
   useRequirements,
   useRuns,
+  useUpdateProject,
 } from '@/api/queries'
 import type { ExecutionStatus } from '@/api/types'
 import { StatusBadge } from '@/components/StatusBadge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { useProject } from '@/lib/project'
 
 const STATUSES: ExecutionStatus[] = [
@@ -27,6 +32,8 @@ export function DashboardPage() {
   const runsQuery = useRuns(projectId)
   const milestonesQuery = useMilestones(projectId)
   const requirementsQuery = useRequirements(projectId)
+  const updateProject = useUpdateProject(projectId)
+  const [githubRepoDraft, setGithubRepoDraft] = useState<string | null>(null)
 
   const runs = runsQuery.data?.items ?? []
   const openRuns = runs.filter((r) => r.status !== 'closed').length
@@ -46,6 +53,9 @@ export function DashboardPage() {
       <div className="p-4 text-sm text-fg-muted">{t('common.loading')}</div>
     )
   }
+
+  const githubRepoValue =
+    githubRepoDraft ?? project.github_repo ?? ''
 
   return (
     <div className="space-y-4 p-4">
@@ -164,6 +174,41 @@ export function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('dashboard.projectSettings')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="space-y-1">
+            <Label htmlFor="github-repo">{t('admin.githubRepo')}</Label>
+            <p className="text-xs text-fg-muted">{t('admin.githubRepoHint')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                id="github-repo"
+                className="max-w-sm font-mono"
+                placeholder="owner/name"
+                value={githubRepoValue}
+                onChange={(e) => setGithubRepoDraft(e.target.value)}
+              />
+              <Button
+                type="button"
+                size="sm"
+                disabled={updateProject.isPending}
+                onClick={() => {
+                  const next = githubRepoValue.trim()
+                  updateProject.mutate(
+                    { github_repo: next },
+                    { onSuccess: () => setGithubRepoDraft(null) },
+                  )
+                }}
+              >
+                {t('admin.githubRepoSave')}
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }

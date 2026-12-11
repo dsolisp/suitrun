@@ -10,6 +10,7 @@ pub mod auth;
 pub mod config;
 pub mod embeddings;
 pub mod error;
+pub mod github;
 pub mod imports;
 pub mod jobs;
 pub mod labeling;
@@ -37,6 +38,8 @@ mod embeddings_tests;
 mod eval;
 #[cfg(test)]
 mod evidence_tests;
+#[cfg(test)]
+mod github_webhook_tests;
 #[cfg(test)]
 mod labeling_tests;
 #[cfg(test)]

@@ -31,13 +31,15 @@ pub fn cfg(dir: &Path, ai: AiConfig) -> Config {
         bind_addr: "127.0.0.1:0".into(),
         attachment_dir: dir.to_path_buf(),
         web_dist: None,
-        public_url: None,
+        public_url: Some("http://suitrun.test".into()),
         oidc_issuer: None,
         oidc_client_id: None,
         oidc_client_secret: None,
         oidc_allowed_domains: vec![],
         bootstrap_admin_email: "admin@suitrun.local".into(),
         bootstrap_admin_password: "adminadmin".into(),
+        github_token: None,
+        github_api_base: "https://api.github.com".into(),
         ai,
     }
 }
@@ -246,7 +248,11 @@ pub async fn mock_openai(body: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
 }
 
 pub async fn boot(pool: sqlx::PgPool, dir: &Path, ai: AiConfig) -> (AppState, Router, String) {
-    let state = AppState::new(pool, cfg(dir, ai));
+    boot_config(pool, cfg(dir, ai)).await
+}
+
+pub async fn boot_config(pool: sqlx::PgPool, config: Config) -> (AppState, Router, String) {
+    let state = AppState::new(pool, config);
     auth::bootstrap_admin(&state).await.unwrap();
     let app = api::router(state.clone());
     let (_, login) = send(

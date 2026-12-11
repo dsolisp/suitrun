@@ -203,6 +203,14 @@ async fn pinned_delivery_client(url: &url::Url) -> Result<reqwest::Client, JobEr
         .map_err(|e| JobError::retry(format!("http client: {e}")))
 }
 
+/// Shared SSRF-safe outbound client (webhooks + fixed-host GitHub API).
+/// Literal private IPs are left to the caller to avoid (tests may use 127.0.0.1).
+pub async fn outbound_http_client(url: &url::Url) -> Result<reqwest::Client, String> {
+    pinned_delivery_client(url).await.map_err(|e| match e {
+        JobError::Permanent(m) | JobError::Retryable(m) => m,
+    })
+}
+
 fn classify_delivery_status(status: reqwest::StatusCode) -> Result<(), JobError> {
     let code = i32::from(status.as_u16());
     if status.is_success() {
@@ -220,6 +228,78 @@ fn delivery_body(event: &str, payload: Value) -> Value {
         "delivered_at": Utc::now(),
         "payload": payload,
     })
+}
+
+/// Validate webhook `format` (`json` | `slack` | `discord`).
+pub fn validate_webhook_format(raw: &str) -> AppResult<&str> {
+    match raw.trim() {
+        "" | "json" => Ok("json"),
+        "slack" => Ok("slack"),
+        "discord" => Ok("discord"),
+        other => Err(AppError::BadRequest(format!(
+            "webhook format must be json, slack, or discord (got {other})"
+        ))),
+    }
+}
+
+/// One-line chat text for Slack/Discord. Detailed for `run.triaged` and closed
+/// `run.updated`; other events get a generic line (no template language).
+pub fn chat_notification_text(event: &str, body: &Value) -> String {
+    let payload = body.get("payload").unwrap_or(body);
+    match event {
+        "run.triaged" => {
+            let name = payload
+                .get("run_name")
+                .and_then(Value::as_str)
+                .unwrap_or("run");
+            let clusters = payload
+                .get("cluster_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let new_sigs = payload
+                .get("new_signature_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let link = payload.get("run_url").and_then(Value::as_str).unwrap_or("");
+            let totals = payload
+                .get("by_status")
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "{}".into());
+            if link.is_empty() {
+                format!(
+                    "Suitrun triage finished for {name}: {clusters} clusters, {new_sigs} new signatures. Statuses: {totals}"
+                )
+            } else {
+                format!(
+                    "Suitrun triage finished for {name}: {clusters} clusters, {new_sigs} new signatures. Statuses: {totals} — {link}"
+                )
+            }
+        }
+        "run.updated"
+            if payload
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("closed")) =>
+        {
+            let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or("?");
+            format!("Suitrun run closed: {run_id}")
+        }
+        _ => format!("Suitrun event: {event}"),
+    }
+}
+
+pub(crate) fn format_delivery_bytes(
+    format: &str,
+    event: &str,
+    body: &Value,
+) -> Result<Vec<u8>, String> {
+    match format {
+        "slack" => serde_json::to_vec(&json!({ "text": chat_notification_text(event, body) }))
+            .map_err(|e| e.to_string()),
+        "discord" => serde_json::to_vec(&json!({ "content": chat_notification_text(event, body) }))
+            .map_err(|e| e.to_string()),
+        _ => serde_json::to_vec(body).map_err(|e| e.to_string()),
+    }
 }
 
 async fn enqueue_one(
@@ -404,8 +484,8 @@ async fn attempt_delivery(
     ctx: &JobContext,
     payload: &DeliveryPayload,
 ) -> (Result<(), JobError>, Option<i32>) {
-    let row: Option<(String, String)> =
-        match sqlx::query_as(r#"SELECT url, secret FROM webhooks WHERE id = $1"#)
+    let row: Option<(String, String, String)> =
+        match sqlx::query_as(r#"SELECT url, secret, format FROM webhooks WHERE id = $1"#)
             .bind(payload.webhook_id)
             .fetch_optional(&ctx.pool)
             .await
@@ -414,7 +494,7 @@ async fn attempt_delivery(
             Err(e) => return (Err(JobError::retry(format!("load webhook: {e}"))), None),
         };
 
-    let Some((url_raw, secret)) = row else {
+    let Some((url_raw, secret, format)) = row else {
         return (Err(JobError::permanent("webhook no longer exists")), None);
     };
 
@@ -427,7 +507,7 @@ async fn attempt_delivery(
         Err(e) => return (Err(e), None),
     };
 
-    let body_bytes = match serde_json::to_vec(&payload.body) {
+    let body_bytes = match format_delivery_bytes(&format, &payload.event, &payload.body) {
         Ok(bytes) => bytes,
         Err(e) => {
             return (
@@ -436,23 +516,102 @@ async fn attempt_delivery(
             )
         }
     };
-    let signature = sign_payload(&secret, &body_bytes);
 
-    match http
+    let mut req = http
         .post(url)
         .header("Content-Type", "application/json")
-        .header("X-Suitrun-Signature", &signature)
         .header("X-Suitrun-Event", &payload.event)
-        .body(body_bytes)
-        .send()
-        .await
-    {
+        .body(body_bytes.clone());
+    // HMAC only on the signed JSON envelope path; Slack/Discord ignore unknown headers
+    // but we leave their bodies unsigned so the json path stays the sole signed format.
+    if format == "json" {
+        req = req.header("X-Suitrun-Signature", sign_payload(&secret, &body_bytes));
+    }
+
+    match req.send().await {
         Ok(resp) => {
             let code = i32::from(resp.status().as_u16());
             (classify_delivery_status(resp.status()), Some(code))
         }
         Err(e) => (Err(JobError::retry(e.to_string())), None),
     }
+}
+
+/// Emit `run.triaged` once after clustering finishes for a run.
+pub async fn enqueue_run_triaged(
+    pool: &sqlx::PgPool,
+    public_url: Option<&str>,
+    run_id: Uuid,
+) -> AppResult<usize> {
+    #[derive(sqlx::FromRow)]
+    struct RunRow {
+        project_id: Uuid,
+        name: String,
+    }
+    let Some(run) = sqlx::query_as::<_, RunRow>("SELECT project_id, name FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await?
+    else {
+        return Ok(0);
+    };
+
+    let status_rows: Vec<(String, i64)> = sqlx::query_as(
+        r#"
+        SELECT latest_status, COUNT(*)::bigint
+        FROM tests
+        WHERE run_id = $1
+        GROUP BY latest_status
+        "#,
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await?;
+    let by_status: serde_json::Map<String, Value> = status_rows
+        .into_iter()
+        .map(|(k, v)| (k, json!(v)))
+        .collect();
+
+    let cluster_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM result_clusters WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_one(pool)
+            .await?;
+
+    let new_signature_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT count(*) FROM result_clusters c
+        WHERE c.run_id = $1
+          AND NOT EXISTS (
+            SELECT 1 FROM result_clusters p
+            WHERE p.project_id = c.project_id
+              AND p.signature = c.signature
+              AND p.run_id <> c.run_id
+          )
+        "#,
+    )
+    .bind(run_id)
+    .fetch_one(pool)
+    .await?;
+
+    let run_url = public_url
+        .filter(|u| !u.is_empty())
+        .map(|base| format!("{base}/runs/{run_id}/triage"));
+
+    enqueue_event(
+        pool,
+        run.project_id,
+        "run.triaged",
+        json!({
+            "run_id": run_id,
+            "run_name": run.name,
+            "by_status": by_status,
+            "cluster_count": cluster_count,
+            "new_signature_count": new_signature_count,
+            "run_url": run_url,
+        }),
+    )
+    .await
 }
 
 /// Job handler for `webhook_delivery`. Queue owns retry/backoff; this writes the audit row.
@@ -657,6 +816,69 @@ mod tests {
             .expect("connect via pinned resolve");
         assert_eq!(resp.status().as_u16(), 200);
         assert_eq!(resp.text().await.unwrap(), "ok");
+    }
+
+    #[tokio::test]
+    async fn slack_and_discord_delivery_bodies_hit_mock() {
+        use std::sync::Mutex;
+        let seen = Arc::new(Mutex::new(Vec::<(bool, Value)>::new()));
+        let seen_c = seen.clone();
+        let app = Router::new().route(
+            "/hook",
+            post(move |req: axum::http::Request<axum::body::Body>| {
+                let seen = seen_c.clone();
+                async move {
+                    let has_sig = req.headers().contains_key("X-Suitrun-Signature");
+                    let bytes = axum::body::to_bytes(req.into_body(), 64 * 1024)
+                        .await
+                        .unwrap();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    seen.lock().unwrap().push((has_sig, body));
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let envelope = json!({
+            "event": "run.triaged",
+            "payload": {
+                "run_name": "ci",
+                "cluster_count": 3,
+                "new_signature_count": 1,
+                "by_status": {"failed": 3},
+                "run_url": "http://suitrun.test/r"
+            }
+        });
+        let client = delivery_http_builder()
+            .resolve_to_addrs("hooks.test", &[addr])
+            .build()
+            .unwrap();
+
+        for (format, field, expect_sig) in [
+            ("slack", "text", false),
+            ("discord", "content", false),
+            ("json", "event", true),
+        ] {
+            let bytes = format_delivery_bytes(format, "run.triaged", &envelope).unwrap();
+            let mut req = client
+                .post("http://hooks.test/hook")
+                .header("Content-Type", "application/json")
+                .body(bytes.clone());
+            if format == "json" {
+                req = req.header("X-Suitrun-Signature", sign_payload("s", &bytes));
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status().as_u16(), 200, "{format}");
+            let (has_sig, body) = seen.lock().unwrap().pop().unwrap();
+            assert_eq!(has_sig, expect_sig, "{format}");
+            assert!(body.get(field).is_some(), "{format} {body}");
+        }
+
+        // SSRF still rejects loopback webhook URLs.
+        assert!(validate_webhook_url("http://127.0.0.1/hook").is_err());
     }
 
     async fn seed_webhook(pool: &sqlx::PgPool, url: &str, events: &[&str]) -> Uuid {
