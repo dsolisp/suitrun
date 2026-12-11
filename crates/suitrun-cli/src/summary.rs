@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 use serde_json::Value;
 use suitrun_api_types::{ClusterBrief, RunCompare, RunCompareItem, RunReportSummary};
-use uuid::Uuid;
 
 use crate::model::truncate_chars;
 
@@ -63,8 +62,8 @@ where
         offset += page_size;
     }
     Ok(RunCompare {
-        head_run_id: head_run_id.unwrap_or(Uuid::nil()),
-        base_run_id: base_run_id.unwrap_or(Uuid::nil()),
+        head_run_id: head_run_id.expect("first page sets ids"),
+        base_run_id: base_run_id.expect("first page sets ids"),
         items,
         total,
         limit: page_size,
@@ -259,6 +258,7 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use uuid::Uuid;
 
     fn summary(passed: i64, failed: i64, quarantined: i64) -> RunReportSummary {
         RunReportSummary {
@@ -669,8 +669,6 @@ mod tests {
         .unwrap();
         assert!(clusters.is_empty());
         assert!(pending);
-        assert!(fetches.load(Ordering::SeqCst) > 1);
-        assert!(clock.sleeps.load(Ordering::SeqCst) >= 1);
         // 5s budget / 500ms sleep ⇒ 10 sleeps before deadline trip on next poll.
         assert_eq!(clock.sleeps.load(Ordering::SeqCst), 10);
         assert_eq!(fetches.load(Ordering::SeqCst), 11);

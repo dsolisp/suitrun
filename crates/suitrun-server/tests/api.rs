@@ -900,7 +900,7 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         create_case(&app, &session, &a.project_id, &a.folder_id, "fixed-case").await;
     let (case_still, key_still) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "still-case").await;
-    let (case_new, _key_new_created) =
+    let (case_new, key_new) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "new-fail-case").await;
     let (case_skipped, _) = create_case(
         &app,
@@ -926,7 +926,7 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         "base-only-case",
     )
     .await;
-    let (case_quar, key_quar) =
+    let (case_quar, _key_quar_created) =
         create_case(&app, &session, &a.project_id, &a.folder_id, "quar-case").await;
 
     let base_id = create_run_with_cases(
@@ -981,17 +981,17 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
     insert_dup_test(&pool, &head_id, &case_new, "passed").await;
     insert_dup_test(&pool, &base_id, &case_fixed, "passed").await;
 
-    // Force alphabetical external_key order ≠ creation order within newly_failing.
-    let key_new = "zzz-tiebreak-new".to_string();
+    // Rename later-created quar so alphabetical key order ≠ creation/heap order.
+    let key_quar = "aaa-tiebreak-quar".to_string();
     sqlx::query("UPDATE cases SET external_key = $1 WHERE id = $2")
-        .bind(&key_new)
-        .bind(Uuid::parse_str(&case_new).unwrap())
+        .bind(&key_quar)
+        .bind(Uuid::parse_str(&case_quar).unwrap())
         .execute(&pool)
         .await
         .unwrap();
     assert!(
-        key_new.as_str() > key_quar.as_str(),
-        "renamed key must sort after quar key ({key_quar})"
+        key_quar.as_str() < key_new.as_str(),
+        "renamed quar key must sort before new key ({key_new})"
     );
 
     let diff = compare_get(&app, &session, &head_id, &base_id, "").await;
