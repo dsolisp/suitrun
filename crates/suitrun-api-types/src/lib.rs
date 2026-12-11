@@ -204,10 +204,56 @@ pub struct ArtifactSha {
 }
 
 /// Paginated list envelope (matches server `Page<T>` JSON).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub total: i64,
     pub limit: i64,
     pub offset: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RunReportSummary {
+    pub run_id: Uuid,
+    pub total: i64,
+    pub by_status: serde_json::Value,
+}
+
+/// One case diff row from `GET /runs/{id}/compare`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RunCompareItem {
+    /// `newly_failing` | `fixed` | `still_failing` | `only_in_head` | `only_in_base`
+    pub bucket: String,
+    pub case_id: Uuid,
+    pub external_key: String,
+    pub title: String,
+    pub head_status: Option<String>,
+    pub base_status: Option<String>,
+    /// Quarantined status, active quarantine row, or flaky-candidate cluster on head **or** base.
+    pub flaky_or_quarantined: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RunCompare {
+    pub head_run_id: Uuid,
+    pub base_run_id: Uuid,
+    pub items: Vec<RunCompareItem>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// Subset of a triage cluster used by CLI markdown summaries.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ClusterBrief {
+    pub signature: String,
+    pub size: i32,
+    pub effective_label: Option<String>,
+    #[serde(default)]
+    pub representative_text: String,
 }

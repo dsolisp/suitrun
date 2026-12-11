@@ -1,7 +1,10 @@
 use utoipa::OpenApi;
 
 use crate::error::ErrorBody;
-pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem};
+pub use suitrun_api_types::{
+    BulkIngestResponse, CreatedResultRef, RunCompare, RunCompareItem, RunReportSummary,
+    UnmatchedItem,
+};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -107,6 +110,9 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         BulkIngestResponse,
         CreatedResultRef,
         UnmatchedItem,
+        RunReportSummary,
+        RunCompare,
+        RunCompareItem,
         ErrorBody,
         crate::recommend::ReasonCode,
         crate::recommend::CaseRef,

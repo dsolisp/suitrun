@@ -51,12 +51,7 @@ pub struct ProjectReportSummary {
     pub tests_by_status: Value,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct RunReportSummary {
-    pub run_id: Uuid,
-    pub total: i64,
-    pub by_status: Value,
-}
+pub use suitrun_api_types::{RunCompare, RunCompareItem, RunReportSummary};
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SearchOut {
@@ -144,29 +139,29 @@ pub struct RunCompareQuery {
     pub offset: i64,
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
-pub struct RunCompareItem {
-    /// `newly_failing` | `fixed` | `still_failing` | `only_in_head` | `only_in_base`
-    pub bucket: String,
-    pub case_id: Uuid,
-    pub external_key: String,
-    pub title: String,
-    pub head_status: Option<String>,
-    pub base_status: Option<String>,
-    /// True when the case is quarantined or on a flaky-candidate cluster (not a clean regression).
-    pub flaky_or_quarantined: bool,
+impl RunCompareQuery {
+    fn bounds(&self) -> (i64, i64) {
+        (super::clamp_limit(self.limit), self.offset.max(0))
+    }
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct RunCompare {
-    pub head_run_id: Uuid,
-    pub base_run_id: Uuid,
-    pub items: Vec<RunCompareItem>,
-    pub total: i64,
-    pub limit: i64,
-    pub offset: i64,
+#[derive(Debug, sqlx::FromRow)]
+struct RunCompareRow {
+    bucket: Option<String>,
+    case_id: Option<Uuid>,
+    external_key: Option<String>,
+    title: Option<String>,
+    head_status: Option<String>,
+    base_status: Option<String>,
+    flaky_or_quarantined: Option<bool>,
+    total: i64,
 }
 
+/// Compare head vs base by `case_id`.
+///
+/// `flaky_or_quarantined` is true when either side's status is `quarantined`, an
+/// active `result_quarantines` row exists for the case, or a flaky-candidate
+/// cluster on the **head or base** run includes the case.
 #[utoipa::path(
     get,
     path = "/api/v1/runs/{id}/compare",
@@ -190,23 +185,28 @@ pub(crate) async fn compare_runs(
     if head_project != base_project {
         return Err(AppError::Forbidden);
     }
-    let (limit, offset) = ListQuery {
-        limit: q.limit,
-        offset: q.offset,
-    }
-    .bounds();
+    let (limit, offset) = q.bounds();
 
-    // One query: full outer join tests by case_id, classify buckets, page.
-    let items: Vec<RunCompareItem> = sqlx::query_as(
+    // One query: dedupe per case_id, classify buckets, page + total via window.
+    let rows: Vec<RunCompareRow> = sqlx::query_as(
         r#"
-        WITH paired AS (
+        WITH head_tests AS (
+            SELECT DISTINCT ON (case_id) case_id, latest_status
+            FROM tests WHERE run_id = $1
+            ORDER BY case_id, id
+        ),
+        base_tests AS (
+            SELECT DISTINCT ON (case_id) case_id, latest_status
+            FROM tests WHERE run_id = $2
+            ORDER BY case_id, id
+        ),
+        paired AS (
             SELECT
                 COALESCE(h.case_id, b.case_id) AS case_id,
                 h.latest_status AS head_status,
                 b.latest_status AS base_status
-            FROM (SELECT case_id, latest_status FROM tests WHERE run_id = $1) h
-            FULL OUTER JOIN (SELECT case_id, latest_status FROM tests WHERE run_id = $2) b
-                ON h.case_id = b.case_id
+            FROM head_tests h
+            FULL OUTER JOIN base_tests b ON h.case_id = b.case_id
         ),
         classified AS (
             SELECT
@@ -217,7 +217,7 @@ pub(crate) async fn compare_runs(
                          AND p.base_status NOT IN ('failed', 'quarantined')
                         THEN 'newly_failing'
                     WHEN p.base_status IN ('failed', 'quarantined')
-                         AND p.head_status NOT IN ('failed', 'quarantined')
+                         AND p.head_status = 'passed'
                         THEN 'fixed'
                     WHEN p.head_status IN ('failed', 'quarantined')
                          AND p.base_status IN ('failed', 'quarantined')
@@ -245,26 +245,39 @@ pub(crate) async fn compare_runs(
                         JOIN tests t ON t.id = r.test_id
                         JOIN result_clusters rc ON rc.id = m.cluster_id
                         WHERE t.case_id = p.case_id
-                          AND rc.run_id = $1
+                          AND rc.run_id IN ($1, $2)
                           AND COALESCE((rc.flake_stats->>'is_flaky_candidate')::boolean, false)
                     )
                 ) AS flaky_or_quarantined
             FROM paired p
             JOIN cases c ON c.id = p.case_id
+        ),
+        filtered AS (
+            SELECT * FROM classified WHERE bucket IS NOT NULL
+        ),
+        totals AS (
+            SELECT count(*)::bigint AS total FROM filtered
+        ),
+        paged AS (
+            SELECT *
+            FROM filtered
+            ORDER BY
+                CASE bucket
+                    WHEN 'newly_failing' THEN 0
+                    WHEN 'still_failing' THEN 1
+                    WHEN 'fixed' THEN 2
+                    WHEN 'only_in_head' THEN 3
+                    ELSE 4
+                END,
+                external_key
+            LIMIT $3 OFFSET $4
         )
-        SELECT bucket, case_id, external_key, title, head_status, base_status, flaky_or_quarantined
-        FROM classified
-        WHERE bucket IS NOT NULL
-        ORDER BY
-            CASE bucket
-                WHEN 'newly_failing' THEN 0
-                WHEN 'still_failing' THEN 1
-                WHEN 'fixed' THEN 2
-                WHEN 'only_in_head' THEN 3
-                ELSE 4
-            END,
-            external_key
-        LIMIT $3 OFFSET $4
+        SELECT
+            p.bucket, p.case_id, p.external_key, p.title,
+            p.head_status, p.base_status, p.flaky_or_quarantined,
+            t.total
+        FROM totals t
+        LEFT JOIN paged p ON true
         "#,
     )
     .bind(head_id)
@@ -274,32 +287,21 @@ pub(crate) async fn compare_runs(
     .fetch_all(&state.db)
     .await?;
 
-    let total: i64 = sqlx::query_scalar(
-        r#"
-        WITH paired AS (
-            SELECT
-                h.latest_status AS head_status,
-                b.latest_status AS base_status
-            FROM (SELECT case_id, latest_status FROM tests WHERE run_id = $1) h
-            FULL OUTER JOIN (SELECT case_id, latest_status FROM tests WHERE run_id = $2) b
-                ON h.case_id = b.case_id
-        )
-        SELECT count(*) FROM paired p
-        WHERE
-            p.head_status IS NULL
-            OR p.base_status IS NULL
-            OR (p.head_status IN ('failed', 'quarantined')
-                AND p.base_status NOT IN ('failed', 'quarantined'))
-            OR (p.base_status IN ('failed', 'quarantined')
-                AND p.head_status NOT IN ('failed', 'quarantined'))
-            OR (p.head_status IN ('failed', 'quarantined')
-                AND p.base_status IN ('failed', 'quarantined'))
-        "#,
-    )
-    .bind(head_id)
-    .bind(q.base)
-    .fetch_one(&state.db)
-    .await?;
+    let total = rows.first().map(|r| r.total).unwrap_or(0);
+    let items = rows
+        .into_iter()
+        .filter_map(|r| {
+            Some(RunCompareItem {
+                bucket: r.bucket?,
+                case_id: r.case_id?,
+                external_key: r.external_key?,
+                title: r.title?,
+                head_status: r.head_status,
+                base_status: r.base_status,
+                flaky_or_quarantined: r.flaky_or_quarantined?,
+            })
+        })
+        .collect();
 
     Ok(Json(RunCompare {
         head_run_id: head_id,

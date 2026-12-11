@@ -183,6 +183,12 @@ export interface paths {
     get: operations["list_run_clusters"];
   };
   "/api/v1/runs/{id}/compare": {
+    /**
+     * Compare head vs base by `case_id`.
+     * @description `flaky_or_quarantined` is true when either side's status is `quarantined`, an
+     * active `result_quarantines` row exists for the case, or a flaky-candidate
+     * cluster on the **head or base** run includes the case.
+     */
     get: operations["compare_runs"];
   };
   "/api/v1/runs/{id}/events": {
@@ -1391,6 +1397,7 @@ export interface components {
       /** Format: int64 */
       total: number;
     };
+    /** @description One case diff row from `GET /runs/{id}/compare`. */
     RunCompareItem: {
       base_status?: string | null;
       /** @description `newly_failing` | `fixed` | `still_failing` | `only_in_head` | `only_in_base` */
@@ -1398,7 +1405,7 @@ export interface components {
       /** Format: uuid */
       case_id: string;
       external_key: string;
-      /** @description True when the case is quarantined or on a flaky-candidate cluster (not a clean regression). */
+      /** @description Quarantined status, active quarantine row, or flaky-candidate cluster on head **or** base. */
       flaky_or_quarantined: boolean;
       head_status?: string | null;
       title: string;
@@ -3068,6 +3075,12 @@ export interface operations {
       };
     };
   };
+  /**
+   * Compare head vs base by `case_id`.
+   * @description `flaky_or_quarantined` is true when either side's status is `quarantined`, an
+   * active `result_quarantines` row exists for the case, or a flaky-candidate
+   * cluster on the **head or base** run includes the case.
+   */
   compare_runs: {
     parameters: {
       query: {

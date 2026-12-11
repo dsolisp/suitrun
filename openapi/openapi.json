@@ -3453,6 +3453,8 @@
         "tags": [
           "reports"
         ],
+        "summary": "Compare head vs base by `case_id`.",
+        "description": "`flaky_or_quarantined` is true when either side's status is `quarantined`, an\nactive `result_quarantines` row exists for the case, or a flaky-candidate\ncluster on the **head or base** run includes the case.",
         "operationId": "compare_runs",
         "parameters": [
           {
@@ -8050,6 +8052,7 @@
       },
       "RunCompareItem": {
         "type": "object",
+        "description": "One case diff row from `GET /runs/{id}/compare`.",
         "required": [
           "bucket",
           "case_id",
@@ -8077,7 +8080,7 @@
           },
           "flaky_or_quarantined": {
             "type": "boolean",
-            "description": "True when the case is quarantined or on a flaky-candidate cluster (not a clean regression)."
+            "description": "Quarantined status, active quarantine row, or flaky-candidate cluster on head **or** base."
           },
           "head_status": {
             "type": [

@@ -676,6 +676,26 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
         }
 
         if *tmpl == "/runs/{id}/compare" {
+            // Cross-project: both bound and unbound/session get 403 (same-project rule).
+            for (head, base) in [
+                (graph_b.run_id, graph_a.run_id),
+                (graph_a.run_id, graph_b.run_id),
+            ] {
+                let path = format!("/runs/{head}/compare?base={base}");
+                for (label, tok) in [
+                    ("bound", bound.as_str()),
+                    ("unbound", unbound.as_str()),
+                    ("session", session.as_str()),
+                ] {
+                    let (st, resp) = json(&app, req("GET", &path, Some(tok), None)).await;
+                    assert_eq!(
+                        st,
+                        StatusCode::FORBIDDEN,
+                        "{label} cross-project {path}: {resp}"
+                    );
+                }
+            }
+            // Same-project foreign (both runs in B): bound 403, unbound 200.
             probe
                 .expect_bound_403(
                     tmpl,

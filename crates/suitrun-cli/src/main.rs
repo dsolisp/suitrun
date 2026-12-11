@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use uuid::Uuid;
 
 mod client;
@@ -179,8 +179,8 @@ enum RunsCmd {
     Summary {
         #[arg(long)]
         run_id: Uuid,
-        #[arg(long, default_value = "markdown")]
-        format: String,
+        #[arg(long, value_enum, default_value_t = SummaryFormat::Markdown)]
+        format: SummaryFormat,
         /// Optional base run for newly-failing section
         #[arg(long)]
         base: Option<Uuid>,
@@ -188,6 +188,11 @@ enum RunsCmd {
         #[arg(long, default_value_t = 10)]
         wait_clusters_secs: u64,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SummaryFormat {
+    Markdown,
 }
 
 #[derive(Subcommand, Debug)]
@@ -280,7 +285,7 @@ async fn main() -> Result<()> {
                     base,
                     wait_clusters_secs,
                 },
-        } => runs_summary(&client, &cli.url, run_id, &format, base, wait_clusters_secs).await?,
+        } => runs_summary(&client, &cli.url, run_id, format, base, wait_clusters_secs).await?,
         Commands::Cases {
             command: CasesCmd::ImportTestrailCsv { project_id, file },
         } => import_testrail_csv(&client, project_id, &file).await?,
@@ -328,89 +333,123 @@ async fn runs_close(client: &ApiClient, run_id: Uuid) -> Result<()> {
     Ok(())
 }
 
+async fn fetch_all_compare(
+    client: &ApiClient,
+    run_id: Uuid,
+    base: Uuid,
+) -> Result<suitrun_api_types::RunCompare> {
+    const PAGE: i64 = 200;
+    let mut offset = 0_i64;
+    let mut items = Vec::new();
+    let first: suitrun_api_types::RunCompare = client
+        .get_json(&format!(
+            "/api/v1/runs/{run_id}/compare?base={base}&limit={PAGE}&offset=0"
+        ))
+        .await
+        .context("GET /runs/.../compare")?;
+    let total = first.total;
+    let head_run_id = first.head_run_id;
+    let base_run_id = first.base_run_id;
+    items.extend(first.items);
+    offset += PAGE;
+    while (items.len() as i64) < total {
+        let page: suitrun_api_types::RunCompare = client
+            .get_json(&format!(
+                "/api/v1/runs/{run_id}/compare?base={base}&limit={PAGE}&offset={offset}"
+            ))
+            .await
+            .context("GET /runs/.../compare")?;
+        if page.items.is_empty() {
+            break;
+        }
+        items.extend(page.items);
+        offset += PAGE;
+    }
+    Ok(suitrun_api_types::RunCompare {
+        head_run_id,
+        base_run_id,
+        items,
+        total,
+        limit: PAGE,
+        offset: 0,
+    })
+}
+
 async fn runs_compare(
     client: &ApiClient,
     run_id: Uuid,
     base: Uuid,
     fail_on_new_failures: bool,
 ) -> Result<()> {
-    let cmp: summary::RunCompare = client
-        .get_json(&format!(
-            "/api/v1/runs/{run_id}/compare?base={base}&limit=200"
-        ))
-        .await
-        .context("GET /runs/.../compare")?;
+    let cmp = fetch_all_compare(client, run_id, base).await?;
     print!("{}", summary::render_compare_text(&cmp));
-    if fail_on_new_failures {
-        let blocking = cmp
-            .items
-            .iter()
-            .any(|i| i.bucket == "newly_failing" && !i.flaky_or_quarantined);
-        if blocking {
-            bail!("newly failing cases vs base (use without --fail-on-new-failures to ignore)");
-        }
+    if fail_on_new_failures && summary::has_blocking_new_failures(&cmp.items) {
+        bail!("newly failing cases vs base (use without --fail-on-new-failures to ignore)");
     }
     Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RunStatusBrief {
+    status: String,
 }
 
 async fn runs_summary(
     client: &ApiClient,
     base_url: &str,
     run_id: Uuid,
-    format: &str,
+    format: SummaryFormat,
     base: Option<Uuid>,
     wait_clusters_secs: u64,
 ) -> Result<()> {
-    if format != "markdown" {
-        bail!("only --format markdown is supported");
-    }
-    let summary: summary::RunReportSummary = client
+    let SummaryFormat::Markdown = format;
+    let summary: suitrun_api_types::RunReportSummary = client
         .get_json(&format!("/api/v1/runs/{run_id}/reports/summary"))
         .await
         .context("GET /runs/.../reports/summary")?;
-    let compare = if let Some(base) = base {
-        Some(
-            client
-                .get_json::<summary::RunCompare>(&format!(
-                    "/api/v1/runs/{run_id}/compare?base={base}&limit=200"
-                ))
-                .await
-                .context("GET /runs/.../compare")?,
-        )
-    } else {
-        None
+    let compare = match base {
+        Some(base) => Some(fetch_all_compare(client, run_id, base).await?),
+        None => None,
     };
 
-    let failed = summary
-        .by_status
-        .get("failed")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-        + summary
-            .by_status
-            .get("quarantined")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-    let mut clusters: Vec<summary::ClusterBrief> = Vec::new();
+    let fail_count = summary::status_count(&summary.by_status, "failed")
+        + summary::status_count(&summary.by_status, "quarantined");
+    let mut clusters: Vec<suitrun_api_types::ClusterBrief> = Vec::new();
     let mut triage_pending = false;
-    if failed > 0 {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(wait_clusters_secs);
-        loop {
-            let page: summary::ClusterPage = client
+    if fail_count > 0 {
+        let run: RunStatusBrief = client
+            .get_json(&format!("/api/v1/runs/{run_id}"))
+            .await
+            .context("GET /runs/...")?;
+        if run.status != "closed" {
+            // Triage only runs after close; do not burn the wait budget.
+            triage_pending = true;
+        } else if wait_clusters_secs == 0 {
+            let page: suitrun_api_types::Page<suitrun_api_types::ClusterBrief> = client
                 .get_json(&format!("/api/v1/runs/{run_id}/clusters?limit=5"))
                 .await
                 .context("GET /runs/.../clusters")?;
-            if !page.items.is_empty() {
-                clusters = page.items;
-                triage_pending = false;
-                break;
+            clusters = page.items;
+            triage_pending = clusters.is_empty();
+        } else {
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(wait_clusters_secs);
+            loop {
+                let page: suitrun_api_types::Page<suitrun_api_types::ClusterBrief> = client
+                    .get_json(&format!("/api/v1/runs/{run_id}/clusters?limit=5"))
+                    .await
+                    .context("GET /runs/.../clusters")?;
+                if !page.items.is_empty() {
+                    clusters = page.items;
+                    triage_pending = false;
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    triage_pending = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
-            if wait_clusters_secs == 0 || std::time::Instant::now() >= deadline {
-                triage_pending = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
 

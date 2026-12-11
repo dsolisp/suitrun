@@ -1,68 +1,53 @@
 //! Markdown / text rendering for run summary and compare (used by the Action comment).
 
-use serde::Deserialize;
 use serde_json::Value;
-use uuid::Uuid;
+use suitrun_api_types::{ClusterBrief, RunCompare, RunCompareItem, RunReportSummary};
 
-#[derive(Debug, Deserialize)]
-pub struct RunReportSummary {
-    #[allow(dead_code)]
-    pub run_id: Uuid,
-    pub total: i64,
-    pub by_status: Value,
-}
+use crate::model::truncate_chars;
 
-#[derive(Debug, Deserialize)]
-pub struct RunCompare {
-    pub head_run_id: Uuid,
-    pub base_run_id: Uuid,
-    pub items: Vec<RunCompareItem>,
-    pub total: i64,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RunCompareItem {
-    pub bucket: String,
-    #[allow(dead_code)]
-    pub case_id: Uuid,
-    pub external_key: String,
-    #[allow(dead_code)]
-    pub title: String,
-    pub head_status: Option<String>,
-    pub base_status: Option<String>,
-    pub flaky_or_quarantined: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ClusterPage {
-    pub items: Vec<ClusterBrief>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ClusterBrief {
-    pub signature: String,
-    pub size: i32,
-    pub effective_label: Option<String>,
-    #[allow(dead_code)]
-    pub representative_text: String,
-}
-
-fn status_count(by_status: &Value, key: &str) -> i64 {
-    by_status
-        .get(key)
-        .and_then(|v| v.as_i64())
-        .or_else(|| {
-            by_status
-                .get(key)
-                .and_then(|v| v.as_u64().map(|n| n as i64))
-        })
-        .unwrap_or(0)
-}
-
-/// Sticky marker so the Action can find and update one comment.
+/// First line of every sticky PR comment; Action matches `startsWith` on bot comments.
 pub const COMMENT_MARKER: &str = "<!-- suitrun-summary -->";
 
-/// Render a short PR comment body (≤ ~20 lines of substance).
+pub fn status_count(by_status: &Value, key: &str) -> i64 {
+    by_status.get(key).and_then(|v| v.as_i64()).unwrap_or(0)
+}
+
+/// Blocking regressions: newly_failing and not flaky/quarantined.
+pub fn has_blocking_new_failures(items: &[RunCompareItem]) -> bool {
+    items
+        .iter()
+        .any(|i| i.bucket == "newly_failing" && !i.flaky_or_quarantined)
+}
+
+/// Escape text for inline markdown (code spans / labels in PR comments).
+pub fn md_inline(raw: &str) -> String {
+    let flat: String = raw
+        .chars()
+        .map(|c| match c {
+            '\n' | '\r' => ' ',
+            c => c,
+        })
+        .collect();
+    let flat = flat.trim();
+    // Break autolinks / mentions and neutralize backticks / HTML-ish chars.
+    let mut out = String::with_capacity(flat.len());
+    for c in flat.chars() {
+        match c {
+            '`' => out.push('ˈ'),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '@' => out.push('﹫'),
+            '|' => out.push_str("\\|"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+const NEWLY_FAILING_DISPLAY_CAP: usize = 5;
+const CLUSTER_DISPLAY_CAP: usize = 5;
+
+/// Render a short PR comment body.
 pub fn render_markdown(
     summary: &RunReportSummary,
     run_url: &str,
@@ -94,7 +79,7 @@ pub fn render_markdown(
             lines.push("_None vs base._".into());
         } else {
             lines.push(format!("### Newly failing ({})", newly.len()));
-            for item in newly.iter().take(5) {
+            for item in newly.iter().take(NEWLY_FAILING_DISPLAY_CAP) {
                 let flag = if item.flaky_or_quarantined {
                     " _(flaky/quarantined)_"
                 } else {
@@ -102,13 +87,16 @@ pub fn render_markdown(
                 };
                 lines.push(format!(
                     "- `{}` — {} (was {}){flag}",
-                    item.external_key,
-                    item.head_status.as_deref().unwrap_or("?"),
-                    item.base_status.as_deref().unwrap_or("?")
+                    md_inline(&item.external_key),
+                    md_inline(item.head_status.as_deref().unwrap_or("?")),
+                    md_inline(item.base_status.as_deref().unwrap_or("?"))
                 ));
             }
-            if newly.len() > 5 {
-                lines.push(format!("- …and {} more", newly.len() - 5));
+            if newly.len() > NEWLY_FAILING_DISPLAY_CAP {
+                lines.push(format!(
+                    "- …and {} more",
+                    newly.len() - NEWLY_FAILING_DISPLAY_CAP
+                ));
             }
         }
     }
@@ -118,10 +106,16 @@ pub fn render_markdown(
         lines.push("_Triage still running — clusters not ready._".into());
     } else if !clusters.is_empty() {
         lines.push("### Top clusters".into());
-        for (i, c) in clusters.iter().take(5).enumerate() {
-            let label = c.effective_label.as_deref().unwrap_or("unlabeled");
-            let sig = truncate(&c.signature, 60);
+        for (i, c) in clusters.iter().take(CLUSTER_DISPLAY_CAP).enumerate() {
+            let label = md_inline(c.effective_label.as_deref().unwrap_or("unlabeled"));
+            let sig = truncate_chars(&md_inline(&c.signature), 60);
             lines.push(format!("{}. **{label}** ({}) — `{sig}`", i + 1, c.size));
+        }
+        if clusters.len() > CLUSTER_DISPLAY_CAP {
+            lines.push(format!(
+                "- …and {} more",
+                clusters.len() - CLUSTER_DISPLAY_CAP
+            ));
         }
     }
 
@@ -156,19 +150,11 @@ pub fn render_compare_text(cmp: &RunCompare) -> String {
     out
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let t: String = s.chars().take(max.saturating_sub(1)).collect();
-        format!("{t}…")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use uuid::Uuid;
 
     fn summary(passed: i64, failed: i64, quarantined: i64) -> RunReportSummary {
         RunReportSummary {
@@ -182,10 +168,22 @@ mod tests {
         }
     }
 
+    fn item(bucket: &str, key: &str, flaky: bool) -> RunCompareItem {
+        RunCompareItem {
+            bucket: bucket.into(),
+            case_id: Uuid::nil(),
+            external_key: key.into(),
+            title: key.into(),
+            head_status: Some("failed".into()),
+            base_status: Some("passed".into()),
+            flaky_or_quarantined: flaky,
+        }
+    }
+
     #[test]
     fn markdown_passing_run() {
         let md = render_markdown(&summary(10, 0, 0), "https://app/runs/1", None, &[], false);
-        assert!(md.contains(COMMENT_MARKER));
+        assert!(md.starts_with(COMMENT_MARKER));
         assert!(md.contains("10 passed · 0 failed · 0 quarantined"));
         assert!(md.contains("[Open run](https://app/runs/1)"));
         assert!(!md.contains("### Clusters"));
@@ -219,15 +217,9 @@ mod tests {
             head_run_id: Uuid::nil(),
             base_run_id: Uuid::from_u128(1),
             total: 1,
-            items: vec![RunCompareItem {
-                bucket: "newly_failing".into(),
-                case_id: Uuid::nil(),
-                external_key: "login.spec".into(),
-                title: "login".into(),
-                head_status: Some("quarantined".into()),
-                base_status: Some("passed".into()),
-                flaky_or_quarantined: true,
-            }],
+            limit: 200,
+            offset: 0,
+            items: vec![item("newly_failing", "login.spec", true)],
         };
         let md = render_markdown(
             &summary(5, 0, 1),
@@ -238,7 +230,7 @@ mod tests {
         );
         assert!(md.contains("5 passed · 0 failed · 1 quarantined"));
         assert!(md.contains("### Newly failing (1)"));
-        assert!(md.contains("`login.spec` — quarantined (was passed) _(flaky/quarantined)_"));
+        assert!(md.contains("`login.spec` — failed (was passed) _(flaky/quarantined)_"));
     }
 
     #[test]
@@ -246,5 +238,91 @@ mod tests {
         let md = render_markdown(&summary(1, 1, 0), "https://app/runs/4", None, &[], true);
         assert!(md.contains("_Triage still running — clusters not ready._"));
         assert!(!md.contains("### Top clusters"));
+    }
+
+    #[test]
+    fn markdown_escapes_dangerous_inline() {
+        let cmp = RunCompare {
+            head_run_id: Uuid::nil(),
+            base_run_id: Uuid::from_u128(1),
+            total: 1,
+            limit: 200,
+            offset: 0,
+            items: vec![RunCompareItem {
+                bucket: "newly_failing".into(),
+                case_id: Uuid::nil(),
+                external_key: "a`b\n@user <script>|x".into(),
+                title: "t".into(),
+                head_status: Some("failed".into()),
+                base_status: Some("passed".into()),
+                flaky_or_quarantined: false,
+            }],
+        };
+        let clusters = [ClusterBrief {
+            signature: "sig`@evil".into(),
+            size: 1,
+            effective_label: Some("lab`el".into()),
+            representative_text: String::new(),
+        }];
+        let md = render_markdown(
+            &summary(0, 1, 0),
+            "https://app/runs/5",
+            Some(&cmp),
+            &clusters,
+            false,
+        );
+        assert!(md.contains("aˈb"));
+        assert!(md.contains("﹫user"));
+        assert!(md.contains("&lt;script&gt;"));
+        assert!(md.contains("\\|x") || md.contains("\\|"));
+        assert!(md.contains("sigˈ﹫evil") || md.contains("sigˈ"));
+        assert!(md.contains("labˈel"));
+    }
+
+    #[test]
+    fn markdown_truncates_newly_failing_list() {
+        let items: Vec<_> = (0..7)
+            .map(|i| item("newly_failing", &format!("case-{i}"), false))
+            .collect();
+        let cmp = RunCompare {
+            head_run_id: Uuid::nil(),
+            base_run_id: Uuid::from_u128(1),
+            total: 7,
+            limit: 200,
+            offset: 0,
+            items,
+        };
+        let md = render_markdown(
+            &summary(0, 7, 0),
+            "https://app/runs/6",
+            Some(&cmp),
+            &[],
+            false,
+        );
+        assert!(md.contains("### Newly failing (7)"));
+        assert!(md.contains("…and 2 more"));
+    }
+
+    #[test]
+    fn blocking_new_failures_ignores_flaky() {
+        assert!(!has_blocking_new_failures(&[item(
+            "newly_failing",
+            "a",
+            true
+        )]));
+        assert!(has_blocking_new_failures(&[item(
+            "newly_failing",
+            "a",
+            false
+        )]));
+        assert!(!has_blocking_new_failures(&[item("fixed", "a", false)]));
+        assert!(!has_blocking_new_failures(&[]));
+    }
+
+    #[test]
+    fn status_count_reads_i64() {
+        let v = json!({"failed": 3, "passed": 1});
+        assert_eq!(status_count(&v, "failed"), 3);
+        assert_eq!(status_count(&v, "missing"), 0);
     }
 }
