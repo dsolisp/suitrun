@@ -3448,6 +3448,93 @@
         ]
       }
     },
+    "/api/v1/runs/{id}/compare": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Compare head vs base by `case_id`.",
+        "description": "Duplicate `tests` rows for the same `case_id` (possible when `config_id` is\nNULL) are collapsed with `DISTINCT ON (case_id)` ordered by\n`position ASC, id ASC` so the lowest-position row wins (stable even though\n`tests.id` is a random UUID).\n\nResult rows are ordered by bucket\n(`newly_failing`, `still_failing`, `fixed`, `only_in_head`, `only_in_base`)\nthen `external_key`.\n\n`flaky_or_quarantined` is true when either side's status is `quarantined`, an\nactive `result_quarantines` row exists for the case, or a flaky-candidate\ncluster on the **head or base** run includes the case.",
+        "operationId": "compare_runs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Head run id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "description": "Baseline run to diff against (same project).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Diff of head vs base by case",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunCompare"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cross-project or bound-token denial",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/runs/{id}/events": {
       "get": {
         "tags": [
@@ -7921,6 +8008,88 @@
               "null"
             ],
             "format": "int64"
+          }
+        }
+      },
+      "RunCompare": {
+        "type": "object",
+        "required": [
+          "head_run_id",
+          "base_run_id",
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "properties": {
+          "base_run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "head_run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunCompareItem"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "RunCompareItem": {
+        "type": "object",
+        "description": "One case diff row from `GET /runs/{id}/compare`.",
+        "required": [
+          "bucket",
+          "case_id",
+          "external_key",
+          "title",
+          "flaky_or_quarantined"
+        ],
+        "properties": {
+          "base_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bucket": {
+            "type": "string",
+            "description": "`newly_failing` | `fixed` | `still_failing` | `only_in_head` | `only_in_base`"
+          },
+          "case_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "flaky_or_quarantined": {
+            "type": "boolean",
+            "description": "Quarantined status, active quarantine row, or flaky-candidate cluster on head **or** base."
+          },
+          "head_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
           }
         }
       },

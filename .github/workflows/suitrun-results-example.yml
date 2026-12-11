@@ -8,6 +8,9 @@ on:
 jobs:
   report:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - name: Write a tiny JUnit file
@@ -31,3 +34,5 @@ jobs:
           project-id: ${{ secrets.SUITRUN_PROJECT_ID }}
           format: junit
           file: /tmp/example-junit.xml
+          # On pull_request events, set comment: true for a sticky summary comment.
+          comment: false

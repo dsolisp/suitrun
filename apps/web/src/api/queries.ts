@@ -20,6 +20,8 @@ export const keys = {
   run: (id: string) => ['run', id] as const,
   runTests: (id: string) => ['run', id, 'tests'] as const,
   runSummary: (id: string) => ['run', id, 'summary'] as const,
+  runCompare: (id: string, base: string) =>
+    ['run', id, 'compare', base] as const,
   runClusters: (id: string) => ['run', id, 'clusters'] as const,
   cluster: (id: string) => ['cluster', id] as const,
   similarClusters: (id: string) => ['cluster', id, 'similar'] as const,
@@ -136,6 +138,14 @@ export function useRunSummary(runId: string) {
     queryKey: keys.runSummary(runId),
     queryFn: () => api.runReportSummary(runId),
     enabled: Boolean(runId),
+  })
+}
+
+export function useRunCompare(runId: string, base: string) {
+  return useQuery({
+    queryKey: keys.runCompare(runId, base),
+    queryFn: () => api.compareRuns(runId, base, PAGE),
+    enabled: Boolean(runId && base),
   })
 }
 

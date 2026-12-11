@@ -47,4 +47,8 @@ curl -sS -X POST "$SUITRUN_URL/api/v1/projects/$PROJECT_ID/runs" \
 
 Execute in the UI (status shortcuts on the execution page) or ingest from CI ([ci-integration.md](ci-integration.md)). Close the run when finished so triage can cluster failures ([triage.md](triage.md)).
 
+## Compare two runs
+
+`GET /api/v1/runs/{id}/compare?base={run_id}` (reports.view) diffs tests by `case_id` into `newly_failing`, `fixed`, `still_failing`, `only_in_head`, and `only_in_base`. Both runs must share a project. The run page has a **Compare with…** selector; CLI: `suitrun-cli runs compare --run-id … --base …`.
+
 ![Dashboard](assets/screenshots/dashboard.webp)

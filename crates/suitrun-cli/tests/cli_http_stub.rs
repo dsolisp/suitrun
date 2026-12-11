@@ -1,0 +1,266 @@
+//! Integration tests: run the built `suitrun-cli` binary against a tiny TCP HTTP stub.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const HEAD: &str = "11111111-1111-1111-1111-111111111111";
+const BASE: &str = "22222222-2222-2222-2222-222222222222";
+const OPEN_RUN: &str = "33333333-3333-3333-3333-333333333333";
+const PASS_RUN: &str = "44444444-4444-4444-4444-444444444444";
+
+fn compare_item(i: usize) -> String {
+    format!(
+        r#"{{"bucket":"newly_failing","case_id":"00000000-0000-0000-0000-{:012x}","external_key":"k{i}","title":"t{i}","head_status":"failed","base_status":"passed","flaky_or_quarantined":false}}"#,
+        i
+    )
+}
+
+fn compare_body(offset: i64, limit: i64, total: i64) -> String {
+    let start = offset.max(0) as usize;
+    let end = ((offset + limit).max(0) as usize).min(total as usize);
+    let items: Vec<String> = (start..end).map(compare_item).collect();
+    format!(
+        r#"{{"head_run_id":"{HEAD}","base_run_id":"{BASE}","items":[{}],"total":{total},"limit":{limit},"offset":{offset}}}"#,
+        items.join(",")
+    )
+}
+
+fn read_http_request(stream: &mut impl Read) -> (String, HashMap<String, String>) {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut tmp).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+        if buf.len() > 64 * 1024 {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let request_line = text.lines().next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let _method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("").to_string();
+    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let mut params = HashMap::new();
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
+        if let Some((k, v)) = pair.split_once('=') {
+            params.insert(k.to_string(), v.to_string());
+        }
+    }
+    (target, params)
+}
+
+fn write_json(stream: &mut impl Write, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn spawn_stub(paths: Arc<Mutex<Vec<String>>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let (target, params) = read_http_request(&mut stream);
+            paths.lock().unwrap().push(target.clone());
+            let path = target.split('?').next().unwrap_or(target.as_str());
+
+            if path.contains("/compare") {
+                let offset: i64 = params
+                    .get("offset")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let limit: i64 = params
+                    .get("limit")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(200);
+                write_json(&mut stream, &compare_body(offset, limit, 201));
+            } else if path.ends_with("/reports/summary") {
+                let run = path.split('/').nth(4).unwrap_or("");
+                let body = if run == OPEN_RUN {
+                    format!(
+                        r#"{{"run_id":"{OPEN_RUN}","total":2,"by_status":{{"passed":1,"failed":1,"quarantined":0}}}}"#
+                    )
+                } else {
+                    format!(
+                        r#"{{"run_id":"{PASS_RUN}","total":3,"by_status":{{"passed":3,"failed":0,"quarantined":0}}}}"#
+                    )
+                };
+                write_json(&mut stream, &body);
+            } else if path.ends_with("/clusters") {
+                write_json(
+                    &mut stream,
+                    r#"{"items":[],"total":0,"limit":5,"offset":0}"#,
+                );
+            } else if path.starts_with("/api/v1/runs/") && path.matches('/').count() == 4 {
+                // GET /api/v1/runs/{id}
+                write_json(&mut stream, r#"{"status":"open"}"#);
+            } else {
+                write_json(&mut stream, "{}");
+            }
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn cli() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_suitrun-cli"));
+    cmd.env("RUST_LOG", "error");
+    cmd
+}
+
+#[test]
+fn compare_paginates_and_fail_on_new_failures_exit_codes() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub(paths.clone());
+
+    let out = cli()
+        .args([
+            "--url", &url, "--token", "t", "runs", "compare", "--run-id", HEAD, "--base", BASE,
+        ])
+        .output()
+        .expect("run compare");
+    assert!(
+        out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let logged = paths.lock().unwrap().clone();
+    assert!(logged.iter().any(|p| p.contains("offset=0")), "{logged:?}");
+    assert!(
+        logged.iter().any(|p| p.contains("offset=200")),
+        "must request second page: {logged:?}"
+    );
+
+    paths.lock().unwrap().clear();
+    let fail = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "runs",
+            "compare",
+            "--run-id",
+            HEAD,
+            "--base",
+            BASE,
+            "--fail-on-new-failures",
+        ])
+        .output()
+        .expect("run compare fail");
+    assert!(
+        !fail.status.success(),
+        "expected non-zero with --fail-on-new-failures; stdout={} stderr={}",
+        String::from_utf8_lossy(&fail.stdout),
+        String::from_utf8_lossy(&fail.stderr)
+    );
+}
+
+#[test]
+fn summary_open_failures_pending_and_closed_zero_skips_wait() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub(paths.clone());
+
+    let open = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "runs",
+            "summary",
+            "--run-id",
+            OPEN_RUN,
+            "--format",
+            "markdown",
+            "--wait-clusters-secs",
+            "10",
+        ])
+        .output()
+        .expect("summary open");
+    assert!(
+        open.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&open.stderr)
+    );
+    let md = String::from_utf8_lossy(&open.stdout);
+    assert!(
+        md.contains("Triage still running"),
+        "open+failures should be pending: {md}"
+    );
+    let logged = paths.lock().unwrap().clone();
+    assert!(
+        logged
+            .iter()
+            .any(|p| p.contains(&format!("/runs/{OPEN_RUN}"))
+                && !p.contains("reports")
+                && !p.contains("clusters")),
+        "must fetch run status: {logged:?}"
+    );
+    assert!(
+        !logged.iter().any(|p| p.contains("/clusters")),
+        "open run must not poll clusters: {logged:?}"
+    );
+
+    paths.lock().unwrap().clear();
+    let closed_ok = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "runs",
+            "summary",
+            "--run-id",
+            PASS_RUN,
+            "--format",
+            "markdown",
+            "--wait-clusters-secs",
+            "10",
+        ])
+        .output()
+        .expect("summary pass");
+    assert!(
+        closed_ok.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&closed_ok.stderr)
+    );
+    let md = String::from_utf8_lossy(&closed_ok.stdout);
+    assert!(
+        !md.contains("Triage still running"),
+        "zero failures must not be pending: {md}"
+    );
+    let logged = paths.lock().unwrap().clone();
+    assert!(
+        logged.iter().any(|p| p.contains("/reports/summary")),
+        "{logged:?}"
+    );
+    assert!(
+        !logged.iter().any(|p| {
+            let path = p.split('?').next().unwrap_or(p);
+            path.ends_with(&format!("/runs/{PASS_RUN}"))
+        }),
+        "zero failures must not GET run status: {logged:?}"
+    );
+    assert!(
+        !logged.iter().any(|p| p.contains("/clusters")),
+        "zero failures must not wait on clusters: {logged:?}"
+    );
+}

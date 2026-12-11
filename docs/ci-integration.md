@@ -53,12 +53,39 @@ jobs:
 | `strict` | `true` | Fails on unmatched/errors; with quarantine policy on, also on blocking (non-quarantined) failures |
 | `close-run` | `true` | Closes the run after import (enqueues triage) |
 | `cli-path` | _(empty)_ | Path to a local executable; skips the release download |
+| `comment` | `false` | On `pull_request`, post/update one sticky Suitrun summary comment. Needs `permissions: pull-requests: write`. Comment failures never fail the job. |
+| `base-run-id` | _(empty)_ | Optional baseline run for a newly-failing section in the comment |
 
 **Outputs:** `run-id`, `matched`, `unmatched`.
 
 Each step uses a unique idempotency key: `gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_ACTION`.
 
 Full example workflow: [`.github/workflows/suitrun-results-example.yml`](../.github/workflows/suitrun-results-example.yml).
+
+### PR summary comment
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # … tests …
+      - uses: dsolisp/suitrun@v0.1.0
+        if: always()
+        with:
+          url: ${{ secrets.SUITRUN_URL }}
+          token: ${{ secrets.SUITRUN_TOKEN }}
+          project-id: ${{ secrets.SUITRUN_PROJECT_ID }}
+          format: junit
+          file: reports/junit.xml
+          comment: true
+          # base-run-id: ${{ vars.SUITRUN_MAIN_RUN_ID }}
+```
+
+Rendering lives in `suitrun-cli runs summary --format markdown`. For a **closed** run with failures, `--wait-clusters-secs` (default 10) polls until clusters appear or the budget expires; a closed run with **zero** failures skips the wait immediately. Open runs mark triage pending without sleeping. Compare two runs with `suitrun-cli runs compare --run-id … --base …` (`--fail-on-new-failures` exits non-zero on clean regressions).
 
 ## 1. Create a CI token
 

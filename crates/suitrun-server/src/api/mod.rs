@@ -350,6 +350,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/attachments/{id}",
         "/projects/{project_id}/reports/summary",
         "/runs/{id}/reports/summary",
+        "/runs/{id}/compare",
         "/search",
         "/projects/{project_id}/webhooks",
         "/webhooks/{id}",
@@ -494,6 +495,7 @@ fn routes() -> Router<AppState> {
             "/runs/{id}/reports/summary",
             get(reports::run_report_summary),
         )
+        .route("/runs/{id}/compare", get(reports::compare_runs))
         .route("/search", get(reports::search))
         .route(
             "/projects/{project_id}/webhooks",

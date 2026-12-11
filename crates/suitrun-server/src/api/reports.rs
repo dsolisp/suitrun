@@ -51,12 +51,7 @@ pub struct ProjectReportSummary {
     pub tests_by_status: Value,
 }
 
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct RunReportSummary {
-    pub run_id: Uuid,
-    pub total: i64,
-    pub by_status: Value,
-}
+use suitrun_api_types::{RunCompare, RunCompareItem, RunReportSummary};
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SearchOut {
@@ -130,6 +125,204 @@ pub(crate) async fn run_report_summary(
         run_id: id,
         total,
         by_status: by_status_map(status_rows),
+    }))
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct RunCompareQuery {
+    /// Baseline run to diff against (same project).
+    pub base: Uuid,
+    #[serde(default = "super::default_limit")]
+    pub limit: i64,
+    #[serde(default)]
+    pub offset: i64,
+}
+
+impl RunCompareQuery {
+    fn bounds(&self) -> (i64, i64) {
+        (super::clamp_limit(self.limit), self.offset.max(0))
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RunCompareRow {
+    bucket: Option<String>,
+    case_id: Option<Uuid>,
+    external_key: Option<String>,
+    title: Option<String>,
+    head_status: Option<String>,
+    base_status: Option<String>,
+    flaky_or_quarantined: Option<bool>,
+    total: i64,
+}
+
+/// Compare head vs base by `case_id`.
+///
+/// Duplicate `tests` rows for the same `case_id` (possible when `config_id` is
+/// NULL) are collapsed with `DISTINCT ON (case_id)` ordered by
+/// `position ASC, id ASC` so the lowest-position row wins (stable even though
+/// `tests.id` is a random UUID).
+///
+/// Result rows are ordered by bucket
+/// (`newly_failing`, `still_failing`, `fixed`, `only_in_head`, `only_in_base`)
+/// then `external_key`.
+///
+/// `flaky_or_quarantined` is true when either side's status is `quarantined`, an
+/// active `result_quarantines` row exists for the case, or a flaky-candidate
+/// cluster on the **head or base** run includes the case.
+#[utoipa::path(
+    get,
+    path = "/api/v1/runs/{id}/compare",
+    tag = "reports",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Head run id"), RunCompareQuery),
+    responses(
+        (status = 200, description = "Diff of head vs base by case", body = RunCompare),
+        (status = 403, description = "Cross-project or bound-token denial", body = crate::error::ErrorBody),
+        (status = 404, description = "Run not found", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn compare_runs(
+    State(state): State<AppState>,
+    user: ReportsView,
+    Path(head_id): Path<Uuid>,
+    Query(q): Query<RunCompareQuery>,
+) -> AppResult<Json<RunCompare>> {
+    let head_project = user.require_owned(&state.db, Owned::Run, head_id).await?;
+    let base_project = user.require_owned(&state.db, Owned::Run, q.base).await?;
+    if head_project != base_project {
+        return Err(AppError::Forbidden);
+    }
+    let (limit, offset) = q.bounds();
+
+    // One query: dedupe per case_id, classify buckets, page + total via window.
+    // Tie-break for DISTINCT ON: lowest `position`, then lowest `id`.
+    let rows: Vec<RunCompareRow> = sqlx::query_as(
+        r#"
+        WITH head_tests AS (
+            SELECT DISTINCT ON (case_id) case_id, latest_status
+            FROM tests WHERE run_id = $1
+            ORDER BY case_id, position ASC, id ASC
+        ),
+        base_tests AS (
+            SELECT DISTINCT ON (case_id) case_id, latest_status
+            FROM tests WHERE run_id = $2
+            ORDER BY case_id, position ASC, id ASC
+        ),
+        paired AS (
+            SELECT
+                COALESCE(h.case_id, b.case_id) AS case_id,
+                h.latest_status AS head_status,
+                b.latest_status AS base_status
+            FROM head_tests h
+            FULL OUTER JOIN base_tests b ON h.case_id = b.case_id
+        ),
+        classified AS (
+            SELECT
+                CASE
+                    WHEN p.head_status IS NULL THEN 'only_in_base'
+                    WHEN p.base_status IS NULL THEN 'only_in_head'
+                    WHEN p.head_status IN ('failed', 'quarantined')
+                         AND p.base_status NOT IN ('failed', 'quarantined')
+                        THEN 'newly_failing'
+                    WHEN p.base_status IN ('failed', 'quarantined')
+                         AND p.head_status = 'passed'
+                        THEN 'fixed'
+                    WHEN p.head_status IN ('failed', 'quarantined')
+                         AND p.base_status IN ('failed', 'quarantined')
+                        THEN 'still_failing'
+                    ELSE NULL
+                END AS bucket,
+                p.case_id,
+                c.external_key,
+                c.title,
+                p.head_status,
+                p.base_status,
+                (
+                    COALESCE(p.head_status, '') = 'quarantined'
+                    OR COALESCE(p.base_status, '') = 'quarantined'
+                    OR EXISTS (
+                        SELECT 1 FROM result_quarantines q
+                        WHERE q.case_id = p.case_id
+                          AND q.released_at IS NULL
+                          AND q.expires_at > now()
+                    )
+                    OR EXISTS (
+                        SELECT 1
+                        FROM result_cluster_members m
+                        JOIN results r ON r.id = m.result_id
+                        JOIN tests t ON t.id = r.test_id
+                        JOIN result_clusters rc ON rc.id = m.cluster_id
+                        WHERE t.case_id = p.case_id
+                          AND rc.run_id IN ($1, $2)
+                          AND COALESCE((rc.flake_stats->>'is_flaky_candidate')::boolean, false)
+                    )
+                ) AS flaky_or_quarantined
+            FROM paired p
+            JOIN cases c ON c.id = p.case_id
+        ),
+        filtered AS (
+            SELECT
+                *,
+                CASE bucket
+                    WHEN 'newly_failing' THEN 0
+                    WHEN 'still_failing' THEN 1
+                    WHEN 'fixed' THEN 2
+                    WHEN 'only_in_head' THEN 3
+                    ELSE 4
+                END AS bucket_rank
+            FROM classified
+            WHERE bucket IS NOT NULL
+        ),
+        totals AS (
+            SELECT count(*)::bigint AS total FROM filtered
+        ),
+        paged AS (
+            SELECT *
+            FROM filtered
+            ORDER BY bucket_rank, external_key
+            LIMIT $3 OFFSET $4
+        )
+        SELECT
+            p.bucket, p.case_id, p.external_key, p.title,
+            p.head_status, p.base_status, p.flaky_or_quarantined,
+            t.total
+        FROM totals t
+        LEFT JOIN paged p ON true
+        ORDER BY p.bucket_rank, p.external_key
+        "#,
+    )
+    .bind(head_id)
+    .bind(q.base)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let total = rows.first().map(|r| r.total).unwrap_or(0);
+    let items = rows
+        .into_iter()
+        .filter_map(|r| {
+            Some(RunCompareItem {
+                bucket: r.bucket?,
+                case_id: r.case_id?,
+                external_key: r.external_key?,
+                title: r.title?,
+                head_status: r.head_status,
+                base_status: r.base_status,
+                flaky_or_quarantined: r.flaky_or_quarantined?,
+            })
+        })
+        .collect();
+
+    Ok(Json(RunCompare {
+        head_run_id: head_id,
+        base_run_id: q.base,
+        items,
+        total,
+        limit,
+        offset,
     }))
 }
 

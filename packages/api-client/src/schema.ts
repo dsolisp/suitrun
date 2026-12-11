@@ -182,6 +182,24 @@ export interface paths {
   "/api/v1/runs/{id}/clusters": {
     get: operations["list_run_clusters"];
   };
+  "/api/v1/runs/{id}/compare": {
+    /**
+     * Compare head vs base by `case_id`.
+     * @description Duplicate `tests` rows for the same `case_id` (possible when `config_id` is
+     * NULL) are collapsed with `DISTINCT ON (case_id)` ordered by
+     * `position ASC, id ASC` so the lowest-position row wins (stable even though
+     * `tests.id` is a random UUID).
+     *
+     * Result rows are ordered by bucket
+     * (`newly_failing`, `still_failing`, `fixed`, `only_in_head`, `only_in_base`)
+     * then `external_key`.
+     *
+     * `flaky_or_quarantined` is true when either side's status is `quarantined`, an
+     * active `result_quarantines` row exists for the case, or a flaky-candidate
+     * cluster on the **head or base** run includes the case.
+     */
+    get: operations["compare_runs"];
+  };
   "/api/v1/runs/{id}/events": {
     get: operations["run_events_sse"];
   };
@@ -1374,6 +1392,32 @@ export interface components {
       status: string;
       /** Format: int64 */
       test_count?: number | null;
+    };
+    RunCompare: {
+      /** Format: uuid */
+      base_run_id: string;
+      /** Format: uuid */
+      head_run_id: string;
+      items: components["schemas"]["RunCompareItem"][];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    /** @description One case diff row from `GET /runs/{id}/compare`. */
+    RunCompareItem: {
+      base_status?: string | null;
+      /** @description `newly_failing` | `fixed` | `still_failing` | `only_in_head` | `only_in_base` */
+      bucket: string;
+      /** Format: uuid */
+      case_id: string;
+      external_key: string;
+      /** @description Quarantined status, active quarantine row, or flaky-candidate cluster on head **or** base. */
+      flaky_or_quarantined: boolean;
+      head_status?: string | null;
+      title: string;
     };
     RunCreated: {
       /** Format: uuid */
@@ -3030,6 +3074,55 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["Page_ClusterRecord"];
+        };
+      };
+      /** @description Run not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  /**
+   * Compare head vs base by `case_id`.
+   * @description Duplicate `tests` rows for the same `case_id` (possible when `config_id` is
+   * NULL) are collapsed with `DISTINCT ON (case_id)` ordered by
+   * `position ASC, id ASC` so the lowest-position row wins (stable even though
+   * `tests.id` is a random UUID).
+   *
+   * Result rows are ordered by bucket
+   * (`newly_failing`, `still_failing`, `fixed`, `only_in_head`, `only_in_base`)
+   * then `external_key`.
+   *
+   * `flaky_or_quarantined` is true when either side's status is `quarantined`, an
+   * active `result_quarantines` row exists for the case, or a flaky-candidate
+   * cluster on the **head or base** run includes the case.
+   */
+  compare_runs: {
+    parameters: {
+      query: {
+        /** @description Baseline run to diff against (same project). */
+        base: string;
+        limit?: number;
+        offset?: number;
+      };
+      path: {
+        /** @description Head run id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Diff of head vs base by case */
+      200: {
+        content: {
+          "application/json": components["schemas"]["RunCompare"];
+        };
+      };
+      /** @description Cross-project or bound-token denial */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
         };
       };
       /** @description Run not found */

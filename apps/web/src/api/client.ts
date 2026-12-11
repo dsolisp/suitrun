@@ -129,6 +129,16 @@ export const api = {
       }),
     ),
 
+  compareRuns: (runId: string, base: string, query?: PageQuery) =>
+    unwrap(
+      client.GET('/api/v1/runs/{id}/compare', {
+        params: {
+          path: { id: runId },
+          query: { base, ...query },
+        },
+      }),
+    ),
+
   listRunClusters: (runId: string, query?: PageQuery) =>
     unwrap(
       client.GET('/api/v1/runs/{id}/clusters', {

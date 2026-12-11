@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import {
-  useCase,
-  useRecordResult,
-  useRun,
-  useRunTests,
-} from '@/api/queries'
+import { useCase, useRecordResult, useRun, useRunTests } from '@/api/queries'
 import { asExecutionStatus, type ExecutionStatus } from '@/api/types'
 import { CaseStepsList } from '@/components/cases/CaseStepsList'
+import { RunComparePanel } from '@/components/runs/RunComparePanel'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -28,6 +24,7 @@ export function ExecutionPage() {
   const runQuery = useRun(runId)
   const testsQuery = useRunTests(runId)
   const record = useRecordResult(runId)
+  const [baseRunId, setBaseRunId] = useState('')
 
   const run = runQuery.data
   const items = useMemo(() => {
@@ -266,7 +263,7 @@ export function ExecutionPage() {
           <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
             {t('execution.session')}
           </h3>
-          <dl className="space-y-2 text-[13px]">
+          <dl className="mb-6 space-y-2 text-[13px]">
             <div>
               <dt className="text-fg-muted">{t('execution.position')}</dt>
               <dd>
@@ -278,6 +275,12 @@ export function ExecutionPage() {
               <dd className="text-xs">{comment || '—'}</dd>
             </div>
           </dl>
+          <RunComparePanel
+            runId={runId}
+            projectId={run.project_id}
+            baseRunId={baseRunId}
+            onBaseChange={setBaseRunId}
+          />
         </aside>
       </div>
     </div>
