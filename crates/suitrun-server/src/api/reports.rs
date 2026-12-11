@@ -263,7 +263,17 @@ pub(crate) async fn compare_runs(
             JOIN cases c ON c.id = p.case_id
         ),
         filtered AS (
-            SELECT * FROM classified WHERE bucket IS NOT NULL
+            SELECT
+                *,
+                CASE bucket
+                    WHEN 'newly_failing' THEN 0
+                    WHEN 'still_failing' THEN 1
+                    WHEN 'fixed' THEN 2
+                    WHEN 'only_in_head' THEN 3
+                    ELSE 4
+                END AS bucket_rank
+            FROM classified
+            WHERE bucket IS NOT NULL
         ),
         totals AS (
             SELECT count(*)::bigint AS total FROM filtered
@@ -271,15 +281,7 @@ pub(crate) async fn compare_runs(
         paged AS (
             SELECT *
             FROM filtered
-            ORDER BY
-                CASE bucket
-                    WHEN 'newly_failing' THEN 0
-                    WHEN 'still_failing' THEN 1
-                    WHEN 'fixed' THEN 2
-                    WHEN 'only_in_head' THEN 3
-                    ELSE 4
-                END,
-                external_key
+            ORDER BY bucket_rank, external_key
             LIMIT $3 OFFSET $4
         )
         SELECT
@@ -288,16 +290,7 @@ pub(crate) async fn compare_runs(
             t.total
         FROM totals t
         LEFT JOIN paged p ON true
-        ORDER BY
-            CASE p.bucket
-                WHEN 'newly_failing' THEN 0
-                WHEN 'still_failing' THEN 1
-                WHEN 'fixed' THEN 2
-                WHEN 'only_in_head' THEN 3
-                WHEN 'only_in_base' THEN 4
-                ELSE 5
-            END,
-            p.external_key
+        ORDER BY p.bucket_rank, p.external_key
         "#,
     )
     .bind(head_id)

@@ -1,7 +1,12 @@
 //! Markdown / text rendering for run summary and compare (used by the Action comment).
 
+use std::future::Future;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Result};
 use serde_json::Value;
 use suitrun_api_types::{ClusterBrief, RunCompare, RunCompareItem, RunReportSummary};
+use uuid::Uuid;
 
 use crate::model::truncate_chars;
 
@@ -19,71 +24,117 @@ pub fn has_blocking_new_failures(items: &[RunCompareItem]) -> bool {
         .any(|i| i.bucket == "newly_failing" && !i.flaky_or_quarantined)
 }
 
-/// Whether `--fail-on-new-failures` should exit non-zero.
-pub fn should_exit_fail_on_new_failures(flag: bool, items: &[RunCompareItem]) -> bool {
-    flag && has_blocking_new_failures(items)
+/// Exit check for `runs compare --fail-on-new-failures`.
+pub fn compare_exit(cmp: &RunCompare, fail_on_new_failures: bool) -> Result<()> {
+    if fail_on_new_failures && has_blocking_new_failures(&cmp.items) {
+        bail!("newly failing cases vs base (use without --fail-on-new-failures to ignore)");
+    }
+    Ok(())
 }
 
-/// Keep paging compare results until `items_len` reaches `total`.
-pub fn need_another_compare_page(items_len: usize, total: i64) -> bool {
-    (items_len as i64) < total
-}
-
-pub fn advance_compare_offset(offset: i64, page_size: i64) -> i64 {
-    offset + page_size
-}
-
-/// Cluster wait for markdown summary: skip when there are no failures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClusterWaitPlan {
-    Skip,
-    /// `poll == false` means fetch once; `true` means poll up to wait budget.
-    Probe {
-        poll: bool,
-    },
-}
-
-pub fn cluster_wait_plan(fail_count: i64, wait_clusters_secs: u64) -> ClusterWaitPlan {
-    if fail_count <= 0 {
-        ClusterWaitPlan::Skip
-    } else {
-        ClusterWaitPlan::Probe {
-            poll: wait_clusters_secs > 0,
+/// Page through compare API results until `total` items are collected.
+pub async fn fetch_all_pages<E, F, Fut>(
+    page_size: i64,
+    mut fetch: F,
+) -> std::result::Result<RunCompare, E>
+where
+    F: FnMut(i64) -> Fut,
+    Fut: Future<Output = std::result::Result<RunCompare, E>>,
+{
+    let mut offset = 0_i64;
+    let mut items = Vec::new();
+    let mut head_run_id = Uuid::nil();
+    let mut base_run_id = Uuid::nil();
+    let mut total = 0_i64;
+    loop {
+        let page = fetch(offset).await?;
+        if offset == 0 {
+            total = page.total;
+            head_run_id = page.head_run_id;
+            base_run_id = page.base_run_id;
         }
+        if page.items.is_empty() {
+            break;
+        }
+        items.extend(page.items);
+        if (items.len() as i64) >= total {
+            break;
+        }
+        offset += page_size;
+    }
+    Ok(RunCompare {
+        head_run_id,
+        base_run_id,
+        items,
+        total,
+        limit: page_size,
+        offset: 0,
+    })
+}
+
+/// Fetch clusters for a markdown summary.
+///
+/// Zero failures → no wait. Open run → pending without fetching. Closed run polls
+/// until clusters appear or `wait_clusters_secs` elapses (`0` still fetches once).
+pub async fn resolve_clusters<E, F, Fut, S, SFut>(
+    fail_count: i64,
+    run_closed: bool,
+    wait_clusters_secs: u64,
+    mut fetch: F,
+    mut sleep: S,
+) -> std::result::Result<(Vec<ClusterBrief>, bool), E>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::result::Result<Vec<ClusterBrief>, E>>,
+    S: FnMut(Duration) -> SFut,
+    SFut: Future<Output = ()>,
+{
+    if fail_count <= 0 {
+        return Ok((Vec::new(), false));
+    }
+    if !run_closed {
+        return Ok((Vec::new(), true));
+    }
+    let deadline = Instant::now() + Duration::from_secs(wait_clusters_secs);
+    loop {
+        let clusters = fetch().await?;
+        if !clusters.is_empty() {
+            return Ok((clusters, false));
+        }
+        if Instant::now() >= deadline {
+            return Ok((Vec::new(), true));
+        }
+        sleep(Duration::from_millis(500)).await;
     }
 }
 
-/// Open runs cannot have finished triage yet.
-pub fn triage_pending_if_run_open(run_status: &str) -> bool {
-    run_status != "closed"
-}
-
-/// Escape text for inline markdown (code spans / labels in PR comments).
-/// Labels are also embedded inside `**...**`, so `*` / `_` / `#` / `\` / `[]` are neutralized.
-pub fn md_inline(raw: &str) -> String {
-    let flat: String = raw
-        .chars()
+fn flatten_ws(raw: &str) -> String {
+    raw.chars()
         .map(|c| match c {
             '\n' | '\r' => ' ',
             c => c,
         })
-        .collect();
-    let flat = flat.trim();
-    // Break autolinks / mentions and neutralize markdown / HTML-ish chars.
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Sanitize text for a single backtick code span (keys, signatures, statuses).
+/// Flatten newlines; neutralize backticks only so `_`, `/`, `[]` stay intact.
+pub fn md_code(raw: &str) -> String {
+    flatten_ws(raw).replace('`', "'")
+}
+
+/// Sanitize non-code markdown text (e.g. bold labels) with backslash escapes.
+pub fn md_text(raw: &str) -> String {
+    let flat = flatten_ws(raw);
     let mut out = String::with_capacity(flat.len());
     for c in flat.chars() {
         match c {
-            '`' => out.push('ˈ'),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '@' => out.push('﹫'),
-            '|' => out.push_str("\\|"),
-            '[' => out.push('［'),
-            ']' => out.push('］'),
-            '*' => out.push('∗'),
-            '_' => out.push('＿'),
-            '#' => out.push('＃'),
-            '\\' => out.push('⧵'),
+            '\\' | '`' | '*' | '_' | '[' | ']' | '#' | '|' => {
+                out.push('\\');
+                out.push(c);
+            }
             other => out.push(other),
         }
     }
@@ -133,9 +184,9 @@ pub fn render_markdown(
                 };
                 lines.push(format!(
                     "- `{}` — {} (was {}){flag}",
-                    md_inline(&item.external_key),
-                    md_inline(item.head_status.as_deref().unwrap_or("?")),
-                    md_inline(item.base_status.as_deref().unwrap_or("?"))
+                    md_code(&item.external_key),
+                    md_code(item.head_status.as_deref().unwrap_or("?")),
+                    md_code(item.base_status.as_deref().unwrap_or("?"))
                 ));
             }
             if newly.len() > NEWLY_FAILING_DISPLAY_CAP {
@@ -153,8 +204,8 @@ pub fn render_markdown(
     } else if !clusters.is_empty() {
         lines.push("### Top clusters".into());
         for (i, c) in clusters.iter().take(CLUSTER_DISPLAY_CAP).enumerate() {
-            let label = md_inline(c.effective_label.as_deref().unwrap_or("unlabeled"));
-            let sig = truncate_chars(&md_inline(&c.signature), 60);
+            let label = md_text(c.effective_label.as_deref().unwrap_or("unlabeled"));
+            let sig = truncate_chars(&md_code(&c.signature), 60);
             lines.push(format!("{}. **{label}** ({}) — `{sig}`", i + 1, c.size));
         }
         if clusters.len() > CLUSTER_DISPLAY_CAP {
@@ -200,7 +251,8 @@ pub fn render_compare_text(cmp: &RunCompare) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use uuid::Uuid;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     fn summary(passed: i64, failed: i64, quarantined: i64) -> RunReportSummary {
         RunReportSummary {
@@ -223,6 +275,20 @@ mod tests {
             head_status: Some("failed".into()),
             base_status: Some("passed".into()),
             flaky_or_quarantined: flaky,
+        }
+    }
+
+    fn page(offset: i64, total: i64, keys: &[&str]) -> RunCompare {
+        RunCompare {
+            head_run_id: Uuid::from_u128(1),
+            base_run_id: Uuid::from_u128(2),
+            total,
+            limit: 2,
+            offset,
+            items: keys
+                .iter()
+                .map(|k| item("newly_failing", k, false))
+                .collect(),
         }
     }
 
@@ -252,7 +318,7 @@ mod tests {
         );
         assert!(md.contains("8 passed · 3 failed · 0 quarantined"));
         assert!(md.contains("### Top clusters"));
-        assert!(md.contains("**product＿bug** (3)"), "{md}");
+        assert!(md.contains("**product\\_bug** (3)"), "{md}");
         assert!(md.contains("AssertionError: boom"));
     }
 
@@ -283,6 +349,19 @@ mod tests {
         let md = render_markdown(&summary(1, 1, 0), "https://app/runs/4", None, &[], true);
         assert!(md.contains("_Triage still running — clusters not ready._"));
         assert!(!md.contains("### Top clusters"));
+    }
+
+    #[test]
+    fn md_code_preserves_key_chars_and_neutralizes_backticks() {
+        assert_eq!(md_code("a`b\n_c[d]/e"), "a'b _c[d]/e");
+        assert_eq!(md_code("  login.spec  "), "login.spec");
+    }
+
+    #[test]
+    fn md_text_backslash_escapes_markdown() {
+        assert_eq!(md_text("lab`*el_#"), r"lab\`\*el\_\#");
+        assert_eq!(md_text("a[b]|c\\d"), r"a\[b\]\|c\\d");
+        assert_eq!(md_text("product_bug"), r"product\_bug");
     }
 
     #[test]
@@ -317,53 +396,178 @@ mod tests {
         );
         assert!(
             md.contains(
-                "- `aˈb ﹫user &lt;script&gt;\\|x［y］∗＿＃⧵z` — failed (was passed) _(flaky/quarantined)_"
+                "- `a'b @user <script>|x[y]*_#\\z` — failed (was passed) _(flaky/quarantined)_"
             ),
             "{md}"
         );
         assert!(
-            !md.contains("`aˈb\n"),
+            !md.contains("`a'b\n"),
             "raw newline must not survive in key: {md}"
         );
-        assert!(md.contains("**labˈ∗el＿＃**"), "{md}");
-        assert!(md.contains("`sigˈ﹫evil`"), "{md}");
+        assert!(md.contains(r"**lab\`\*el\_\#**"), "{md}");
+        assert!(md.contains("`sig'@evil`"), "{md}");
         let text = render_compare_text(&cmp);
         assert!(text.contains(" *"), "flaky marker in compare text: {text}");
     }
 
-    #[test]
-    fn compare_pagination_helpers() {
-        assert!(need_another_compare_page(0, 1));
-        assert!(need_another_compare_page(200, 400));
-        assert!(!need_another_compare_page(400, 400));
-        assert!(!need_another_compare_page(401, 400));
-        assert_eq!(advance_compare_offset(0, 200), 200);
-        assert_eq!(advance_compare_offset(200, 200), 400);
+    #[tokio::test]
+    async fn fetch_all_pages_advances_offset_until_total() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = calls.clone();
+        let cmp = fetch_all_pages(2, |offset| {
+            let calls_c = calls_c.clone();
+            async move {
+                calls_c.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, &'static str>(match offset {
+                    0 => page(0, 5, &["a", "b"]),
+                    2 => page(2, 5, &["c", "d"]),
+                    4 => page(4, 5, &["e"]),
+                    other => panic!("unexpected offset {other}"),
+                })
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(cmp.total, 5);
+        assert_eq!(cmp.items.len(), 5);
+        assert_eq!(
+            cmp.items
+                .iter()
+                .map(|i| i.external_key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b", "c", "d", "e"]
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_all_pages_stops_on_empty_page() {
+        let cmp = fetch_all_pages(200, |offset| async move {
+            Ok::<_, &'static str>(if offset == 0 {
+                page(0, 0, &[])
+            } else {
+                panic!("should not fetch offset {offset}")
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(cmp.total, 0);
+        assert!(cmp.items.is_empty());
     }
 
     #[test]
-    fn fail_on_new_failures_exit_respects_flag() {
-        let blocking = [item("newly_failing", "a", false)];
-        let flaky = [item("newly_failing", "a", true)];
-        assert!(should_exit_fail_on_new_failures(true, &blocking));
-        assert!(!should_exit_fail_on_new_failures(false, &blocking));
-        assert!(!should_exit_fail_on_new_failures(true, &flaky));
-        assert!(!should_exit_fail_on_new_failures(true, &[]));
+    fn compare_exit_respects_flag_and_flaky() {
+        let blocking = RunCompare {
+            head_run_id: Uuid::nil(),
+            base_run_id: Uuid::from_u128(1),
+            total: 1,
+            limit: 200,
+            offset: 0,
+            items: vec![item("newly_failing", "a", false)],
+        };
+        let flaky = RunCompare {
+            items: vec![item("newly_failing", "a", true)],
+            ..blocking.clone()
+        };
+        assert!(compare_exit(&blocking, true).is_err());
+        assert!(compare_exit(&blocking, false).is_ok());
+        assert!(compare_exit(&flaky, true).is_ok());
+        assert!(compare_exit(
+            &RunCompare {
+                items: vec![],
+                total: 0,
+                ..blocking
+            },
+            true
+        )
+        .is_ok());
     }
 
-    #[test]
-    fn cluster_wait_skips_zero_failures_and_flags_open_runs() {
-        assert_eq!(cluster_wait_plan(0, 10), ClusterWaitPlan::Skip);
-        assert_eq!(
-            cluster_wait_plan(2, 0),
-            ClusterWaitPlan::Probe { poll: false }
-        );
-        assert_eq!(
-            cluster_wait_plan(2, 10),
-            ClusterWaitPlan::Probe { poll: true }
-        );
-        assert!(triage_pending_if_run_open("open"));
-        assert!(!triage_pending_if_run_open("closed"));
+    #[tokio::test]
+    async fn resolve_clusters_skips_zero_failures_and_open_runs() {
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let f = fetches.clone();
+        let (clusters, pending) = resolve_clusters(
+            0,
+            true,
+            10,
+            || {
+                let f = f.clone();
+                async move {
+                    f.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, &'static str>(vec![])
+                }
+            },
+            |_| async {},
+        )
+        .await
+        .unwrap();
+        assert!(clusters.is_empty());
+        assert!(!pending);
+        assert_eq!(fetches.load(Ordering::SeqCst), 0);
+
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let f = fetches.clone();
+        let (clusters, pending) = resolve_clusters(
+            2,
+            false,
+            10,
+            || {
+                let f = f.clone();
+                async move {
+                    f.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, &'static str>(vec![])
+                }
+            },
+            |_| async {},
+        )
+        .await
+        .unwrap();
+        assert!(clusters.is_empty());
+        assert!(pending);
+        assert_eq!(fetches.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn resolve_clusters_fetches_once_when_wait_is_zero() {
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let f = fetches.clone();
+        let (clusters, pending) = resolve_clusters(
+            1,
+            true,
+            0,
+            || {
+                let f = f.clone();
+                async move {
+                    f.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, &'static str>(vec![])
+                }
+            },
+            |_| async { panic!("must not sleep when wait is 0") },
+        )
+        .await
+        .unwrap();
+        assert!(clusters.is_empty());
+        assert!(pending);
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        let (clusters, pending) = resolve_clusters(
+            1,
+            true,
+            0,
+            || async {
+                Ok::<_, &'static str>(vec![ClusterBrief {
+                    signature: "s".into(),
+                    size: 1,
+                    effective_label: None,
+                }])
+            },
+            |_| async { panic!("must not sleep") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(clusters.len(), 1);
+        assert!(!pending);
     }
 
     #[test]

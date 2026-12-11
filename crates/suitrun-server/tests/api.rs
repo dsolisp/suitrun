@@ -976,9 +976,10 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
     post_status(&app, &write, &base_tests[&case_quar], "passed").await;
     post_status(&app, &write, &head_tests[&case_quar], "quarantined").await;
 
-    // Duplicate failing rows on both sides must not inflate buckets (mutation: drop DISTINCT ON).
-    insert_dup_test(&pool, &head_id, &case_new, "failed").await;
-    insert_dup_test(&pool, &base_id, &case_fixed, "failed").await;
+    // Higher-position duplicates with a *different* status: ASC keeps the real row;
+    // DESC would pick these and drop/change the bucket.
+    insert_dup_test(&pool, &head_id, &case_new, "passed").await;
+    insert_dup_test(&pool, &base_id, &case_fixed, "passed").await;
 
     let diff = compare_get(&app, &session, &head_id, &base_id, "").await;
     assert_eq!(diff["head_run_id"], head_id);
@@ -986,19 +987,16 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
     assert_eq!(diff["total"], 6, "{diff}");
     let items = diff["items"].as_array().unwrap();
 
-    // Exact order: bucket rank, then external_key.
     let mut newly_keys = [key_new.clone(), key_quar.clone()];
     newly_keys.sort();
-    let expected_order: Vec<(&str, &str)> = [
-        ("newly_failing", newly_keys[0].as_str()),
-        ("newly_failing", newly_keys[1].as_str()),
-        ("still_failing", key_still.as_str()),
-        ("fixed", key_fixed.as_str()),
-        ("only_in_head", key_head_only.as_str()),
-        ("only_in_base", key_base_only.as_str()),
-    ]
-    .into_iter()
-    .collect();
+    let expected_order = vec![
+        ("newly_failing".to_string(), newly_keys[0].clone()),
+        ("newly_failing".to_string(), newly_keys[1].clone()),
+        ("still_failing".to_string(), key_still.clone()),
+        ("fixed".to_string(), key_fixed.clone()),
+        ("only_in_head".to_string(), key_head_only.clone()),
+        ("only_in_base".to_string(), key_base_only.clone()),
+    ];
     let actual_order: Vec<(String, String)> = items
         .iter()
         .map(|i| {
@@ -1008,18 +1006,7 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
             )
         })
         .collect();
-    assert_eq!(
-        actual_order.len(),
-        expected_order.len(),
-        "order length: {diff}"
-    );
-    for (i, (bucket, key)) in expected_order.iter().enumerate() {
-        assert_eq!(
-            (&actual_order[i].0.as_str(), actual_order[i].1.as_str()),
-            (bucket, *key),
-            "item[{i}] order: {diff}"
-        );
-    }
+    assert_eq!(actual_order, expected_order, "{diff}");
 
     assert_eq!(
         case_ids_in(items, "newly_failing"),
@@ -1089,6 +1076,15 @@ async fn compare_runs_buckets_and_isolation(pool: PgPool) {
         page["items"][1]["external_key"].as_str().unwrap(),
         newly_keys[1].as_str(),
         "{page}"
+    );
+    // Same-bucket slice: proves external_key order inside newly_failing.
+    let mid = compare_get(&app, &session, &head_id, &base_id, "&limit=1&offset=1").await;
+    assert_eq!(mid["items"].as_array().unwrap().len(), 1, "{mid}");
+    assert_eq!(mid["items"][0]["bucket"], "newly_failing", "{mid}");
+    assert_eq!(
+        mid["items"][0]["external_key"].as_str().unwrap(),
+        newly_keys[1].as_str(),
+        "{mid}"
     );
     let page2 = compare_get(&app, &session, &head_id, &base_id, "&limit=2&offset=2").await;
     assert_eq!(page2["offset"], 2);
