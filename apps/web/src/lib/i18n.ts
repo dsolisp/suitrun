@@ -276,6 +276,8 @@ const resources = {
         webhookSecretGenerate: 'Generate',
         webhookSecretCopy: 'Copy',
         webhookSecretCopied: 'Copied',
+        webhookSecretCopyManual:
+          'Clipboard unavailable — select and copy the secret field manually.',
         webhookSecretNote:
           'Copy the secret now — Suitrun never shows it again after create.',
         webhookCreate: 'Add webhook',

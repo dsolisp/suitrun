@@ -27,6 +27,7 @@ export function WebhooksSection({ projectId }: Props) {
   const [hookSecret, setHookSecret] = useState('')
   const [hookError, setHookError] = useState('')
   const [copied, setCopied] = useState(false)
+  const [copyHint, setCopyHint] = useState('')
 
   const items = webhooksQuery.data?.items ?? []
   const needsSecret = hookFormat === 'json'
@@ -106,6 +107,7 @@ export function WebhooksSection({ projectId }: Props) {
                 value={hookSecret}
                 onChange={(e) => {
                   setCopied(false)
+                  setCopyHint('')
                   setHookSecret(e.target.value)
                 }}
                 placeholder={t('admin.webhookSecretHint')}
@@ -116,6 +118,7 @@ export function WebhooksSection({ projectId }: Props) {
                 variant="outline"
                 onClick={() => {
                   setCopied(false)
+                  setCopyHint('')
                   setHookSecret(generateWebhookSecret())
                 }}
               >
@@ -127,9 +130,22 @@ export function WebhooksSection({ projectId }: Props) {
                 variant="outline"
                 disabled={!hookSecret}
                 onClick={() => {
-                  void navigator.clipboard.writeText(hookSecret).then(() => {
-                    setCopied(true)
-                  })
+                  setCopyHint('')
+                  const write = navigator.clipboard?.writeText?.(hookSecret)
+                  if (!write) {
+                    setCopied(false)
+                    setCopyHint(t('admin.webhookSecretCopyManual'))
+                    return
+                  }
+                  void write
+                    .then(() => {
+                      setCopied(true)
+                      setCopyHint('')
+                    })
+                    .catch(() => {
+                      setCopied(false)
+                      setCopyHint(t('admin.webhookSecretCopyManual'))
+                    })
                 }}
               >
                 {copied
@@ -138,6 +154,11 @@ export function WebhooksSection({ projectId }: Props) {
               </Button>
             </div>
             <p className="text-xs text-fg-muted">{t('admin.webhookSecretNote')}</p>
+            {copyHint ? (
+              <p className="text-xs text-fg-muted" role="status">
+                {copyHint}
+              </p>
+            ) : null}
           </div>
         ) : null}
       </div>

@@ -404,10 +404,11 @@ pub(crate) fn format_delivery_bytes(
 ) -> Result<Vec<u8>, String> {
     match format {
         "slack" => {
-            // Truncate before escaping so we never slice mid-entity; re-cap after
-            // expansion so the final payload respects the Slack length limit.
-            let truncated = truncate_chars(&chat_notification_text(event, body), SLACK_TEXT_MAX);
-            let text = truncate_slack_escaped(&escape_slack_text(&truncated), SLACK_TEXT_MAX);
+            // Escape first, then entity-safe truncate (never slices mid `&amp;`/`&lt;`/`&gt;`).
+            let text = truncate_slack_escaped(
+                &escape_slack_text(&chat_notification_text(event, body)),
+                SLACK_TEXT_MAX,
+            );
             serde_json::to_vec(&json!({ "text": text })).map_err(|e| e.to_string())
         }
         "discord" => {
@@ -957,29 +958,56 @@ mod tests {
         let text = escape_slack_text("hi <!channel> & <!here>");
         assert_eq!(text, "hi &lt;!channel&gt; &amp; &lt;!here&gt;");
 
-        let long_name = format!("<!channel> {} @everyone &", "x".repeat(3_500));
+        // Place `&` so escape expands to `&amp;` and the 3000-char cut lands mid-entity.
+        let head = "Suitrun triage finished for ";
+        let tail = ": 1 clusters, 0 new signatures. Statuses: 1 failed. — http://suitrun.test/r";
+        let amp_at = 2996usize; // take(2999) includes `&am` of `&amp;`
+        let n = amp_at - head.len();
+        let name = format!("{}&", "x".repeat(n));
         let envelope = json!({
             "event": "run.triaged",
             "payload": {
-                "run_name": long_name,
+                "run_name": name,
                 "cluster_count": 1,
                 "new_signature_count": 0,
                 "by_status": {"failed": 1},
                 "run_url": "http://suitrun.test/r"
             }
         });
+        let raw = chat_notification_text("run.triaged", &envelope);
+        assert_eq!(raw, format!("{head}{}&{tail}", "x".repeat(n)));
+        let escaped = escape_slack_text(&raw);
+        assert!(escaped.chars().count() > 3000);
+        let expected = format!("{}{}…", head, "x".repeat(n));
+        assert_eq!(truncate_slack_escaped(&escaped, 3000), expected);
+
         let slack: Value = serde_json::from_slice(
             &format_delivery_bytes("slack", "run.triaged", &envelope).unwrap(),
         )
         .unwrap();
         let t = slack["text"].as_str().unwrap();
-        assert_eq!(t.chars().count(), 3000);
+        assert_eq!(t, expected);
+        assert_eq!(t.chars().count(), amp_at + 1);
+        assert!(t.chars().count() <= 3000);
         assert!(t.ends_with('…'));
-        assert!(!t.contains("<!channel>"));
-        assert!(t.contains("&lt;!channel&gt;") || t.contains("&lt;"));
-        assert!(!t.ends_with("&amp"));
-        assert!(!t.ends_with("&lt"));
-        assert!(!t.ends_with("&gt"));
+        assert!(!t.contains('&'));
+
+        let ping = json!({
+            "event": "run.triaged",
+            "payload": {
+                "run_name": "<!channel> boom",
+                "cluster_count": 1,
+                "new_signature_count": 0,
+                "by_status": {"failed": 1},
+                "run_url": "http://suitrun.test/r"
+            }
+        });
+        let slack_ping: Value =
+            serde_json::from_slice(&format_delivery_bytes("slack", "run.triaged", &ping).unwrap())
+                .unwrap();
+        let tp = slack_ping["text"].as_str().unwrap();
+        assert!(!tp.contains("<!channel>"));
+        assert!(tp.contains("&lt;!channel&gt;"));
 
         let discord: Value = serde_json::from_slice(
             &format_delivery_bytes("discord", "run.triaged", &envelope).unwrap(),

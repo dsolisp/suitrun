@@ -6994,7 +6994,8 @@
                 "name",
                 "description",
                 "case_counter",
-                "quarantine_policy_enabled"
+                "quarantine_policy_enabled",
+                "github_repo"
               ],
               "properties": {
                 "case_counter": {
@@ -7012,11 +7013,8 @@
                   "type": "string"
                 },
                 "github_repo": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "`owner/name` for one-click GitHub issues; null/absent disables the UI button."
+                  "type": "string",
+                  "description": "`owner/name` for one-click GitHub issues; empty disables the UI button."
                 },
                 "id": {
                   "type": "string",
@@ -7561,7 +7559,8 @@
           "name",
           "description",
           "case_counter",
-          "quarantine_policy_enabled"
+          "quarantine_policy_enabled",
+          "github_repo"
         ],
         "properties": {
           "case_counter": {
@@ -7579,11 +7578,8 @@
             "type": "string"
           },
           "github_repo": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "`owner/name` for one-click GitHub issues; null/absent disables the UI button."
+            "type": "string",
+            "description": "`owner/name` for one-click GitHub issues; empty disables the UI button."
           },
           "id": {
             "type": "string",
@@ -8696,7 +8692,11 @@
             "description": "When omitted, the existing format is preserved."
           },
           "is_active": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "When omitted, the existing active flag is preserved."
           },
           "secret": {
             "type": [

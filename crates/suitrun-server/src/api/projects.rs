@@ -18,8 +18,8 @@ pub struct Project {
     pub description: String,
     pub case_counter: i64,
     pub quarantine_policy_enabled: bool,
-    /// `owner/name` for one-click GitHub issues; null/absent disables the UI button.
-    pub github_repo: Option<String>,
+    /// `owner/name` for one-click GitHub issues; empty disables the UI button.
+    pub github_repo: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<DateTime<Utc>>,
 }
@@ -163,13 +163,13 @@ pub(crate) async fn update_project(
     Json(body): Json<UpdateProject>,
 ) -> AppResult<Json<Project>> {
     user.require_project(id)?;
-    // Three-state: omit → keep; `""` → NULL; otherwise normalize owner/name.
+    // Three-state: omit → keep; `""` → clear to empty; otherwise normalize owner/name.
     let (set_github_repo, github_repo_val) = match body.github_repo.as_deref() {
-        None => (false, None),
-        Some("") => (true, None),
+        None => (false, String::new()),
+        Some("") => (true, String::new()),
         Some(raw) => {
             let (owner, name) = crate::github::parse_repo(raw)?;
-            (true, Some(format!("{owner}/{name}")))
+            (true, format!("{owner}/{name}"))
         }
     };
     ensure_affected(
@@ -189,7 +189,7 @@ pub(crate) async fn update_project(
         .bind(body.defect_url_template.as_deref())
         .bind(body.quarantine_policy_enabled)
         .bind(set_github_repo)
-        .bind(github_repo_val.as_deref())
+        .bind(&github_repo_val)
         .execute(&state.db)
         .await?
         .rows_affected(),

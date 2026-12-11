@@ -1080,8 +1080,8 @@ export interface components {
           /** Format: date-time */
           created_at?: string | null;
           description: string;
-          /** @description `owner/name` for one-click GitHub issues; null/absent disables the UI button. */
-          github_repo?: string | null;
+          /** @description `owner/name` for one-click GitHub issues; empty disables the UI button. */
+          github_repo: string;
           /** Format: uuid */
           id: string;
           key: string;
@@ -1253,8 +1253,8 @@ export interface components {
       /** Format: date-time */
       created_at?: string | null;
       description: string;
-      /** @description `owner/name` for one-click GitHub issues; null/absent disables the UI button. */
-      github_repo?: string | null;
+      /** @description `owner/name` for one-click GitHub issues; empty disables the UI button. */
+      github_repo: string;
       /** Format: uuid */
       id: string;
       key: string;
@@ -1572,7 +1572,8 @@ export interface components {
       events?: string[] | null;
       /** @description When omitted, the existing format is preserved. */
       format?: string | null;
-      is_active?: boolean;
+      /** @description When omitted, the existing active flag is preserved. */
+      is_active?: boolean | null;
       /** @description When omitted, the existing secret is preserved. */
       secret?: string | null;
       url: string;

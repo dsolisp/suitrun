@@ -1,7 +1,8 @@
 //! #112 GitHub issue-from-cluster and #113 Slack/Discord + run.triaged.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::State as AxumState;
 use axum::http::{HeaderMap, StatusCode};
@@ -105,6 +106,8 @@ struct GhMock {
     last_body: Arc<std::sync::Mutex<Value>>,
     last_headers: Arc<std::sync::Mutex<HeaderMap>>,
     status: Arc<std::sync::Mutex<StatusCode>>,
+    /// Artificial handler latency so concurrent clients overlap under `FOR UPDATE`.
+    delay_ms: Arc<AtomicU64>,
 }
 
 async fn mock_github() -> (
@@ -113,16 +116,19 @@ async fn mock_github() -> (
     Arc<std::sync::Mutex<Value>>,
     Arc<std::sync::Mutex<HeaderMap>>,
     Arc<std::sync::Mutex<StatusCode>>,
+    Arc<AtomicU64>,
 ) {
     let hits = Arc::new(AtomicUsize::new(0));
     let last_body = Arc::new(std::sync::Mutex::new(Value::Null));
     let last_headers = Arc::new(std::sync::Mutex::new(HeaderMap::new()));
     let status = Arc::new(std::sync::Mutex::new(StatusCode::CREATED));
+    let delay_ms = Arc::new(AtomicU64::new(0));
     let state = GhMock {
         hits: hits.clone(),
         last_body: last_body.clone(),
         last_headers: last_headers.clone(),
         status: status.clone(),
+        delay_ms: delay_ms.clone(),
     };
     let app = Router::new()
         .route(
@@ -131,6 +137,10 @@ async fn mock_github() -> (
                 |AxumState(state): AxumState<GhMock>,
                  headers: HeaderMap,
                  Json(body): Json<Value>| async move {
+                    let delay = state.delay_ms.load(Ordering::SeqCst);
+                    if delay > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
                     state.hits.fetch_add(1, Ordering::SeqCst);
                     *state.last_body.lock().unwrap() = body.clone();
                     *state.last_headers.lock().unwrap() = headers;
@@ -160,6 +170,7 @@ async fn mock_github() -> (
         last_body,
         last_headers,
         status,
+        delay_ms,
     )
 }
 
@@ -178,7 +189,7 @@ async fn boot_with_github(
 db_test!(
     github_issue_from_cluster_records_defect_once,
     |pool, dir| {
-        let (gh_base, hits, last_body, last_headers, _) = mock_github().await;
+        let (gh_base, hits, last_body, last_headers, _, _) = mock_github().await;
         let (_state, app, token) = boot_with_github(
             pool.clone(),
             &dir,
@@ -291,7 +302,7 @@ db_test!(
 db_test!(github_issue_caps_distinct_case_keys_at_20, |pool, dir| {
     use crate::test_support::seed_run_with_cases;
 
-    let (gh_base, hits, last_body, _, _) = mock_github().await;
+    let (gh_base, hits, last_body, _, _, _) = mock_github().await;
     let (_state, app, token) =
         boot_with_github(pool.clone(), &dir, Some("ghs_test_token"), gh_base).await;
 
@@ -384,7 +395,10 @@ db_test!(github_issue_caps_distinct_case_keys_at_20, |pool, dir| {
 });
 
 db_test!(github_issue_concurrent_clicks_one_outbound, |pool, dir| {
-    let (gh_base, hits, _, _, _) = mock_github().await;
+    let (gh_base, hits, _, _, _, delay_ms) = mock_github().await;
+    // Keep the first outbound in-flight long enough for the second request to
+    // block on `FOR UPDATE` (instant mock replies let both miss the lock race).
+    delay_ms.store(300, Ordering::SeqCst);
     let (_state, app, token) =
         boot_with_github(pool.clone(), &dir, Some("ghs_test_token"), gh_base).await;
     let run = seed_failed_run(&app, &token).await;
@@ -421,7 +435,7 @@ db_test!(github_issue_concurrent_clicks_one_outbound, |pool, dir| {
 });
 
 db_test!(github_error_status_mapping, |pool, dir| {
-    let (gh_base, _, _, _, status) = mock_github().await;
+    let (gh_base, _, _, _, status, _) = mock_github().await;
     let (_state, app, token) = boot_with_github(pool.clone(), &dir, Some("ghs_bad"), gh_base).await;
     let run = seed_failed_run(&app, &token).await;
     triage::triage_run(&pool, run).await.unwrap();
@@ -561,7 +575,7 @@ db_test!(update_project_rejects_bad_github_repo, |pool, dir| {
 });
 
 db_test!(
-    update_project_normalizes_and_clears_github_repo,
+    update_project_normalizes_clears_and_omits_github_repo,
     |pool, dir| {
         let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
         let key = format!("p{}", &Uuid::new_v4().simple().to_string()[..8]);
@@ -576,6 +590,7 @@ db_test!(
         )
         .await;
         let pid = project["id"].as_str().unwrap();
+        let pid_uuid = Uuid::parse_str(pid).unwrap();
 
         let (st, body) = send(
             &app,
@@ -589,13 +604,32 @@ db_test!(
         .await;
         assert_eq!(st, StatusCode::OK, "{body}");
         assert_eq!(body["github_repo"], "acme/widget");
-        let stored: Option<String> =
-            sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
-                .bind(Uuid::parse_str(pid).unwrap())
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(stored.as_deref(), Some("acme/widget"));
+        let stored: String = sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
+            .bind(pid_uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, "acme/widget");
+
+        let (st, body) = send(
+            &app,
+            auth(
+                "PUT",
+                &format!("/projects/{pid}"),
+                &token,
+                Some(r#"{"name":"P2"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "P2");
+        assert_eq!(body["github_repo"], "acme/widget");
+        let stored: String = sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
+            .bind(pid_uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, "acme/widget");
 
         let (st, body) = send(
             &app,
@@ -608,16 +642,48 @@ db_test!(
         )
         .await;
         assert_eq!(st, StatusCode::OK, "{body}");
-        assert!(body["github_repo"].is_null(), "{body}");
-        let stored: Option<String> =
-            sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
-                .bind(Uuid::parse_str(pid).unwrap())
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert!(stored.is_none(), "{stored:?}");
+        assert_eq!(body["github_repo"], "");
+        let stored: String = sqlx::query_scalar("SELECT github_repo FROM projects WHERE id = $1")
+            .bind(pid_uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, "");
     }
 );
+
+db_test!(github_issue_requires_project_github_repo, |pool, dir| {
+    let (gh_base, hits, _, _, _, _) = mock_github().await;
+    let (_state, app, token) =
+        boot_with_github(pool.clone(), &dir, Some("ghs_test_token"), gh_base).await;
+    let run = seed_failed_run(&app, &token).await;
+    triage::triage_run(&pool, run).await.unwrap();
+    let cluster_id: Uuid = sqlx::query_scalar("SELECT id FROM result_clusters WHERE run_id = $1")
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    // Default github_repo is '' — no project-level repo configured.
+    let (st, body) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/clusters/{cluster_id}/defects/github"),
+            &token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("github_repo"),
+        "{body}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+});
 
 db_test!(webhook_format_persists_and_update_preserves, |pool, dir| {
     let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
@@ -793,7 +859,7 @@ db_test!(update_webhook_omitted_fields_preserve_db, |pool, dir| {
             "PUT",
             &format!("/webhooks/{wid}"),
             &token,
-            Some(r#"{"url":"https://hooks.example.com/b","is_active":true}"#),
+            Some(r#"{"url":"https://hooks.example.com/b"}"#),
         ),
     )
     .await;
@@ -805,9 +871,10 @@ db_test!(update_webhook_omitted_fields_preserve_db, |pool, dir| {
         events: Vec<String>,
         format: String,
         url: String,
+        is_active: bool,
     }
     let row: HookRow =
-        sqlx::query_as("SELECT secret, events, format, url FROM webhooks WHERE id = $1")
+        sqlx::query_as("SELECT secret, events, format, url, is_active FROM webhooks WHERE id = $1")
             .bind(wid)
             .fetch_one(&pool)
             .await
@@ -819,6 +886,139 @@ db_test!(update_webhook_omitted_fields_preserve_db, |pool, dir| {
         vec!["run.triaged".to_string(), "run.updated".to_string()]
     );
     assert_eq!(row.format, "slack");
+    assert!(row.is_active);
+
+    // Explicit secret + events updates must persist (including empty = all events).
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/webhooks/{wid}"),
+            &token,
+            Some(
+                r#"{"url":"https://hooks.example.com/b","secret":"rotated-secret","events":["run.updated"]}"#,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let row: HookRow =
+        sqlx::query_as("SELECT secret, events, format, url, is_active FROM webhooks WHERE id = $1")
+            .bind(wid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row.secret, "rotated-secret");
+    assert_eq!(row.events, vec!["run.updated".to_string()]);
+    assert_eq!(row.format, "slack");
+
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/webhooks/{wid}"),
+            &token,
+            Some(r#"{"url":"https://hooks.example.com/b","events":[]}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let events: Vec<String> = sqlx::query_scalar("SELECT events FROM webhooks WHERE id = $1")
+        .bind(wid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(events, Vec::<String>::new());
+    let secret: String = sqlx::query_scalar("SELECT secret FROM webhooks WHERE id = $1")
+        .bind(wid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(secret, "rotated-secret");
+});
+
+db_test!(update_webhook_is_active_optional_preserves, |pool, dir| {
+    let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
+    let key = format!("w{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (_, project) = send(
+        &app,
+        auth(
+            "POST",
+            "/projects",
+            &token,
+            Some(&format!(r#"{{"key":"{key}","name":"W"}}"#)),
+        ),
+    )
+    .await;
+    let pid = project["id"].as_str().unwrap();
+    let (st, created) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/projects/{pid}/webhooks"),
+            &token,
+            Some(
+                r#"{"url":"https://hooks.example.com/a","secret":"s","events":["run.triaged"],"format":"json","is_active":true}"#,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let wid = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/webhooks/{wid}"),
+            &token,
+            Some(r#"{"url":"https://hooks.example.com/a","is_active":false}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let active: bool = sqlx::query_scalar("SELECT is_active FROM webhooks WHERE id = $1")
+        .bind(wid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!active);
+
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/webhooks/{wid}"),
+            &token,
+            Some(r#"{"url":"https://hooks.example.com/b"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let active: bool = sqlx::query_scalar("SELECT is_active FROM webhooks WHERE id = $1")
+        .bind(wid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!active, "omitting is_active must not re-activate");
+
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/webhooks/{wid}"),
+            &token,
+            Some(r#"{"url":"https://hooks.example.com/b","is_active":true}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let active: bool = sqlx::query_scalar("SELECT is_active FROM webhooks WHERE id = $1")
+        .bind(wid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(active);
 });
 
 db_test!(run_triaged_emitted_once_after_triage_job, |pool, dir| {

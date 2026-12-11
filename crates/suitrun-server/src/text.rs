@@ -22,10 +22,6 @@ pub fn truncate_slack_escaped(s: &str, max: usize) -> String {
             out.truncate(amp);
         }
     }
-    // Ensure room for the ellipsis after any entity backtrack.
-    while out.chars().count() >= max {
-        out.pop();
-    }
     out.push('…');
     out
 }
@@ -43,19 +39,19 @@ mod tests {
     }
 
     #[test]
-    fn truncate_slack_escaped_does_not_break_entity() {
-        // Expand past the cap with entities, then re-cap.
-        let raw = format!("{}&<>", "x".repeat(2990));
-        let escaped = raw
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        assert!(escaped.chars().count() > 3000);
+    fn truncate_slack_escaped_cuts_before_split_entity() {
+        // take(11) lands on `&` of `&amp;` → backtrack, then ellipsis.
+        assert_eq!(
+            truncate_slack_escaped("1234567890&amp;EXTRA", 12),
+            "1234567890…"
+        );
+
+        let escaped = format!("{}&amp;", "x".repeat(2996));
+        assert_eq!(escaped.chars().count(), 3001);
         let t = truncate_slack_escaped(&escaped, 3000);
-        assert_eq!(t.chars().count(), 3000);
-        assert!(t.ends_with('…'));
-        assert!(!t.ends_with("&amp"));
-        assert!(!t.ends_with("&lt"));
-        assert!(!t.ends_with("&gt"));
+        assert_eq!(t, format!("{}…", "x".repeat(2996)));
+        assert_eq!(t.chars().count(), 2997);
+        assert!(t.chars().count() <= 3000);
+        assert!(!t.contains('&'));
     }
 }

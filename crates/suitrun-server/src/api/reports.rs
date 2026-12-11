@@ -514,8 +514,9 @@ pub struct UpdateWebhook {
     /// When omitted, the existing format is preserved.
     #[serde(default)]
     pub format: Option<String>,
-    #[serde(default = "default_true")]
-    pub is_active: bool,
+    /// When omitted, the existing active flag is preserved.
+    #[serde(default)]
+    pub is_active: Option<bool>,
 }
 
 #[utoipa::path(put, path = "/api/v1/webhooks/{id}", tag = "webhooks", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = UpdateWebhook,
@@ -539,7 +540,7 @@ pub(crate) async fn update_webhook(
                 secret = COALESCE($3, secret),
                 events = COALESCE($4, events),
                 format = COALESCE($5, format),
-                is_active = $6
+                is_active = COALESCE($6, is_active)
              WHERE id = $1"#,
         )
         .bind(id)
