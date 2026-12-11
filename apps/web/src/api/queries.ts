@@ -15,6 +15,7 @@ export const keys = {
     ['cases', projectId, folderId ?? 'all'] as const,
   case: (id: string) => ['case', id] as const,
   caseVersions: (id: string) => ['case', id, 'versions'] as const,
+  caseHistory: (id: string) => ['case', id, 'history'] as const,
   runs: (projectId: string) => ['runs', projectId] as const,
   run: (id: string) => ['run', id] as const,
   runTests: (id: string) => ['run', id, 'tests'] as const,
@@ -73,6 +74,14 @@ export function useCaseVersions(caseId: string) {
   return useQuery({
     queryKey: keys.caseVersions(caseId),
     queryFn: () => api.listCaseVersions(caseId, PAGE),
+    enabled: Boolean(caseId),
+  })
+}
+
+export function useCaseHistory(caseId: string) {
+  return useQuery({
+    queryKey: keys.caseHistory(caseId),
+    queryFn: () => api.getCaseHistory(caseId, { limit: 20 }),
     enabled: Boolean(caseId),
   })
 }

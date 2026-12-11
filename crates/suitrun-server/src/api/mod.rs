@@ -316,6 +316,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/folders/{id}",
         "/projects/{project_id}/cases",
         "/cases/{id}",
+        "/cases/{id}/history",
         "/cases/{id}/versions",
         "/cases/{id}/steps",
         "/projects/{project_id}/shared-steps",
@@ -397,6 +398,7 @@ fn routes() -> Router<AppState> {
                 .put(cases::update_case)
                 .delete(cases::delete_case),
         )
+        .route("/cases/{id}/history", get(cases::case_history))
         .route(
             "/cases/{id}/versions",
             get(cases::list_case_versions).post(cases::create_case_version),

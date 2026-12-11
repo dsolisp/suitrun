@@ -29,6 +29,7 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::cases::list_cases,
         crate::api::cases::create_case,
         crate::api::cases::get_case,
+        crate::api::cases::case_history,
         crate::api::cases::update_case,
         crate::api::cases::delete_case,
         crate::api::cases::recommend_cases,

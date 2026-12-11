@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use common::{boot, boot_with, config, create_project, json, mint, multipart_post, req};
+use common::{
+    boot, boot_with, config, create_project, create_user_with_role, json, mint, multipart_post, req,
+};
 use suitrun::api::router_path_templates;
 use suitrun::auth::hash_token;
 use suitrun::config::AiConfig;
@@ -487,6 +489,7 @@ fn methods_and_body(
                 Some(json!({"title": "c2", "folder_id": own.folder_id})),
             ),
         ],
+        "/cases/{id}/history" => vec![("GET", None)],
         "/cases/{id}/versions" => vec![
             ("GET", None),
             ("POST", Some(json!({"summary": "s", "preconditions": ""}))),
@@ -1392,18 +1395,14 @@ async fn token_secret_hashed_and_revocation_blocks_use(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn admin_patch_and_lone_admin_self_demote(pool: PgPool) {
     let (app, state, admin_session) = boot(pool.clone()).await;
-    let pw = suitrun::auth::hash_password("tester-pass-12").unwrap();
-    let user_id: Uuid = sqlx::query_scalar(
-        r#"
-        INSERT INTO users (email, display_name, password_hash, global_role_id, auth_provider)
-        VALUES ('tester@suitrun.local', 'Tester', $1, '00000000-0000-4000-8000-000000000003', 'local')
-        RETURNING id
-        "#,
+    let (user_id, _tok) = create_user_with_role(
+        &app,
+        &pool,
+        "tester@suitrun.local",
+        "tester-pass-12",
+        "tester",
     )
-    .bind(pw)
-    .fetch_one(&state.db)
-    .await
-    .unwrap();
+    .await;
 
     let (st, body) = json(
         &app,

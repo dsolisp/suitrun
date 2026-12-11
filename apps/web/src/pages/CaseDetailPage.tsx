@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { useCase, useCaseVersions } from '@/api/queries'
+import { useCase, useCaseHistory, useCaseVersions } from '@/api/queries'
 import { CaseStepsList } from '@/components/cases/CaseStepsList'
+import { StatusBadge } from '@/components/StatusBadge'
 import { Badge } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -12,6 +13,7 @@ export function CaseDetailPage() {
   const { caseId } = useParams({ from: '/_app/cases/$caseId' })
   const caseQuery = useCase(caseId)
   const versionsQuery = useCaseVersions(caseId)
+  const historyQuery = useCaseHistory(caseId)
   const testCase = caseQuery.data
   const [tab, setTab] = useState('steps')
 
@@ -36,6 +38,9 @@ export function CaseDetailPage() {
     action: s.action,
     expected: s.expected,
   }))
+  const history = historyQuery.data
+  const fmtMs = (ms: number | null | undefined) =>
+    ms != null ? `${ms} ms` : t('common.none')
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-4">
@@ -80,11 +85,75 @@ export function CaseDetailPage() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="steps">{t('caseEditor.steps')}</TabsTrigger>
+          <TabsTrigger value="history">{t('caseDetail.history')}</TabsTrigger>
           <TabsTrigger value="versions">{t('caseEditor.versions')}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="steps" className="mt-3">
           <CaseStepsList steps={steps} />
+        </TabsContent>
+
+        <TabsContent value="history" className="mt-3 space-y-3">
+          {historyQuery.isLoading ? (
+            <p className="text-sm text-fg-muted">{t('common.loading')}</p>
+          ) : !history || history.items.length === 0 ? (
+            <p className="text-sm text-fg-muted">{t('caseDetail.noHistory')}</p>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-4 text-sm">
+                <div>
+                  <span className="text-fg-muted">{t('caseDetail.passRate')}: </span>
+                  <span className="font-medium">
+                    {Math.round(history.pass_rate * 100)}%
+                  </span>
+                </div>
+                <div>
+                  <span className="text-fg-muted">
+                    {t('caseDetail.p50Duration')}:{' '}
+                  </span>
+                  <span className="font-medium">
+                    {fmtMs(history.p50_elapsed_ms)}
+                  </span>
+                </div>
+              </div>
+              <div className="overflow-x-auto rounded-md border border-border">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs text-fg-muted">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">{t('common.status')}</th>
+                      <th className="px-3 py-2 font-medium">
+                        {t('caseDetail.duration')}
+                      </th>
+                      <th className="px-3 py-2 font-medium">
+                        {t('caseDetail.commit')}
+                      </th>
+                      <th className="px-3 py-2 font-medium">
+                        {t('caseDetail.date')}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.items.map((row) => (
+                      <tr key={row.id} className="border-b border-border last:border-0">
+                        <td className="px-3 py-2">
+                          <StatusBadge status={row.status} />
+                        </td>
+                        <td className="px-3 py-2 text-fg-muted">
+                          {fmtMs(row.elapsed_ms)}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-xs text-fg-muted">
+                          {row.commit_sha ?? t('common.none')}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-fg-muted">
+                          {new Date(row.created_at).toLocaleString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </TabsContent>
 
         <TabsContent value="versions" className="mt-3 space-y-1">

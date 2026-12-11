@@ -349,6 +349,84 @@ pub(crate) async fn get_case(
     Ok(Json(case))
 }
 
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct CaseHistoryQuery {
+    #[serde(default = "super::default_limit")]
+    pub limit: i64,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct CaseHistoryItem {
+    pub id: Uuid,
+    pub status: String,
+    pub elapsed_ms: Option<i32>,
+    pub commit_sha: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CaseHistory {
+    pub case_id: Uuid,
+    pub items: Vec<CaseHistoryItem>,
+    /// Passed / total over the returned window (0 when empty).
+    pub pass_rate: f64,
+    /// Median `elapsed_ms` over non-null values in the window.
+    pub p50_elapsed_ms: Option<i32>,
+    pub limit: i64,
+}
+
+fn p50_elapsed(values: &[i32]) -> Option<i32> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let mid = sorted.len() / 2;
+    Some(if sorted.len() % 2 == 1 {
+        sorted[mid]
+    } else {
+        ((i64::from(sorted[mid - 1]) + i64::from(sorted[mid])) / 2) as i32
+    })
+}
+
+#[utoipa::path(get, path = "/api/v1/cases/{id}/history", tag = "reports", security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Case id"), CaseHistoryQuery),
+    responses((status = 200, description = "Recent results with pass rate and p50 duration", body = CaseHistory)))]
+pub(crate) async fn case_history(
+    State(state): State<AppState>,
+    user: CasesView,
+    Path(id): Path<Uuid>,
+    Query(q): Query<CaseHistoryQuery>,
+) -> AppResult<Json<CaseHistory>> {
+    user.require_owned(&state.db, Owned::Case, id).await?;
+    let limit = super::clamp_limit(q.limit);
+    let items: Vec<CaseHistoryItem> = sqlx::query_as(
+        r#"
+        SELECT r.id, r.status, r.elapsed_ms, r.commit_sha, r.created_at
+        FROM results r
+        JOIN tests t ON t.id = r.test_id
+        WHERE t.case_id = $1
+        ORDER BY r.created_at DESC
+        LIMIT $2
+        "#,
+    )
+    .bind(id)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+    let total = items.len() as f64;
+    let passed = items.iter().filter(|i| i.status == "passed").count() as f64;
+    let elapsed: Vec<i32> = items.iter().filter_map(|i| i.elapsed_ms).collect();
+    Ok(Json(CaseHistory {
+        case_id: id,
+        pass_rate: if total == 0.0 { 0.0 } else { passed / total },
+        p50_elapsed_ms: p50_elapsed(&elapsed),
+        items,
+        limit,
+    }))
+}
+
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct UpdateCase {
     pub title: Option<String>,
