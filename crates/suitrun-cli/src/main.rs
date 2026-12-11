@@ -10,6 +10,7 @@ mod ingest;
 mod junit;
 mod model;
 mod playwright;
+mod summary;
 
 use client::ApiClient;
 use context::ContextFlags;
@@ -164,6 +165,29 @@ enum RunsCmd {
         #[arg(long)]
         run_id: Uuid,
     },
+    /// Diff head run against a base run (newly failing / fixed / still failing)
+    Compare {
+        #[arg(long)]
+        run_id: Uuid,
+        #[arg(long)]
+        base: Uuid,
+        /// Exit 1 when newly_failing is non-empty (ignores flaky/quarantined rows)
+        #[arg(long, default_value_t = false)]
+        fail_on_new_failures: bool,
+    },
+    /// Print a run summary (markdown for PR comments)
+    Summary {
+        #[arg(long)]
+        run_id: Uuid,
+        #[arg(long, default_value = "markdown")]
+        format: String,
+        /// Optional base run for newly-failing section
+        #[arg(long)]
+        base: Option<Uuid>,
+        /// Poll clusters up to this many seconds (0 = do not wait)
+        #[arg(long, default_value_t = 10)]
+        wait_clusters_secs: u64,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -240,6 +264,23 @@ async fn main() -> Result<()> {
         Commands::Runs {
             command: RunsCmd::Close { run_id },
         } => runs_close(&client, run_id).await?,
+        Commands::Runs {
+            command:
+                RunsCmd::Compare {
+                    run_id,
+                    base,
+                    fail_on_new_failures,
+                },
+        } => runs_compare(&client, run_id, base, fail_on_new_failures).await?,
+        Commands::Runs {
+            command:
+                RunsCmd::Summary {
+                    run_id,
+                    format,
+                    base,
+                    wait_clusters_secs,
+                },
+        } => runs_summary(&client, &cli.url, run_id, &format, base, wait_clusters_secs).await?,
         Commands::Cases {
             command: CasesCmd::ImportTestrailCsv { project_id, file },
         } => import_testrail_csv(&client, project_id, &file).await?,
@@ -284,6 +325,106 @@ async fn runs_close(client: &ApiClient, run_id: Uuid) -> Result<()> {
         bail!("close run failed ({status}): {body}");
     }
     println!("{body}");
+    Ok(())
+}
+
+async fn runs_compare(
+    client: &ApiClient,
+    run_id: Uuid,
+    base: Uuid,
+    fail_on_new_failures: bool,
+) -> Result<()> {
+    let cmp: summary::RunCompare = client
+        .get_json(&format!(
+            "/api/v1/runs/{run_id}/compare?base={base}&limit=200"
+        ))
+        .await
+        .context("GET /runs/.../compare")?;
+    print!("{}", summary::render_compare_text(&cmp));
+    if fail_on_new_failures {
+        let blocking = cmp
+            .items
+            .iter()
+            .any(|i| i.bucket == "newly_failing" && !i.flaky_or_quarantined);
+        if blocking {
+            bail!("newly failing cases vs base (use without --fail-on-new-failures to ignore)");
+        }
+    }
+    Ok(())
+}
+
+async fn runs_summary(
+    client: &ApiClient,
+    base_url: &str,
+    run_id: Uuid,
+    format: &str,
+    base: Option<Uuid>,
+    wait_clusters_secs: u64,
+) -> Result<()> {
+    if format != "markdown" {
+        bail!("only --format markdown is supported");
+    }
+    let summary: summary::RunReportSummary = client
+        .get_json(&format!("/api/v1/runs/{run_id}/reports/summary"))
+        .await
+        .context("GET /runs/.../reports/summary")?;
+    let compare = if let Some(base) = base {
+        Some(
+            client
+                .get_json::<summary::RunCompare>(&format!(
+                    "/api/v1/runs/{run_id}/compare?base={base}&limit=200"
+                ))
+                .await
+                .context("GET /runs/.../compare")?,
+        )
+    } else {
+        None
+    };
+
+    let failed = summary
+        .by_status
+        .get("failed")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        + summary
+            .by_status
+            .get("quarantined")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+    let mut clusters: Vec<summary::ClusterBrief> = Vec::new();
+    let mut triage_pending = false;
+    if failed > 0 {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(wait_clusters_secs);
+        loop {
+            let page: summary::ClusterPage = client
+                .get_json(&format!("/api/v1/runs/{run_id}/clusters?limit=5"))
+                .await
+                .context("GET /runs/.../clusters")?;
+            if !page.items.is_empty() {
+                clusters = page.items;
+                triage_pending = false;
+                break;
+            }
+            if wait_clusters_secs == 0 || std::time::Instant::now() >= deadline {
+                triage_pending = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
+
+    let run_url = format!("{}/runs/{}", base_url.trim_end_matches('/'), run_id);
+    print!(
+        "{}",
+        summary::render_markdown(
+            &summary,
+            &run_url,
+            compare.as_ref(),
+            &clusters,
+            triage_pending,
+        )
+    );
     Ok(())
 }
 

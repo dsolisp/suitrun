@@ -182,6 +182,9 @@ export interface paths {
   "/api/v1/runs/{id}/clusters": {
     get: operations["list_run_clusters"];
   };
+  "/api/v1/runs/{id}/compare": {
+    get: operations["compare_runs"];
+  };
   "/api/v1/runs/{id}/events": {
     get: operations["run_events_sse"];
   };
@@ -1374,6 +1377,31 @@ export interface components {
       status: string;
       /** Format: int64 */
       test_count?: number | null;
+    };
+    RunCompare: {
+      /** Format: uuid */
+      base_run_id: string;
+      /** Format: uuid */
+      head_run_id: string;
+      items: components["schemas"]["RunCompareItem"][];
+      /** Format: int64 */
+      limit: number;
+      /** Format: int64 */
+      offset: number;
+      /** Format: int64 */
+      total: number;
+    };
+    RunCompareItem: {
+      base_status?: string | null;
+      /** @description `newly_failing` | `fixed` | `still_failing` | `only_in_head` | `only_in_base` */
+      bucket: string;
+      /** Format: uuid */
+      case_id: string;
+      external_key: string;
+      /** @description True when the case is quarantined or on a flaky-candidate cluster (not a clean regression). */
+      flaky_or_quarantined: boolean;
+      head_status?: string | null;
+      title: string;
     };
     RunCreated: {
       /** Format: uuid */
@@ -3030,6 +3058,40 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["Page_ClusterRecord"];
+        };
+      };
+      /** @description Run not found */
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
+        };
+      };
+    };
+  };
+  compare_runs: {
+    parameters: {
+      query: {
+        /** @description Baseline run to diff against (same project). */
+        base: string;
+        limit?: number;
+        offset?: number;
+      };
+      path: {
+        /** @description Head run id */
+        id: string;
+      };
+    };
+    responses: {
+      /** @description Diff of head vs base by case */
+      200: {
+        content: {
+          "application/json": components["schemas"]["RunCompare"];
+        };
+      };
+      /** @description Cross-project or bound-token denial */
+      403: {
+        content: {
+          "application/json": components["schemas"]["ErrorBody"];
         };
       };
       /** @description Run not found */

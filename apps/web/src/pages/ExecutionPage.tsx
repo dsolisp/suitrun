@@ -5,14 +5,25 @@ import {
   useCase,
   useRecordResult,
   useRun,
+  useRunCompare,
+  useRuns,
   useRunTests,
 } from '@/api/queries'
 import { asExecutionStatus, type ExecutionStatus } from '@/api/types'
 import { CaseStepsList } from '@/components/cases/CaseStepsList'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
+import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
+
+const COMPARE_BUCKETS = [
+  'newly_failing',
+  'fixed',
+  'still_failing',
+  'only_in_head',
+  'only_in_base',
+] as const
 
 const STATUS_KEYS: Record<string, ExecutionStatus> = {
   p: 'passed',
@@ -28,6 +39,9 @@ export function ExecutionPage() {
   const runQuery = useRun(runId)
   const testsQuery = useRunTests(runId)
   const record = useRecordResult(runId)
+  const [baseRunId, setBaseRunId] = useState('')
+  const runsQuery = useRuns(runQuery.data?.project_id ?? '')
+  const compareQuery = useRunCompare(runId, baseRunId)
 
   const run = runQuery.data
   const items = useMemo(() => {
@@ -41,6 +55,23 @@ export function ExecutionPage() {
   const [index, setIndex] = useState(0)
   const [commentOpen, setCommentOpen] = useState(false)
   const [comment, setComment] = useState('')
+
+  const bucketLabel = (bucket: string) => {
+    switch (bucket) {
+      case 'newly_failing':
+        return t('execution.bucketNewlyFailing')
+      case 'fixed':
+        return t('execution.bucketFixed')
+      case 'still_failing':
+        return t('execution.bucketStillFailing')
+      case 'only_in_head':
+        return t('execution.bucketOnlyHead')
+      case 'only_in_base':
+        return t('execution.bucketOnlyBase')
+      default:
+        return bucket
+    }
+  }
 
   useEffect(() => {
     setIndex(0)
@@ -278,6 +309,67 @@ export function ExecutionPage() {
               <dd className="text-xs">{comment || '—'}</dd>
             </div>
           </dl>
+
+          <h3 className="mb-2 mt-6 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+            {t('execution.compareWith')}
+          </h3>
+          <Select
+            value={baseRunId}
+            onChange={(e) => setBaseRunId(e.target.value)}
+            aria-label={t('execution.compareWith')}
+          >
+            <option value="">{t('execution.compareNone')}</option>
+            {(runsQuery.data?.items ?? [])
+              .filter((r) => r.id !== runId)
+              .map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+          </Select>
+          {baseRunId && (
+            <div className="mt-3 space-y-3 text-[12px]">
+              {compareQuery.isLoading ? (
+                <p className="text-fg-muted">{t('common.loading')}</p>
+              ) : !compareQuery.data?.items.length ? (
+                <p className="text-fg-muted">{t('execution.compareEmpty')}</p>
+              ) : (
+                COMPARE_BUCKETS.map((bucket) => {
+                  const rows = compareQuery.data!.items.filter(
+                    (i) => i.bucket === bucket,
+                  )
+                  if (!rows.length) return null
+                  return (
+                    <div key={bucket}>
+                      <div className="mb-1 font-medium text-fg-muted">
+                        {bucketLabel(bucket)} ({rows.length})
+                      </div>
+                      <ul className="space-y-1">
+                        {rows.map((row) => (
+                          <li key={row.case_id} className="font-mono text-[11px]">
+                            <Link
+                              to="/cases/$caseId"
+                              params={{ caseId: row.case_id }}
+                              className="text-accent hover:underline"
+                            >
+                              {row.external_key}
+                            </Link>
+                            <span className="text-fg-muted">
+                              {' '}
+                              {row.head_status ?? '—'} / {row.base_status ?? '—'}
+                              {row.flaky_or_quarantined
+                                ? ` (${t('execution.flakyOrQuarantined')})`
+                                : ''}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          )}
         </aside>
       </div>
     </div>

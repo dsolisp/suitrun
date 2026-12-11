@@ -608,6 +608,7 @@ fn methods_and_body(
         "/attachments/{id}" => vec![("GET", None)],
         "/projects/{project_id}/reports/summary" => vec![("GET", None)],
         "/runs/{id}/reports/summary" => vec![("GET", None)],
+        "/runs/{id}/compare" => vec![("GET", None)],
         "/search" => vec![("GET", None)],
         "/projects/{project_id}/webhooks" => vec![
             ("GET", None),
@@ -671,6 +672,18 @@ async fn bound_token_table_exact_403_on_foreign_routes(pool: PgPool) {
     let mut probe = Probe::new(&app, &bound, &unbound);
     for tmpl in router_path_templates() {
         if SKIP.contains(tmpl) {
+            continue;
+        }
+
+        if *tmpl == "/runs/{id}/compare" {
+            probe
+                .expect_bound_403(
+                    tmpl,
+                    "GET",
+                    &format!("/runs/{}/compare?base={}", graph_b.run_id, graph_b.run_id),
+                    None,
+                )
+                .await;
             continue;
         }
 

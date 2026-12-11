@@ -135,6 +135,184 @@ pub(crate) async fn run_report_summary(
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
+pub struct RunCompareQuery {
+    /// Baseline run to diff against (same project).
+    pub base: Uuid,
+    #[serde(default = "super::default_limit")]
+    pub limit: i64,
+    #[serde(default)]
+    pub offset: i64,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct RunCompareItem {
+    /// `newly_failing` | `fixed` | `still_failing` | `only_in_head` | `only_in_base`
+    pub bucket: String,
+    pub case_id: Uuid,
+    pub external_key: String,
+    pub title: String,
+    pub head_status: Option<String>,
+    pub base_status: Option<String>,
+    /// True when the case is quarantined or on a flaky-candidate cluster (not a clean regression).
+    pub flaky_or_quarantined: bool,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RunCompare {
+    pub head_run_id: Uuid,
+    pub base_run_id: Uuid,
+    pub items: Vec<RunCompareItem>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/runs/{id}/compare",
+    tag = "reports",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Head run id"), RunCompareQuery),
+    responses(
+        (status = 200, description = "Diff of head vs base by case", body = RunCompare),
+        (status = 403, description = "Cross-project or bound-token denial", body = crate::error::ErrorBody),
+        (status = 404, description = "Run not found", body = crate::error::ErrorBody)
+    )
+)]
+pub(crate) async fn compare_runs(
+    State(state): State<AppState>,
+    user: ReportsView,
+    Path(head_id): Path<Uuid>,
+    Query(q): Query<RunCompareQuery>,
+) -> AppResult<Json<RunCompare>> {
+    let head_project = user.require_owned(&state.db, Owned::Run, head_id).await?;
+    let base_project = user.require_owned(&state.db, Owned::Run, q.base).await?;
+    if head_project != base_project {
+        return Err(AppError::Forbidden);
+    }
+    let (limit, offset) = ListQuery {
+        limit: q.limit,
+        offset: q.offset,
+    }
+    .bounds();
+
+    // One query: full outer join tests by case_id, classify buckets, page.
+    let items: Vec<RunCompareItem> = sqlx::query_as(
+        r#"
+        WITH paired AS (
+            SELECT
+                COALESCE(h.case_id, b.case_id) AS case_id,
+                h.latest_status AS head_status,
+                b.latest_status AS base_status
+            FROM (SELECT case_id, latest_status FROM tests WHERE run_id = $1) h
+            FULL OUTER JOIN (SELECT case_id, latest_status FROM tests WHERE run_id = $2) b
+                ON h.case_id = b.case_id
+        ),
+        classified AS (
+            SELECT
+                CASE
+                    WHEN p.head_status IS NULL THEN 'only_in_base'
+                    WHEN p.base_status IS NULL THEN 'only_in_head'
+                    WHEN p.head_status IN ('failed', 'quarantined')
+                         AND p.base_status NOT IN ('failed', 'quarantined')
+                        THEN 'newly_failing'
+                    WHEN p.base_status IN ('failed', 'quarantined')
+                         AND p.head_status NOT IN ('failed', 'quarantined')
+                        THEN 'fixed'
+                    WHEN p.head_status IN ('failed', 'quarantined')
+                         AND p.base_status IN ('failed', 'quarantined')
+                        THEN 'still_failing'
+                    ELSE NULL
+                END AS bucket,
+                p.case_id,
+                c.external_key,
+                c.title,
+                p.head_status,
+                p.base_status,
+                (
+                    COALESCE(p.head_status, '') = 'quarantined'
+                    OR COALESCE(p.base_status, '') = 'quarantined'
+                    OR EXISTS (
+                        SELECT 1 FROM result_quarantines q
+                        WHERE q.case_id = p.case_id
+                          AND q.released_at IS NULL
+                          AND q.expires_at > now()
+                    )
+                    OR EXISTS (
+                        SELECT 1
+                        FROM result_cluster_members m
+                        JOIN results r ON r.id = m.result_id
+                        JOIN tests t ON t.id = r.test_id
+                        JOIN result_clusters rc ON rc.id = m.cluster_id
+                        WHERE t.case_id = p.case_id
+                          AND rc.run_id = $1
+                          AND COALESCE((rc.flake_stats->>'is_flaky_candidate')::boolean, false)
+                    )
+                ) AS flaky_or_quarantined
+            FROM paired p
+            JOIN cases c ON c.id = p.case_id
+        )
+        SELECT bucket, case_id, external_key, title, head_status, base_status, flaky_or_quarantined
+        FROM classified
+        WHERE bucket IS NOT NULL
+        ORDER BY
+            CASE bucket
+                WHEN 'newly_failing' THEN 0
+                WHEN 'still_failing' THEN 1
+                WHEN 'fixed' THEN 2
+                WHEN 'only_in_head' THEN 3
+                ELSE 4
+            END,
+            external_key
+        LIMIT $3 OFFSET $4
+        "#,
+    )
+    .bind(head_id)
+    .bind(q.base)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let total: i64 = sqlx::query_scalar(
+        r#"
+        WITH paired AS (
+            SELECT
+                h.latest_status AS head_status,
+                b.latest_status AS base_status
+            FROM (SELECT case_id, latest_status FROM tests WHERE run_id = $1) h
+            FULL OUTER JOIN (SELECT case_id, latest_status FROM tests WHERE run_id = $2) b
+                ON h.case_id = b.case_id
+        )
+        SELECT count(*) FROM paired p
+        WHERE
+            p.head_status IS NULL
+            OR p.base_status IS NULL
+            OR (p.head_status IN ('failed', 'quarantined')
+                AND p.base_status NOT IN ('failed', 'quarantined'))
+            OR (p.base_status IN ('failed', 'quarantined')
+                AND p.head_status NOT IN ('failed', 'quarantined'))
+            OR (p.head_status IN ('failed', 'quarantined')
+                AND p.base_status IN ('failed', 'quarantined'))
+        "#,
+    )
+    .bind(head_id)
+    .bind(q.base)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok(Json(RunCompare {
+        head_run_id: head_id,
+        base_run_id: q.base,
+        items,
+        total,
+        limit,
+        offset,
+    }))
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SearchQuery {
     pub q: String,
     pub project_id: Option<Uuid>,

@@ -86,6 +86,7 @@ pub use suitrun_api_types::{BulkIngestResponse, CreatedResultRef, UnmatchedItem}
         crate::api::plans::unlink_requirement_case,
         crate::api::reports::report_summary,
         crate::api::reports::run_report_summary,
+        crate::api::reports::compare_runs,
         crate::api::reports::search,
         crate::api::reports::list_webhooks,
         crate::api::reports::create_webhook,

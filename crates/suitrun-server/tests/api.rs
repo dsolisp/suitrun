@@ -602,6 +602,7 @@ async fn role_permission_matrix(pool: PgPool) {
     let run_put = format!("/runs/{}", s.run_id);
     let run_body = json!({"name": "renamed-by-role"});
     let report_get = format!("/projects/{}/reports/summary", s.project_id);
+    let compare_get = format!("/runs/{}/compare?base={}", s.run_id, s.run_id);
     let admin_users = "/admin/users".to_string();
 
     // role, method, path, body, want
@@ -612,6 +613,8 @@ async fn role_permission_matrix(pool: PgPool) {
         ("viewer", "GET", &cases_get, None, StatusCode::OK),
         ("tester", "GET", &history_get, None, StatusCode::OK),
         ("viewer", "GET", &history_get, None, StatusCode::OK),
+        ("tester", "GET", &compare_get, None, StatusCode::OK),
+        ("viewer", "GET", &compare_get, None, StatusCode::OK),
         (
             "admin",
             "POST",
@@ -708,4 +711,261 @@ async fn role_permission_matrix(pool: PgPool) {
             "{role} {method} {path}: want {want}, got {st}: {resp}"
         );
     }
+}
+
+async fn create_case(
+    app: &Router,
+    session: &str,
+    project_id: &str,
+    folder_id: &str,
+    title: &str,
+) -> String {
+    let (st, case) = json(
+        app,
+        req(
+            "POST",
+            &format!("/projects/{project_id}/cases"),
+            Some(session),
+            Some(json!({"folder_id": folder_id, "title": title})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{case}");
+    case["id"].as_str().unwrap().to_string()
+}
+
+async fn create_run_with_cases(
+    app: &Router,
+    session: &str,
+    project_id: &str,
+    name: &str,
+    case_ids: &[&str],
+) -> String {
+    let (st, run) = json(
+        app,
+        req(
+            "POST",
+            &format!("/projects/{project_id}/runs"),
+            Some(session),
+            Some(json!({"name": name, "case_ids": case_ids})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{run}");
+    run["id"].as_str().unwrap().to_string()
+}
+
+async fn tests_by_case(
+    app: &Router,
+    session: &str,
+    run_id: &str,
+) -> std::collections::HashMap<String, String> {
+    let (st, tests) = json(
+        app,
+        req(
+            "GET",
+            &format!("/runs/{run_id}/tests?limit=200"),
+            Some(session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tests}");
+    tests["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["case_id"].as_str().unwrap().to_string(),
+                item["id"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+async fn post_status(app: &Router, token: &str, test_id: &str, status: &str) {
+    let (st, row) = json(
+        app,
+        req(
+            "POST",
+            &format!("/tests/{test_id}/results"),
+            Some(token),
+            Some(json!({"status": status})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{row}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn compare_runs_buckets_and_isolation(pool: PgPool) {
+    let (app, session) = boot(pool).await;
+    let write = mint(
+        &app,
+        &session,
+        &["results.write", "runs.write", "cases.read"],
+    )
+    .await;
+    let a = seed(&app, &session).await;
+
+    let case_fixed = create_case(&app, &session, &a.project_id, &a.folder_id, "fixed-case").await;
+    let case_still = create_case(&app, &session, &a.project_id, &a.folder_id, "still-case").await;
+    let case_new = create_case(&app, &session, &a.project_id, &a.folder_id, "new-fail-case").await;
+    let case_head_only = create_case(
+        &app,
+        &session,
+        &a.project_id,
+        &a.folder_id,
+        "head-only-case",
+    )
+    .await;
+    let case_base_only = create_case(
+        &app,
+        &session,
+        &a.project_id,
+        &a.folder_id,
+        "base-only-case",
+    )
+    .await;
+    let case_quar = create_case(&app, &session, &a.project_id, &a.folder_id, "quar-case").await;
+
+    let base_id = create_run_with_cases(
+        &app,
+        &session,
+        &a.project_id,
+        "base",
+        &[
+            &case_fixed,
+            &case_still,
+            &case_new,
+            &case_base_only,
+            &case_quar,
+        ],
+    )
+    .await;
+    let head_id = create_run_with_cases(
+        &app,
+        &session,
+        &a.project_id,
+        "head",
+        &[
+            &case_fixed,
+            &case_still,
+            &case_new,
+            &case_head_only,
+            &case_quar,
+        ],
+    )
+    .await;
+
+    let base_tests = tests_by_case(&app, &session, &base_id).await;
+    let head_tests = tests_by_case(&app, &session, &head_id).await;
+
+    post_status(&app, &write, &base_tests[&case_fixed], "failed").await;
+    post_status(&app, &write, &head_tests[&case_fixed], "passed").await;
+    post_status(&app, &write, &base_tests[&case_still], "failed").await;
+    post_status(&app, &write, &head_tests[&case_still], "failed").await;
+    post_status(&app, &write, &base_tests[&case_new], "passed").await;
+    post_status(&app, &write, &head_tests[&case_new], "failed").await;
+    post_status(&app, &write, &head_tests[&case_head_only], "passed").await;
+    post_status(&app, &write, &base_tests[&case_base_only], "passed").await;
+    post_status(&app, &write, &base_tests[&case_quar], "passed").await;
+    post_status(&app, &write, &head_tests[&case_quar], "quarantined").await;
+
+    let (st, diff) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/runs/{head_id}/compare?base={base_id}"),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{diff}");
+    assert_eq!(diff["head_run_id"], head_id);
+    assert_eq!(diff["base_run_id"], base_id);
+    let items = diff["items"].as_array().unwrap();
+    let count = |name: &str| items.iter().filter(|i| i["bucket"] == name).count();
+    assert_eq!(count("newly_failing"), 2, "{diff}");
+    assert_eq!(count("fixed"), 1, "{diff}");
+    assert_eq!(count("still_failing"), 1, "{diff}");
+    assert_eq!(count("only_in_head"), 1, "{diff}");
+    assert_eq!(count("only_in_base"), 1, "{diff}");
+    let quar_item = items
+        .iter()
+        .find(|i| i["case_id"] == case_quar)
+        .expect("quarantined transition");
+    assert_eq!(quar_item["bucket"], "newly_failing");
+    assert_eq!(quar_item["flaky_or_quarantined"], true);
+    assert_eq!(quar_item["head_status"], "quarantined");
+    assert_eq!(quar_item["base_status"], "passed");
+
+    let (st, identical) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/runs/{head_id}/compare?base={head_id}"),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{identical}");
+    let id_items = identical["items"].as_array().unwrap();
+    assert!(
+        id_items.iter().all(|i| i["bucket"] == "still_failing"),
+        "{identical}"
+    );
+
+    let empty_a =
+        create_run_with_cases(&app, &session, &a.project_id, "empty-a", &[&case_fixed]).await;
+    let empty_b =
+        create_run_with_cases(&app, &session, &a.project_id, "empty-b", &[&case_fixed]).await;
+    let (st, blank) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/runs/{empty_a}/compare?base={empty_b}"),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{blank}");
+    assert_eq!(blank["items"].as_array().unwrap().len(), 0, "{blank}");
+    assert_eq!(blank["total"], 0);
+
+    let b = seed(&app, &session).await;
+    let (st, cross) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/runs/{head_id}/compare?base={}", b.run_id),
+            Some(&session),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{cross}");
+
+    let (_id, bound) = common::mint(
+        &app,
+        &session,
+        &["cases.read", "results.write", "runs.write"],
+        Some(Uuid::parse_str(&a.project_id).unwrap()),
+    )
+    .await;
+    let (st, foreign) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/runs/{}/compare?base={}", b.run_id, b.run_id),
+            Some(&bound),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{foreign}");
 }
