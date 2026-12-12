@@ -1399,18 +1399,15 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
         .execute(&single)
         .await
         .unwrap();
-    sqlx::query(
-        r#"
-        UPDATE pg_index SET indisvalid = false
-        WHERE indexrelid IN (
-            'cases_project_folder_idx'::regclass,
-            'cases_project_id_external_key_key'::regclass
-        )
-        "#,
-    )
-    .execute(&single)
-    .await
-    .unwrap();
+    // Throwaway test DB: drop project btrees so the planner must use HNSW.
+    sqlx::query("DROP INDEX cases_project_folder_idx")
+        .execute(&single)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE cases DROP CONSTRAINT cases_project_id_external_key_key")
+        .execute(&single)
+        .await
+        .unwrap();
     sqlx::query("ANALYZE cases").execute(&single).await.unwrap();
 
     // EXPLAIN mirrors production SQL (including project_id) and must name the HNSW index.
@@ -1468,19 +1465,6 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
     for (id, _) in &rows {
         assert!(target_ids.contains(id), "neighbor {id} must be target");
     }
-
-    sqlx::query(
-        r#"
-        UPDATE pg_index SET indisvalid = true
-        WHERE indexrelid IN (
-            'cases_project_folder_idx'::regclass,
-            'cases_project_id_external_key_key'::regclass
-        )
-        "#,
-    )
-    .execute(&single)
-    .await
-    .unwrap();
     single.close().await;
 });
 
