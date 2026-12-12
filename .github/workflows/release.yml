@@ -112,7 +112,7 @@ jobs:
           name: suitrun-cli-linux-amd64
       - name: Ensure executable bit
         run: chmod +x suitrun-cli-x86_64-unknown-linux-gnu
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           body: |
             - `suitrun-cli-x86_64-unknown-linux-gnu` — HTTP client for the GitHub Action
