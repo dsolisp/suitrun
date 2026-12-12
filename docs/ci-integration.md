@@ -8,7 +8,7 @@ Suitrun accepts automated results over HTTP with scoped API tokens. Prefer the o
 
 The action only ships `suitrun-cli`, the HTTP client. It does not run Suitrun. You need a running Suitrun server at a URL that GitHub runners can reach. GitHub-hosted runners cannot use `localhost`. For production HTTPS, follow [Deployment](deployment.md) (`docker compose` behind Caddy). For local tryouts, use [Getting started](getting-started.md) (`docker compose up --build`) and expose the server with a tunnel (for example `cloudflared tunnel --url http://localhost:8080`), or use a self-hosted runner on the same machine. Closing the run needs the `worker` running for triage — Docker Compose already includes it.
 
-Pin a published `v*` tag (for example `@v0.1.0`). The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. Releases are published by `.github/workflows/release-cli.yml` on `v*` tags.
+Pin a published `v*` tag (for example `@v0.1.0`). The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. Releases are published by `.github/workflows/release.yml` on `v*` tags.
 
 ### Basic use case
 
@@ -164,9 +164,22 @@ On GitHub Actions the same four values are picked up with the flags omitted. The
 
 ## 5. Live Playwright reporter
 
-`@suitrun/playwright-reporter` streams each finished test to `POST /api/v1/runs/{id}/results/bulk` during the suite so the run page / SSE update before the process exits. It reuses `@suitrun/api-client` and the same `external_key` rules as `import-playwright` ([import-formats.md](import-formats.md)). Requires Node **≥ 20.3**.
+`@suitrun/playwright-reporter` streams each finished test to `POST /api/v1/runs/{id}/results/bulk` during the suite so the run page / SSE update before the process exits. It ships a small built-in HTTP client (no runtime `@suitrun/api-client`) and the same `external_key` rules as `import-playwright` ([import-formats.md](import-formats.md)). Requires Node **≥ 20.3**.
 
-**Install:** the package lives in this monorepo (`packages/playwright-reporter`). From a Suitrun checkout, depend on the workspace package and build it (`npm run build -w @suitrun/playwright-reporter` emits `dist/`). It is not published to the public npm registry yet — point Playwright at the built package path or add it via `file:` / workspace protocol in your own repo.
+**Install:** `@suitrun/playwright-reporter` is not on the public npm registry (and the `@suitrun` scope is not a published org package). From a Suitrun checkout:
+
+```bash
+npm run build -w @suitrun/playwright-reporter   # emits packages/playwright-reporter/dist/
+```
+
+In another repo, depend on the built package by path (runtime has **no** dependency on `@suitrun/api-client`):
+
+```bash
+npm i file:/path/to/suitrun/packages/playwright-reporter
+# or in package.json: "@suitrun/playwright-reporter": "file:../suitrun/packages/playwright-reporter"
+```
+
+Point Playwright at `@suitrun/playwright-reporter` after that install. Do not `npm i @suitrun/playwright-reporter` from the public registry.
 
 ```ts
 // playwright.config.ts
@@ -182,10 +195,12 @@ export default defineConfig({
         token: process.env.SUITRUN_TOKEN,
         projectId: process.env.SUITRUN_PROJECT_ID, // creates a run when runId is omitted
         // runId: process.env.SUITRUN_RUN_ID,     // wins over projectId when both set
-        batchSize: 10,          // default 10; clamped to 1..500; also flushes on a timer + onEnd
+        batchSize: 10,          // default 10; NaN/Infinity/omitted → 10; else clamp 1..500
         strict: true,           // fail only when Suitrun returns unmatched external_keys
         closeRun: true,         // closes only runs this reporter created (not a shared runId)
-        requestTimeoutMs: 5000, // per-request timeout
+        requestTimeoutMs: 5000, // per-request; (0,1) and non-finite → 5000; max 2^31-1
+        flushIntervalMs: 2000,  // unref'd timer; same ms clamp
+        onEndDeadlineMs: 15000, // wall-clock onEnd wait; drops unsent batches on expiry
         env: process.env.GITHUB_ACTIONS ? 'ci' : undefined,
         commitSha: process.env.GITHUB_SHA,
         branch: process.env.GITHUB_REF_NAME,
@@ -195,11 +210,11 @@ export default defineConfig({
 })
 ```
 
-Env fallbacks: `SUITRUN_URL`, `SUITRUN_TOKEN`, `SUITRUN_PROJECT_ID`, `SUITRUN_RUN_ID`. Empty/whitespace option values fall through to env. Optional metadata: `env`, `commitSha`, `branch` (no automatic CI detection — pass them explicitly as above).
+Env fallbacks: `SUITRUN_URL`, `SUITRUN_TOKEN`, `SUITRUN_PROJECT_ID`, `SUITRUN_RUN_ID`. Empty/whitespace option values fall through to env. Optional metadata: `env`, `commitSha`, `branch` — trimmed; blank → unset (no automatic CI detection — pass them explicitly as above).
 
 **Shards:** share one `runId` across shards; leave `closeRun` false (default) or omit it — this reporter never closes a caller-supplied `runId`. Close once from CI after all shards finish. `closeRun: true` only closes a run created via `projectId`.
 
-**Reliability:** each batch uses a unique `Idempotency-Key` (`pw-reporter-{runId}-{instanceId}-{seq}`). Transient network/5xx errors retry a few times with the same key; 4xx is not retried. After consecutive failures (or 401/403) a circuit breaker stops further posts and **drops** remaining queued results (they are not buffered forever). `onEnd` waits up to a bounded deadline for in-flight flushes. Transport/auth failures are logged once and never fail the Playwright run.
+**Reliability:** each batch uses a unique `Idempotency-Key` (`pw-reporter-{runId}-{instanceId}-{seq}`). Transient network/5xx/429/503 errors retry a few times with the same key (honors `Retry-After` seconds when present, capped to `requestTimeoutMs`); other 4xx is not retried. After consecutive failures (or 401/403) a circuit breaker stops further posts and **drops** remaining queued results (they are not buffered forever). `onEnd` waits up to `onEndDeadlineMs` for in-flight flushes; on expiry it logs once, skips `closeRun`, and does not apply `strict` to a partial unmatched list. Transport/auth failures are logged once and never fail the Playwright run.
 
 **`strict`:** applies only to unmatched `external_key`s returned by Suitrun. Unreachable servers, timeouts, and 401/403 do not fail the suite under `strict`.
 

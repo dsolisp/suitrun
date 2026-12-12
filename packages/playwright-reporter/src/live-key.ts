@@ -28,7 +28,6 @@ export function keyPartsFromTest(
 
   for (const s of chain) {
     if (s.type === 'project') {
-      // Prefer FullProject.name; empty projectName in JSON → no project segment.
       project = (s.project()?.name ?? '').trim()
       continue
     }
@@ -73,25 +72,19 @@ export function externalKeyForTest(test: TestCase, rootDir: string): string {
 }
 
 /**
- * Prefer a path relative to `rootDir` with `/` separators.
- * Never emit OS-absolute / drive-letter paths into `external_key`.
+ * Prefer a path relative to `rootDir` with `/` separators (including `../…`
+ * when the file sits outside rootDir). Never emit drive-letter / absolute keys.
  */
 export function relativize(filePath: string, rootDir: string): string {
   if (!filePath) return ''
-  const asPosix = normalizePathSep(filePath)
   const abs = path.isAbsolute(filePath)
     ? filePath
     : path.resolve(rootDir, filePath)
   const rel = path.relative(rootDir, abs)
-  if (
-    rel &&
-    rel !== '..' &&
-    !rel.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(rel)
-  ) {
+  if (rel && !path.isAbsolute(rel)) {
     return normalizePathSep(rel)
   }
-  // Outside rootDir: drop drive / leading abs so keys stay portable.
+  const asPosix = normalizePathSep(filePath)
   const trimmed = asPosix.replace(/^[A-Za-z]:/, '').replace(/^\/+/, '')
   return trimmed || pathBasename(asPosix)
 }

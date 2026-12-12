@@ -99,21 +99,44 @@ pub fn blank_to_none(value: impl AsRef<str>) -> Option<String> {
     }
 }
 
-/// Strip CSI SGR sequences (`\x1b[…m`) so comments/keys stay portable.
+/// Strip CSI (`ESC [ … final`) and OSC (`ESC ] … BEL` / `ESC \`) sequences.
 pub fn strip_ansi(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = String::with_capacity(value.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'm' {
-                i += 1;
+        if bytes[i] == 0x1b && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'[' => {
+                    // CSI: ESC [ P… I… F  where F is 0x40..=0x7E
+                    i += 2;
+                    while i < bytes.len() {
+                        let b = bytes[i];
+                        i += 1;
+                        if (0x40..=0x7e).contains(&b) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                b']' => {
+                    // OSC: ESC ] … BEL or ESC ]
+                    i += 2;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                _ => {}
             }
-            if i < bytes.len() {
-                i += 1;
-            }
-            continue;
         }
         let ch = value[i..].chars().next().unwrap();
         out.push(ch);

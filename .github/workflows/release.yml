@@ -34,6 +34,8 @@ jobs:
 
   image:
     runs-on: ubuntu-latest
+    # Share the same tag push; fail the release visibly if the CLI job failed.
+    needs: [linux]
     permissions:
       contents: read
       packages: write
@@ -64,11 +66,22 @@ jobs:
           context: .
           load: true
           platforms: linux/amd64
-          tags: suitrun:smoke
+          tags: suitrun:smoke-amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Smoke test image
-        run: bash scripts/docker-smoke.sh suitrun:smoke
+      - name: Smoke test linux/amd64
+        run: bash scripts/docker-smoke.sh suitrun:smoke-amd64
+      - name: Build linux/arm64 for smoke (QEMU)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          platforms: linux/arm64
+          tags: suitrun:smoke-arm64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test linux/arm64
+        run: bash scripts/docker-smoke.sh suitrun:smoke-arm64
       - name: Push multi-arch image
         uses: docker/build-push-action@v6
         with:

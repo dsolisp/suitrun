@@ -30,8 +30,8 @@ type JsonSpec = {
 }
 
 /**
- * Build a realistic Playwright Suite tree (root → project → file → describe → test)
- * from a Playwright JSON report so tests exercise `live-key.ts`.
+ * Build a raw Playwright Suite tree (root → project → file → describe → test)
+ * WITHOUT pre-deduping or pre-normalizing titles/paths — `live-key.ts` owns that.
  */
 export function suiteTreeFromJsonReport(
   report: { suites?: JsonSuite[] },
@@ -56,44 +56,44 @@ export function suiteTreeFromJsonReport(
   function walkEmit(
     suite: JsonSuite,
     inheritedFile: string | undefined,
-    suiteTitles: string[],
+    /** Raw titles from JSON root → here (no dedupe). */
+    rawTitles: string[],
+    /** True once a file suite exists for this branch. */
+    pastFile: boolean,
   ) {
-    const fileOwned = suite.file?.trim()
-      ? suite.file.trim().replace(/\\/g, '/')
-      : undefined
-    const file = fileOwned ?? inheritedFile
-    const titles = [...suiteTitles]
+    // Keep original separators — live-key normalizes.
+    const fileRaw = suite.file?.trim() ? suite.file.trim() : inheritedFile
+    const titles = [...rawTitles]
     const suiteTitle = suite.title?.trim() ?? ''
-    if (suiteTitle) {
-      const base = file ? file.split('/').pop() : undefined
-      const duplicates =
-        suiteTitles.length === 0 && (base === suiteTitle || file === suiteTitle)
-      if (!duplicates) titles.push(suiteTitle)
-    }
+    if (suiteTitle) titles.push(suiteTitle)
+
     for (const spec of suite.specs ?? []) {
       const specTitle = (spec.title ?? '').trim()
-      const specFile =
-        (spec.file?.trim() ? spec.file.trim() : file)?.replace(/\\/g, '/') ?? ''
+      const specFile = spec.file?.trim() ? spec.file.trim() : fileRaw ?? ''
       for (const t of spec.tests ?? []) {
         const projectName = (t.projectName ?? '').trim()
         if (!specTitle && !specFile && !projectName) continue
         const proj = projectSuite(projectName)
-        let fileSuite = findFileSuite(proj, specFile, rootDir)
+
+        // File suite title = first raw title (often basename); location keeps raw path.
+        const fileTitle = titles[0] ?? specFile
+        const describeTitles = titles.slice(1)
+        let fileSuite = findFileSuite(proj, specFile, fileTitle, rootDir)
         if (!fileSuite) {
-          fileSuite = makeSuite(specFile, 'file', proj)
+          fileSuite = makeSuite(fileTitle, 'file', proj)
           ;(
             fileSuite as {
               location: { file: string; line: number; column: number }
             }
           ).location = {
-            file: abs(specFile, rootDir),
+            file: absKeepSep(specFile, rootDir),
             line: 1,
             column: 1,
           }
           proj.suites.push(fileSuite)
         }
         let parent: Suite = fileSuite
-        for (const d of titles) {
+        for (const d of describeTitles) {
           let next = parent.suites.find(
             (s) => s.type === 'describe' && s.title === d,
           )
@@ -104,20 +104,27 @@ export function suiteTreeFromJsonReport(
           parent = next
         }
         const caseTitle = specTitle || specFile
-        const testCase = makeTest(caseTitle, abs(specFile, rootDir), parent)
+        const testCase = makeTest(
+          caseTitle,
+          absKeepSep(specFile, rootDir),
+          parent,
+        )
         parent.tests.push(testCase)
         for (const _ of t.results ?? []) {
           tests.push(testCase)
         }
       }
     }
+
     for (const child of suite.suites ?? []) {
-      walkEmit(child, file, titles)
+      // Nested JSON suites after a file-bearing suite are describes.
+      const childPastFile = pastFile || Boolean(fileRaw)
+      walkEmit(child, fileRaw, titles, childPastFile)
     }
   }
 
   for (const s of report.suites ?? []) {
-    walkEmit(s, undefined, [])
+    walkEmit(s, undefined, [], false)
   }
   return { root, tests }
 }
@@ -125,22 +132,23 @@ export function suiteTreeFromJsonReport(
 function findFileSuite(
   project: Suite,
   relFile: string,
+  fileTitle: string,
   rootDir: string,
 ): Suite | undefined {
-  const want = abs(relFile, rootDir)
+  const want = absKeepSep(relFile, rootDir)
   return project.suites.find(
     (s) =>
       s.type === 'file' &&
-      (s.location?.file === want ||
-        s.title === relFile ||
-        s.title.replace(/\\/g, '/') === relFile),
+      s.title === fileTitle &&
+      s.location?.file === want,
   )
 }
 
-function abs(rel: string, rootDir: string): string {
+/** Resolve against rootDir; on Linux a `\` in `rel` stays in one path segment. */
+function absKeepSep(rel: string, rootDir: string): string {
   if (!rel) return rootDir
   if (path.isAbsolute(rel)) return rel
-  return path.join(rootDir, rel.replace(/\\/g, '/'))
+  return path.resolve(rootDir, rel)
 }
 
 export function makeSuite(
@@ -178,6 +186,8 @@ export function realisticTest(
   opts: {
     project?: string
     file?: string
+    /** File-suite title (defaults to basename of file). */
+    fileTitle?: string
     describes?: string[]
     title?: string
     rootDir?: string
@@ -186,6 +196,8 @@ export function realisticTest(
   const rootDir = opts.rootDir ?? '/work'
   const projectName = opts.project ?? 'chromium'
   const relFile = opts.file ?? 'tests/login.spec.ts'
+  const fileTitle =
+    opts.fileTitle ?? path.posix.basename(relFile.replace(/\\/g, '/'))
   const describes = opts.describes ?? ['login']
   const title = opts.title ?? 'shows an error banner'
 
@@ -196,11 +208,11 @@ export function realisticTest(
   })
   root.suites.push(project)
 
-  const fileSuite = makeSuite(relFile, 'file', project)
+  const fileSuite = makeSuite(fileTitle, 'file', project)
   ;(
     fileSuite as { location: { file: string; line: number; column: number } }
   ).location = {
-    file: path.join(rootDir, relFile),
+    file: path.join(rootDir, relFile.replace(/\\/g, '/')),
     line: 1,
     column: 1,
   }
@@ -212,7 +224,7 @@ export function realisticTest(
     parent.suites.push(next)
     parent = next
   }
-  return makeTest(title, path.join(rootDir, relFile), parent)
+  return makeTest(title, path.join(rootDir, relFile.replace(/\\/g, '/')), parent)
 }
 
 export function fakeResult(

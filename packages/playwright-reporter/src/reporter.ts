@@ -1,10 +1,3 @@
-import {
-  createSuitrunClient,
-  SuitrunApiError,
-  unwrap,
-  type Schemas,
-  type SuitrunClient,
-} from '@suitrun/api-client'
 import { randomUUID } from 'node:crypto'
 import type {
   FullConfig,
@@ -15,6 +8,12 @@ import type {
   TestResult,
 } from '@playwright/test/reporter'
 import { buildRawFailure, readableComment } from './failure.js'
+import {
+  createHttpClient,
+  retryAfterMs,
+  SuitrunHttpError,
+  type HttpClient,
+} from './http.js'
 import { externalKeyForTest, keyPartsFromTest } from './live-key.js'
 import {
   resolveOptions,
@@ -23,30 +22,49 @@ import {
 } from './options.js'
 import { durationMs, mapStatus, retryToAttempt } from './status.js'
 
-type BulkItem = Schemas['BulkResultItem']
-type Unmatched = Schemas['BulkIngestResponse']['unmatched'][number]
+export type BulkItem = {
+  case_external_key?: string | null
+  case_title?: string | null
+  status: string
+  comment?: string
+  elapsed_ms?: number | null
+  attempt?: number | null
+  env?: string | null
+  commit_sha?: string | null
+  branch?: string | null
+  raw_failure?: ReturnType<typeof buildRawFailure>
+}
+
+type Unmatched = { index: number; key?: string | null; reason: string }
 
 const MAX_RETRIES = 2
 const CIRCUIT_FAILURES = 3
+
+/** Injectable for tests (backoff / deadline). */
+export type ReporterDeps = {
+  sleep?: (ms: number) => Promise<void>
+  now?: () => number
+  fetch?: typeof fetch
+}
 
 /**
  * Live Playwright reporter: streams finished tests to
  * `POST /api/v1/runs/{id}/results/bulk` in small batches.
  *
- * Artifacts (screenshot/trace/video) are left to `suitrun-cli import-playwright`
- * or the GitHub Action — this reporter posts result rows only so the run UI/SSE
- * updates during the suite.
+ * Artifacts stay with `suitrun-cli import-playwright` / the GitHub Action.
  *
- * `strict` only fails the Playwright run for unmatched `external_key`s returned
- * by Suitrun. Network/auth failures degrade gracefully and never fail the suite.
+ * `strict` only fails on unmatched `external_key`s from Suitrun.
+ * Network/auth failures degrade gracefully and never fail the suite.
  *
- * `closeRun` closes only runs this reporter created via `projectId`. A caller
- * `runId` (typical for sharded CI) is never closed here.
+ * `closeRun` closes only runs this reporter created via `projectId`.
  */
 export default class SuitrunReporter implements Reporter {
   private readonly options: ResolvedOptions
   private readonly instanceId = randomUUID()
-  private client: SuitrunClient | undefined
+  private readonly sleep: (ms: number) => Promise<void>
+  private readonly now: () => number
+  private readonly fetchImpl: typeof fetch
+  private client: HttpClient | undefined
   private runId: string | undefined
   private createdRun = false
   private rootDir = process.cwd()
@@ -59,12 +77,31 @@ export default class SuitrunReporter implements Reporter {
   private loggedTransportError = false
   private unmatched: Unmatched[] = []
   private flushTimer: NodeJS.Timeout | undefined
+  private deadlineHit = false
+  private incompleteFlush = false
+
+  /** Exposed for tests that assert timer lifecycle. */
+  get _flushTimerForTest(): NodeJS.Timeout | undefined {
+    return this.flushTimer
+  }
+
+  get _circuitOpenForTest(): boolean {
+    return this.circuitOpen
+  }
+
+  get _consecutiveFailuresForTest(): number {
+    return this.consecutiveFailures
+  }
 
   constructor(
     options: SuitrunReporterOptions = {},
     env: NodeJS.ProcessEnv = process.env,
+    deps: ReporterDeps = {},
   ) {
     this.options = resolveOptions(options, env)
+    this.sleep = deps.sleep ?? defaultSleep
+    this.now = deps.now ?? Date.now
+    this.fetchImpl = deps.fetch ?? fetch
   }
 
   printsToStdio(): boolean {
@@ -87,10 +124,10 @@ export default class SuitrunReporter implements Reporter {
       )
       return
     }
-    this.client = createSuitrunClient({
+    this.client = createHttpClient({
       baseUrl: this.options.url,
-      getToken: () => this.options.token,
-      fetch: timedFetch(this.options.requestTimeoutMs),
+      token: this.options.token,
+      fetch: timedFetch(this.options.requestTimeoutMs, this.fetchImpl),
     })
     this.runId = this.options.runId
     this.flushChain = this.ensureRun()
@@ -101,7 +138,7 @@ export default class SuitrunReporter implements Reporter {
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
-    if (this.disabled) return
+    if (this.disabled || this.circuitOpen) return
     const parts = keyPartsFromTest(test, this.rootDir)
     if (!parts.title && !parts.file && !parts.project) return
 
@@ -110,9 +147,7 @@ export default class SuitrunReporter implements Reporter {
     const stdout = stdioText(result.stdout)
     const stderr = stdioText(result.stderr)
     const raw =
-      status === 'failed'
-        ? buildRawFailure({ errors, stdout, stderr })
-        : null
+      status === 'failed' ? buildRawFailure({ errors, stdout, stderr }) : null
     const comment =
       status === 'failed'
         ? readableComment(
@@ -121,7 +156,7 @@ export default class SuitrunReporter implements Reporter {
             raw?.stack ?? undefined,
           )
         : ''
-    const item: BulkItem = {
+    this.queue.push({
       case_external_key: externalKeyForTest(test, this.rootDir),
       case_title: parts.title,
       status,
@@ -132,8 +167,7 @@ export default class SuitrunReporter implements Reporter {
       commit_sha: this.options.commitSha ?? null,
       branch: this.options.branch ?? null,
       raw_failure: raw,
-    }
-    this.queue.push(item)
+    })
     if (this.queue.length >= this.options.batchSize) {
       this.enqueueFlush()
     }
@@ -147,21 +181,31 @@ export default class SuitrunReporter implements Reporter {
 
     if (!this.disabled) {
       this.enqueueFlush()
-      await withDeadline(this.flushChain, this.options.onEndDeadlineMs)
+      const finished = await withDeadline(
+        this.flushChain,
+        this.options.onEndDeadlineMs,
+      )
+      if (!finished) {
+        this.deadlineHit = true
+        this.incompleteFlush = true
+        this.queue.length = 0
+        console.warn(
+          '@suitrun/playwright-reporter: onEnd deadline reached; unsent batches dropped',
+        )
+      }
       if (
         this.options.closeRun &&
         this.createdRun &&
         this.runId &&
         this.client &&
-        !this.circuitOpen
+        !this.circuitOpen &&
+        !this.deadlineHit &&
+        !this.incompleteFlush
       ) {
         await this.safe(async () => {
-          await unwrap(
-            this.client!.PUT('/api/v1/runs/{id}', {
-              params: { path: { id: this.runId! } },
-              body: { status: 'closed' },
-            }),
-          )
+          await this.client!.putJson(`/api/v1/runs/${this.runId}`, {
+            status: 'closed',
+          })
         })
       }
     }
@@ -175,8 +219,13 @@ export default class SuitrunReporter implements Reporter {
       }
     }
 
-    // strict: unmatched keys only — never network/auth failures.
-    if (this.options.strict && this.unmatched.length > 0) {
+    // strict only when flush completed; incomplete unmatched list is not decisive.
+    if (
+      this.options.strict &&
+      this.unmatched.length > 0 &&
+      !this.deadlineHit &&
+      !this.incompleteFlush
+    ) {
       return { status: 'failed' }
     }
     return {}
@@ -197,15 +246,10 @@ export default class SuitrunReporter implements Reporter {
       return
     }
     await this.safe(async () => {
-      const run = await this.withRetry(async () =>
-        unwrap(
-          this.client!.POST('/api/v1/projects/{project_id}/runs', {
-            params: { path: { project_id: this.options.projectId! } },
-            body: {
-              name: `playwright-${Date.now()}`,
-              include_all: true,
-            },
-          }),
+      const run = await this.withRetry(() =>
+        this.client!.postJson<{ id: string }>(
+          `/api/v1/projects/${this.options.projectId}/runs`,
+          { name: `playwright-${this.now()}`, include_all: true },
         ),
       )
       this.runId = run.id
@@ -221,13 +265,11 @@ export default class SuitrunReporter implements Reporter {
     const seq = ++this.batchSeq
     const idempotencyKey = `pw-reporter-${this.runId}-${this.instanceId}-${seq}`
     await this.safe(async () => {
-      const res = await this.withRetry(async () =>
-        unwrap(
-          this.client!.POST('/api/v1/runs/{id}/results/bulk', {
-            params: { path: { id: this.runId! } },
-            body: { results: batch },
-            headers: { 'Idempotency-Key': idempotencyKey },
-          }),
+      const res = await this.withRetry(() =>
+        this.client!.postJson<{ unmatched?: Unmatched[] }>(
+          `/api/v1/runs/${this.runId}/results/bulk`,
+          { results: batch },
+          { 'Idempotency-Key': idempotencyKey },
         ),
       )
       if (res.unmatched?.length) {
@@ -246,17 +288,23 @@ export default class SuitrunReporter implements Reporter {
         return value
       } catch (err) {
         lastErr = err
-        if (err instanceof SuitrunApiError) {
+        if (err instanceof SuitrunHttpError) {
           if (err.status === 401 || err.status === 403) {
             this.tripCircuit(err)
             throw err
           }
-          if (err.status >= 400 && err.status < 500) {
+          if (err.status >= 400 && err.status < 500 && err.status !== 429) {
             throw err
           }
-        }
-        if (attempt < MAX_RETRIES) {
-          await sleep(50 * (attempt + 1))
+          if (attempt < MAX_RETRIES) {
+            const retryMs =
+              retryAfterMs(err.headers, this.options.requestTimeoutMs) ??
+              backoffMs(attempt)
+            await this.sleep(retryMs)
+            continue
+          }
+        } else if (attempt < MAX_RETRIES) {
+          await this.sleep(backoffMs(attempt))
           continue
         }
       }
@@ -272,7 +320,7 @@ export default class SuitrunReporter implements Reporter {
       this.noteTransportError(err)
       if (
         this.consecutiveFailures >= CIRCUIT_FAILURES ||
-        (err instanceof SuitrunApiError &&
+        (err instanceof SuitrunHttpError &&
           (err.status === 401 || err.status === 403))
       ) {
         this.tripCircuit(err)
@@ -283,6 +331,7 @@ export default class SuitrunReporter implements Reporter {
   private tripCircuit(err: unknown): void {
     if (this.circuitOpen) return
     this.circuitOpen = true
+    this.incompleteFlush = true
     this.queue.length = 0
     this.noteTransportError(err)
   }
@@ -295,6 +344,11 @@ export default class SuitrunReporter implements Reporter {
       `@suitrun/playwright-reporter: Suitrun request failed (${message}); further errors suppressed`,
     )
   }
+}
+
+function backoffMs(attempt: number): number {
+  // 50, 100, … with tiny deterministic jitter bound (tests inject sleep).
+  return 50 * (attempt + 1)
 }
 
 function stdioText(
@@ -311,26 +365,32 @@ function stdioText(
   return out
 }
 
-function sleep(ms: number): Promise<void> {
+function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: NodeJS.Timeout | undefined
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), ms)
-        timer.unref()
-      }),
-    ])
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
+/** Wall-clock deadline — not the injectable backoff sleep (tests stub that). */
+async function withDeadline(promise: Promise<void>, ms: number): Promise<boolean> {
+  let settled = false
+  const guarded = promise.then(
+    () => {
+      settled = true
+    },
+    () => {
+      settled = true
+    },
+  )
+  await Promise.race([
+    guarded,
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, ms)
+      t.unref?.()
+    }),
+  ])
+  return settled
 }
 
-function timedFetch(timeoutMs: number): typeof fetch {
+function timedFetch(timeoutMs: number, baseFetch: typeof fetch): typeof fetch {
   return (input, init) => {
     const signal = AbortSignal.timeout(timeoutMs)
     const merged =
@@ -340,6 +400,6 @@ function timedFetch(timeoutMs: number): typeof fetch {
             ...init,
             signal: AbortSignal.any([init.signal, signal]),
           }
-    return fetch(input, merged)
+    return baseFetch(input, merged)
   }
 }

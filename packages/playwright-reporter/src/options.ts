@@ -10,9 +10,12 @@ export type SuitrunReporterOptions = {
   runId?: string
   /** Create a run when `runId` is omitted. Falls back to `SUITRUN_PROJECT_ID`. */
   projectId?: string
-  /** Bulk batch size before an automatic flush. Default 10; clamped to 1..500. */
+  /**
+   * Bulk batch size before an automatic flush.
+   * Default 10. Non-finite / omitted → 10. Clamped to 1..500.
+   */
   batchSize?: number
-  /** Per-request timeout in ms. Default 5000. */
+  /** Per-request timeout in ms. Default 5000; clamped to 1..2_147_483_647. */
   requestTimeoutMs?: number
   /**
    * Fail the Playwright run when Suitrun returns unmatched `external_key`s.
@@ -28,9 +31,9 @@ export type SuitrunReporterOptions = {
   env?: string
   commitSha?: string
   branch?: string
-  /** Flush non-empty buffer on this interval (ms). Default 2000. */
+  /** Flush non-empty buffer on this interval (ms). Default 2000; clamped 1..2^31-1. */
   flushIntervalMs?: number
-  /** Max time `onEnd` waits for in-flight flushes (ms). Default 15000. */
+  /** Max time `onEnd` waits for in-flight flushes (ms). Default 15000; clamped 1..2^31-1. */
   onEndDeadlineMs?: number
 }
 
@@ -52,17 +55,16 @@ export type ResolvedOptions = {
 
 const BATCH_MIN = 1
 const BATCH_MAX = 500
+const MS_MAX = 2_147_483_647
 
 /** Empty / whitespace-only option values fall through to env. */
 export function resolveOptions(
   options: SuitrunReporterOptions = {},
   env: NodeJS.ProcessEnv = process.env,
 ): ResolvedOptions {
-  const url = stripTrailingSlashes(
-    pick(options.url, env.SUITRUN_URL) ?? '',
-  )
+  const url = stripTrailingSlashes(pick(options.url, env.SUITRUN_URL) ?? '')
   const token = pick(options.token, env.SUITRUN_TOKEN) ?? ''
-  // runId wins over projectId when both resolve.
+  // runId wins over projectId when both resolve (incl. env).
   const runId = pick(options.runId, env.SUITRUN_RUN_ID)
   const projectId = runId
     ? undefined
@@ -73,14 +75,14 @@ export function resolveOptions(
     runId,
     projectId,
     batchSize: clampBatch(options.batchSize),
-    requestTimeoutMs: clampPositive(options.requestTimeoutMs, 5000),
+    requestTimeoutMs: clampMs(options.requestTimeoutMs, 5000),
     strict: options.strict === true,
     closeRun: options.closeRun === true,
-    env: options.env,
-    commitSha: options.commitSha,
-    branch: options.branch,
-    flushIntervalMs: clampPositive(options.flushIntervalMs, 2000),
-    onEndDeadlineMs: clampPositive(options.onEndDeadlineMs, 15_000),
+    env: blankToUndef(options.env),
+    commitSha: blankToUndef(options.commitSha),
+    branch: blankToUndef(options.branch),
+    flushIntervalMs: clampMs(options.flushIntervalMs, 2000),
+    onEndDeadlineMs: clampMs(options.onEndDeadlineMs, 15_000),
   }
 }
 
@@ -92,6 +94,11 @@ function pick(
   if (fromOpt) return fromOpt
   const fromEnv = envValue?.trim()
   return fromEnv || undefined
+}
+
+function blankToUndef(value: string | undefined): string | undefined {
+  const t = value?.trim()
+  return t ? t : undefined
 }
 
 function stripTrailingSlashes(url: string): string {
@@ -106,9 +113,9 @@ function clampBatch(value: number | undefined): number {
   return n
 }
 
-function clampPositive(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+function clampMs(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value) || value < 1) {
     return fallback
   }
-  return Math.trunc(value)
+  return Math.min(Math.trunc(value), MS_MAX)
 }

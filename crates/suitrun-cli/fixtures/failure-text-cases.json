@@ -1,0 +1,37 @@
+[
+  {
+    "name": "csi-erase-line",
+    "input": "\u001b[2KError: timed out",
+    "strip_ansi": "Error: timed out",
+    "infer_error_type": "Error",
+    "comment": "Error: timed out"
+  },
+  {
+    "name": "osc-title",
+    "input": "\u001b]0;title\u0007Error: boom",
+    "strip_ansi": "Error: boom",
+    "infer_error_type": "Error",
+    "comment": "Error: boom"
+  },
+  {
+    "name": "sgr-color",
+    "input": "\u001b[31mError\u001b[0m: boom",
+    "strip_ansi": "Error: boom",
+    "infer_error_type": "Error",
+    "comment": "Error: boom"
+  },
+  {
+    "name": "timeout-not-error-type",
+    "input": "Timeout: 30000ms exceeded",
+    "strip_ansi": "Timeout: 30000ms exceeded",
+    "infer_error_type": null,
+    "comment": "Timeout: 30000ms exceeded"
+  },
+  {
+    "name": "timeout-error",
+    "input": "TimeoutError: locator.click: Timeout 30000ms exceeded",
+    "strip_ansi": "TimeoutError: locator.click: Timeout 30000ms exceeded",
+    "infer_error_type": "TimeoutError",
+    "comment": "TimeoutError: locator.click: Timeout 30000ms exceeded"
+  }
+]

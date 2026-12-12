@@ -21,9 +21,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test test/*.test.ts"
   },
-  "dependencies": {
-    "@suitrun/api-client": "*"
-  },
   "peerDependencies": {
     "@playwright/test": ">=1.40.0"
   },

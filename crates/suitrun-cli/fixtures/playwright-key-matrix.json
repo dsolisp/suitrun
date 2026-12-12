@@ -26,6 +26,16 @@
                       "results": [{ "status": "passed", "retry": 0 }]
                     }
                   ]
+                },
+                {
+                  "title": "nested",
+                  "file": "tests/login.spec.ts",
+                  "tests": [
+                    {
+                      "projectName": "chromium",
+                      "results": [{ "status": "passed", "retry": 0 }]
+                    }
+                  ]
                 }
               ]
             }
@@ -83,6 +93,28 @@
             {
               "projectName": "chromium",
               "results": [{ "status": "passed", "retry": 0 }]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "special.spec.ts",
+      "file": "  tests/special.spec.ts  ",
+      "specs": [],
+      "suites": [
+        {
+          "title": "special.spec.ts",
+          "file": "tests/special.spec.ts",
+          "specs": [
+            {
+              "title": "arrow > and \"quotes\" and 日本語",
+              "tests": [
+                {
+                  "projectName": "chromium",
+                  "results": [{ "status": "passed", "retry": 0 }]
+                }
+              ]
             }
           ]
         }

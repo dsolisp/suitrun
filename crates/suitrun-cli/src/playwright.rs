@@ -523,10 +523,55 @@ mod tests {
     fn strip_ansi_in_comment() {
         use crate::model::{readable_comment, strip_ansi};
         assert_eq!(strip_ansi("\u{1b}[31mError\u{1b}[0m: boom"), "Error: boom");
+        assert_eq!(strip_ansi("\u{1b}[2KError: timed out"), "Error: timed out");
+        assert_eq!(strip_ansi("\u{1b}]0;title\u{7}Error: boom"), "Error: boom");
         assert_eq!(
             readable_comment(Some("Error"), Some("\u{1b}[31mError: boom\u{1b}[0m"), None),
             "Error: boom"
         );
+    }
+
+    #[test]
+    fn shared_failure_text_cases() {
+        use crate::model::{infer_error_type, readable_comment, strip_ansi};
+        let dir = fixtures_dir();
+        let cases: Vec<serde_json::Value> = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("failure-text-cases.json")).unwrap(),
+        )
+        .unwrap();
+        for case in cases {
+            let input = case["input"].as_str().unwrap();
+            let stripped = strip_ansi(input);
+            assert_eq!(
+                stripped,
+                case["strip_ansi"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+            let inferred = infer_error_type(&stripped);
+            let expected_ty = case["infer_error_type"].as_str();
+            assert_eq!(inferred.as_deref(), expected_ty, "{}", case["name"]);
+            let comment = readable_comment(inferred.as_deref(), Some(&stripped), None);
+            assert_eq!(
+                comment,
+                case["comment"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn cap_text_utf8_bytes_and_emoji() {
+        use crate::model::{cap_text, RAW_TEXT_LIMIT};
+        let emoji = "😀";
+        assert_eq!(emoji.len(), 4);
+        let s = format!("{}{}", "a".repeat(RAW_TEXT_LIMIT - 2), emoji);
+        assert!(s.len() > RAW_TEXT_LIMIT);
+        let capped = cap_text(s, RAW_TEXT_LIMIT);
+        assert!(capped.ends_with("…[truncated]"));
+        let prefix = capped.trim_end_matches("\n…[truncated]");
+        assert!(prefix.is_char_boundary(prefix.len()));
     }
 
     #[test]

@@ -1,19 +1,33 @@
 /** Match `suitrun-cli` `RAW_TEXT_LIMIT` / `cap_raw_failure` / `readable_comment`. */
 export const RAW_TEXT_LIMIT = 64 * 1024
 
-const ANSI_RE = /\u001b\[[0-9;]*m/g
+/** CSI (`ESC [ … final`) and OSC (`ESC ] … BEL` / `ESC \`). */
+const ANSI_RE =
+  // eslint-disable-next-line no-control-regex
+  /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g
 
 export function stripAnsi(value: string): string {
   return value.replace(ANSI_RE, '')
 }
 
+/**
+ * Cap by UTF-8 byte length (Rust `String::len`), never splitting a code point
+ * or leaving a lone UTF-16 surrogate.
+ */
 export function capText(value: string, limit: number): string {
-  if (value.length <= limit) return value
+  const bytes = new TextEncoder().encode(value)
+  if (bytes.length <= limit) return value
   let end = limit
-  while (end > 0 && (value.charCodeAt(end) & 0xc0) === 0x80) {
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) {
     end -= 1
   }
-  return `${value.slice(0, end)}\n…[truncated]`
+  let sliced = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, end))
+  // Drop a trailing high surrogate if the decoder left one.
+  const last = sliced.charCodeAt(sliced.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) {
+    sliced = sliced.slice(0, -1)
+  }
+  return `${sliced}\n…[truncated]`
 }
 
 export function firstLine(value: string): string {
@@ -27,10 +41,21 @@ export function truncateChars(value: string, maxChars: number): string {
   return `${chars.slice(0, Math.max(0, maxChars - 1)).join('')}…`
 }
 
+/** Same rules as `suitrun-cli` `infer_error_type`. */
 export function inferErrorType(source: string): string | undefined {
-  const line = firstLine(stripAnsi(source))
-  const m = /^([A-Za-z][A-Za-z0-9_.$]*)\s*:/.exec(line)
-  return m?.[1]
+  const head = firstLine(stripAnsi(source)).split(':')[0]?.trim() ?? ''
+  if (!head || head.length > 100) return undefined
+  const ident = [...head].every(
+    (c) =>
+      (c >= 'A' && c <= 'Z') ||
+      (c >= 'a' && c <= 'z') ||
+      (c >= '0' && c <= '9') ||
+      c === '_' ||
+      c === '.',
+  )
+  const named =
+    head.endsWith('Error') || head.endsWith('Exception') || head === 'Error'
+  return ident && named ? head : undefined
 }
 
 export function readableComment(
@@ -88,7 +113,9 @@ export function buildRawFailure(input: {
   const stderr = blankToNone(stripAnsi(input.stderr ?? ''))
   const raw: RawFailureFields = {
     failure_type: failureType ?? null,
-    message: messages.length ? capText(messages.join('\n---\n'), RAW_TEXT_LIMIT) : null,
+    message: messages.length
+      ? capText(messages.join('\n---\n'), RAW_TEXT_LIMIT)
+      : null,
     stack: stacks.length ? capText(stacks.join('\n---\n'), RAW_TEXT_LIMIT) : null,
     stdout: stdout ? capText(stdout, RAW_TEXT_LIMIT) : null,
     stderr: stderr ? capText(stderr, RAW_TEXT_LIMIT) : null,

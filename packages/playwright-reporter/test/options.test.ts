@@ -29,7 +29,16 @@ describe('resolveOptions', () => {
     assert.equal(opts.runId, undefined)
   })
 
-  it('gives runId precedence over projectId', () => {
+  it('applies SUITRUN_RUN_ID and prefers it over SUITRUN_PROJECT_ID', () => {
+    const opts = resolveOptions(
+      { url: 'https://x', token: 't' },
+      { SUITRUN_RUN_ID: 'env-run', SUITRUN_PROJECT_ID: 'env-proj' },
+    )
+    assert.equal(opts.runId, 'env-run')
+    assert.equal(opts.projectId, undefined)
+  })
+
+  it('gives explicit runId precedence over projectId', () => {
     const opts = resolveOptions(
       { url: 'https://x', token: 't', runId: 'run-1', projectId: 'proj-1' },
       {},
@@ -38,7 +47,7 @@ describe('resolveOptions', () => {
     assert.equal(opts.projectId, undefined)
   })
 
-  it('clamps batchSize to 1..500 and rejects NaN/Infinity', () => {
+  it('clamps batchSize to 1..500; non-finite defaults to 10', () => {
     assert.equal(resolveOptions({ batchSize: 0 }, {}).batchSize, 1)
     assert.equal(resolveOptions({ batchSize: 9999 }, {}).batchSize, 500)
     assert.equal(resolveOptions({ batchSize: Number.NaN }, {}).batchSize, 10)
@@ -47,5 +56,24 @@ describe('resolveOptions', () => {
       10,
     )
     assert.equal(resolveOptions({ batchSize: 42 }, {}).batchSize, 42)
+  })
+
+  it('clamps timeouts away from (0,1) and above 2^31-1', () => {
+    assert.equal(resolveOptions({ requestTimeoutMs: 0.5 }, {}).requestTimeoutMs, 5000)
+    assert.equal(
+      resolveOptions({ requestTimeoutMs: 3_000_000_000 }, {}).requestTimeoutMs,
+      2_147_483_647,
+    )
+    assert.equal(resolveOptions({ flushIntervalMs: 0 }, {}).flushIntervalMs, 2000)
+  })
+
+  it('trims metadata and treats blank as undefined', () => {
+    const opts = resolveOptions(
+      { url: 'https://x', token: 't', env: '  ', commitSha: ' abc ', branch: '\t' },
+      {},
+    )
+    assert.equal(opts.env, undefined)
+    assert.equal(opts.commitSha, 'abc')
+    assert.equal(opts.branch, undefined)
   })
 })
