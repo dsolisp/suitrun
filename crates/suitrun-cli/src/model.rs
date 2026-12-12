@@ -99,7 +99,9 @@ pub fn blank_to_none(value: impl AsRef<str>) -> Option<String> {
     }
 }
 
-/// Strip CSI (`ESC [ … final`) and OSC (`ESC ] … BEL` / `ESC \`) sequences.
+/// Strip well-formed CSI (`ESC [ [0-?]* [ -/]* [@-~]`) and OSC
+/// (`ESC ] … BEL` / `ESC ] … ESC \`) sequences. Malformed or unterminated
+/// sequences are left as raw characters so later text is not eaten.
 pub fn strip_ansi(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = String::with_capacity(value.len());
@@ -108,32 +110,18 @@ pub fn strip_ansi(value: &str) -> String {
         if bytes[i] == 0x1b && i + 1 < bytes.len() {
             match bytes[i + 1] {
                 b'[' => {
-                    // CSI: ESC [ P… I… F  where F is 0x40..=0x7E
-                    i += 2;
-                    while i < bytes.len() {
-                        let b = bytes[i];
-                        i += 1;
-                        if (0x40..=0x7e).contains(&b) {
-                            break;
-                        }
+                    // CSI: ESC [ [0-?]* [ -/]* [@-~]
+                    if let Some(end) = match_csi(bytes, i + 2) {
+                        i = end;
+                        continue;
                     }
-                    continue;
                 }
                 b']' => {
-                    // OSC: ESC ] … BEL or ESC ]
-                    i += 2;
-                    while i < bytes.len() {
-                        if bytes[i] == 0x07 {
-                            i += 1;
-                            break;
-                        }
-                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
-                            i += 2;
-                            break;
-                        }
-                        i += 1;
+                    // OSC: ESC ] … BEL or ESC \
+                    if let Some(end) = match_osc(bytes, i + 2) {
+                        i = end;
+                        continue;
                     }
-                    continue;
                 }
                 _ => {}
             }
@@ -143,6 +131,41 @@ pub fn strip_ansi(value: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// Return index after a well-formed CSI starting at `start` (byte after `ESC [`).
+fn match_csi(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i < bytes.len() && (0x30..=0x3f).contains(&bytes[i]) {
+        i += 1;
+    }
+    while i < bytes.len() && (0x20..=0x2f).contains(&bytes[i]) {
+        i += 1;
+    }
+    if i < bytes.len() && (0x40..=0x7e).contains(&bytes[i]) {
+        Some(i + 1)
+    } else {
+        None
+    }
+}
+
+/// Return index after a well-formed OSC starting at `start` (byte after `ESC ]`).
+fn match_osc(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == 0x07 {
+            return Some(i + 1);
+        }
+        if bytes[i] == 0x1b {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                return Some(i + 2);
+            }
+            // ESC not starting ST — malformed / nested; do not consume.
+            return None;
+        }
+        i += 1;
+    }
+    None
 }
 
 pub fn cap_text(value: String, limit: usize) -> String {
@@ -222,7 +245,7 @@ pub fn infer_error_type(message: &str) -> Option<String> {
     let ident = head
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-    let named = head.ends_with("Error") || head.ends_with("Exception") || head == "Error";
+    let named = head.ends_with("Error") || head.ends_with("Exception");
     if ident && named {
         Some(head.to_string())
     } else {

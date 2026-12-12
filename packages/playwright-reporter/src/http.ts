@@ -9,8 +9,8 @@ export class SuitrunHttpError extends Error {
     super(message)
     this.name = 'SuitrunHttpError'
     this.status = status
-    this.headers = headers
     this.body = body
+    this.headers = headers
   }
 }
 
@@ -22,6 +22,9 @@ export type HttpClient = {
   ) => Promise<T>
   putJson: <T>(path: string, body: unknown) => Promise<T>
 }
+
+/** Cap for `Retry-After` / backoff waits (independent of per-request timeout). */
+export const MAX_RETRY_DELAY_MS = 60_000
 
 export function createHttpClient(opts: {
   baseUrl: string
@@ -62,7 +65,8 @@ export function createHttpClient(opts: {
         parsed,
       )
     }
-    return parsed as T
+    // Empty / 204 bodies are valid success — do not coerce to a throw site.
+    return (parsed === undefined ? ({} as T) : parsed) as T
   }
 
   return {
@@ -71,8 +75,14 @@ export function createHttpClient(opts: {
   }
 }
 
-/** Parse Retry-After (delta-seconds). Ignores HTTP-date form. */
-export function retryAfterMs(headers: Headers, capMs: number): number | undefined {
+/**
+ * Parse Retry-After (delta-seconds). Ignores HTTP-date form.
+ * Caps to `capMs` (callers pass `MAX_RETRY_DELAY_MS`).
+ */
+export function retryAfterMs(
+  headers: Headers,
+  capMs: number = MAX_RETRY_DELAY_MS,
+): number | undefined {
   const raw = headers.get('retry-after')
   if (!raw) return undefined
   const secs = Number(raw)

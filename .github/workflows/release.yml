@@ -1,5 +1,6 @@
 # Publish suitrun-cli (GitHub Release asset) and the multi-arch server image (GHCR).
 # Tag example: v0.1.0 → ghcr.io/<owner>/<repo>:0.1.0 (+ :latest for non-prerelease).
+# Image smoke must pass before the GitHub Release is published.
 name: release
 
 on:
@@ -10,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  linux:
+  build-cli:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,18 +25,14 @@ jobs:
         run: |
           cp target/release/suitrun-cli suitrun-cli-x86_64-unknown-linux-gnu
           chmod +x suitrun-cli-x86_64-unknown-linux-gnu
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          body: |
-            - `suitrun-cli-x86_64-unknown-linux-gnu` — HTTP client for the GitHub Action
-            - Server image: `ghcr.io/${{ github.repository }}` (see image job)
-          files: suitrun-cli-x86_64-unknown-linux-gnu
-          generate_release_notes: true
+          name: suitrun-cli-linux-amd64
+          path: suitrun-cli-x86_64-unknown-linux-gnu
+          if-no-files-found: error
 
   image:
     runs-on: ubuntu-latest
-    # Share the same tag push; fail the release visibly if the CLI job failed.
-    needs: [linux]
     permissions:
       contents: read
       packages: write
@@ -60,6 +57,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
           flavor: |
             latest=auto
+      # Smoke builds only read the GHA cache; the final push writes it once.
       - name: Build linux/amd64 for smoke
         uses: docker/build-push-action@v6
         with:
@@ -68,7 +66,6 @@ jobs:
           platforms: linux/amd64
           tags: suitrun:smoke-amd64
           cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: Smoke test linux/amd64
         run: bash scripts/docker-smoke.sh suitrun:smoke-amd64
       - name: Build linux/arm64 for smoke (QEMU)
@@ -79,7 +76,6 @@ jobs:
           platforms: linux/arm64
           tags: suitrun:smoke-arm64
           cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: Smoke test linux/arm64
         run: bash scripts/docker-smoke.sh suitrun:smoke-arm64
       - name: Push multi-arch image
@@ -92,3 +88,22 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [build-cli, image]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: suitrun-cli-linux-amd64
+      - name: Ensure executable bit
+        run: chmod +x suitrun-cli-x86_64-unknown-linux-gnu
+      - uses: softprops/action-gh-release@v2
+        with:
+          body: |
+            - `suitrun-cli-x86_64-unknown-linux-gnu` — HTTP client for the GitHub Action
+            - Server image: `ghcr.io/${{ github.repository }}` (see image job)
+          files: suitrun-cli-x86_64-unknown-linux-gnu
+          generate_release_notes: true

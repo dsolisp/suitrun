@@ -31,7 +31,7 @@ type JsonSpec = {
 
 /**
  * Build a raw Playwright Suite tree (root → project → file → describe → test)
- * WITHOUT pre-deduping or pre-normalizing titles/paths — `live-key.ts` owns that.
+ * WITHOUT pre-deduping, pre-trimming, or pre-normalizing — `live-key.ts` owns that.
  */
 export function suiteTreeFromJsonReport(
   report: { suites?: JsonSuite[] },
@@ -56,40 +56,37 @@ export function suiteTreeFromJsonReport(
   function walkEmit(
     suite: JsonSuite,
     inheritedFile: string | undefined,
-    /** Raw titles from JSON root → here (no dedupe). */
+    /** Raw titles from JSON root → here (no dedupe / no trim). */
     rawTitles: string[],
-    /** True once a file suite exists for this branch. */
     pastFile: boolean,
   ) {
-    // Keep original separators — live-key normalizes.
-    const fileRaw = suite.file?.trim() ? suite.file.trim() : inheritedFile
+    const fileRaw =
+      suite.file !== undefined && suite.file !== '' ? suite.file : inheritedFile
     const titles = [...rawTitles]
-    const suiteTitle = suite.title?.trim() ?? ''
-    if (suiteTitle) titles.push(suiteTitle)
+    if (suite.title) titles.push(suite.title)
 
     for (const spec of suite.specs ?? []) {
-      const specTitle = (spec.title ?? '').trim()
-      const specFile = spec.file?.trim() ? spec.file.trim() : fileRaw ?? ''
+      const specTitle = spec.title ?? ''
+      const specFile =
+        spec.file !== undefined && spec.file !== '' ? spec.file : fileRaw ?? ''
       for (const t of spec.tests ?? []) {
-        const projectName = (t.projectName ?? '').trim()
+        const projectName = t.projectName ?? ''
         if (!specTitle && !specFile && !projectName) continue
         const proj = projectSuite(projectName)
 
-        // File suite title = first raw title (often basename); location keeps raw path.
         const fileTitle = titles[0] ?? specFile
         const describeTitles = titles.slice(1)
-        let fileSuite = findFileSuite(proj, specFile, fileTitle, rootDir)
+        // location.file stays raw (relative, untrimmed, may contain `\`) so
+        // live-key's trim + relativize are genuinely exercised.
+        const locationFile = rawLocationFile(specFile, rootDir)
+        let fileSuite = findFileSuite(proj, locationFile, fileTitle)
         if (!fileSuite) {
           fileSuite = makeSuite(fileTitle, 'file', proj)
           ;(
             fileSuite as {
               location: { file: string; line: number; column: number }
             }
-          ).location = {
-            file: absKeepSep(specFile, rootDir),
-            line: 1,
-            column: 1,
-          }
+          ).location = { file: locationFile, line: 1, column: 1 }
           proj.suites.push(fileSuite)
         }
         let parent: Suite = fileSuite
@@ -104,11 +101,7 @@ export function suiteTreeFromJsonReport(
           parent = next
         }
         const caseTitle = specTitle || specFile
-        const testCase = makeTest(
-          caseTitle,
-          absKeepSep(specFile, rootDir),
-          parent,
-        )
+        const testCase = makeTest(caseTitle, locationFile, parent)
         parent.tests.push(testCase)
         for (const _ of t.results ?? []) {
           tests.push(testCase)
@@ -117,7 +110,6 @@ export function suiteTreeFromJsonReport(
     }
 
     for (const child of suite.suites ?? []) {
-      // Nested JSON suites after a file-bearing suite are describes.
       const childPastFile = pastFile || Boolean(fileRaw)
       walkEmit(child, fileRaw, titles, childPastFile)
     }
@@ -131,24 +123,22 @@ export function suiteTreeFromJsonReport(
 
 function findFileSuite(
   project: Suite,
-  relFile: string,
+  locationFile: string,
   fileTitle: string,
-  rootDir: string,
 ): Suite | undefined {
-  const want = absKeepSep(relFile, rootDir)
   return project.suites.find(
     (s) =>
       s.type === 'file' &&
       s.title === fileTitle &&
-      s.location?.file === want,
+      s.location?.file === locationFile,
   )
 }
 
-/** Resolve against rootDir; on Linux a `\` in `rel` stays in one path segment. */
-function absKeepSep(rel: string, rootDir: string): string {
+/** Keep relative paths raw (whitespace / `\`); only resolve already-absolute. */
+function rawLocationFile(rel: string, rootDir: string): string {
   if (!rel) return rootDir
   if (path.isAbsolute(rel)) return rel
-  return path.resolve(rootDir, rel)
+  return rel
 }
 
 export function makeSuite(

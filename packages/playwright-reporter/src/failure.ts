@@ -11,8 +11,8 @@ export function stripAnsi(value: string): string {
 }
 
 /**
- * Cap by UTF-8 byte length (Rust `String::len`), never splitting a code point
- * or leaving a lone UTF-16 surrogate.
+ * Cap by UTF-8 byte length (Rust `String::len`), never splitting a code point.
+ * Lone UTF-16 surrogates are scrubbed via `toWellFormed` at the call site.
  */
 export function capText(value: string, limit: number): string {
   const bytes = new TextEncoder().encode(value)
@@ -21,12 +21,9 @@ export function capText(value: string, limit: number): string {
   while (end > 0 && (bytes[end]! & 0xc0) === 0x80) {
     end -= 1
   }
-  let sliced = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, end))
-  // Drop a trailing high surrogate if the decoder left one.
-  const last = sliced.charCodeAt(sliced.length - 1)
-  if (last >= 0xd800 && last <= 0xdbff) {
-    sliced = sliced.slice(0, -1)
-  }
+  const sliced = new TextDecoder('utf-8', { fatal: false }).decode(
+    bytes.subarray(0, end),
+  )
   return `${sliced}\n…[truncated]`
 }
 
@@ -53,8 +50,7 @@ export function inferErrorType(source: string): string | undefined {
       c === '_' ||
       c === '.',
   )
-  const named =
-    head.endsWith('Error') || head.endsWith('Exception') || head === 'Error'
+  const named = head.endsWith('Error') || head.endsWith('Exception')
   return ident && named ? head : undefined
 }
 
@@ -80,7 +76,7 @@ export function readableComment(
   } else {
     text = firstLine(stripAnsi(stack ?? ''))
   }
-  return truncateChars(text.trim(), 500)
+  return truncateChars(text.trim(), 500).toWellFormed()
 }
 
 export type RawFailureFields = {
@@ -114,11 +110,13 @@ export function buildRawFailure(input: {
   const raw: RawFailureFields = {
     failure_type: failureType ?? null,
     message: messages.length
-      ? capText(messages.join('\n---\n'), RAW_TEXT_LIMIT)
+      ? wellFormedCap(messages.join('\n---\n'), RAW_TEXT_LIMIT)
       : null,
-    stack: stacks.length ? capText(stacks.join('\n---\n'), RAW_TEXT_LIMIT) : null,
-    stdout: stdout ? capText(stdout, RAW_TEXT_LIMIT) : null,
-    stderr: stderr ? capText(stderr, RAW_TEXT_LIMIT) : null,
+    stack: stacks.length
+      ? wellFormedCap(stacks.join('\n---\n'), RAW_TEXT_LIMIT)
+      : null,
+    stdout: stdout ? wellFormedCap(stdout, RAW_TEXT_LIMIT) : null,
+    stderr: stderr ? wellFormedCap(stderr, RAW_TEXT_LIMIT) : null,
   }
   if (
     !raw.failure_type &&
@@ -130,9 +128,13 @@ export function buildRawFailure(input: {
     return null
   }
   if (raw.failure_type) {
-    raw.failure_type = capText(raw.failure_type, 200)
+    raw.failure_type = wellFormedCap(raw.failure_type, 200)
   }
   return raw
+}
+
+function wellFormedCap(value: string, limit: number): string {
+  return capText(value.toWellFormed(), limit).toWellFormed()
 }
 
 function blankToNone(value: string): string | undefined {

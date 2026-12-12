@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { describe, it } from 'node:test'
 import type { FullConfig, Suite } from '@playwright/test/reporter'
+import { MAX_RETRY_DELAY_MS, retryAfterMs } from '../src/http.js'
 import SuitrunReporter from '../src/reporter.js'
 import { fakeResult, realisticTest } from './helpers.js'
 
@@ -59,7 +60,10 @@ function startServer(
         port: addr.port,
         records,
         close: () =>
-          new Promise((r, j) => server.close((err) => (err ? j(err) : r()))),
+          new Promise((r, j) => {
+            server.closeAllConnections?.()
+            server.close((err) => (err ? j(err) : r()))
+          }),
       })
     })
   })
@@ -82,6 +86,41 @@ function okBulk(unmatched: unknown[] = []) {
     },
   }
 }
+
+function captureWarn(): { lines: string[]; restore: () => void } {
+  const lines: string[] = []
+  const orig = console.warn
+  console.warn = (...args: unknown[]) => {
+    lines.push(args.map(String).join(' '))
+  }
+  return {
+    lines,
+    restore: () => {
+      console.warn = orig
+    },
+  }
+}
+
+describe('retryAfterMs', () => {
+  it('parses seconds, rejects NaN/negative, caps to max delay (R22)', () => {
+    assert.equal(
+      retryAfterMs(new Headers({ 'retry-after': '3' }), MAX_RETRY_DELAY_MS),
+      3000,
+    )
+    assert.equal(
+      retryAfterMs(new Headers({ 'retry-after': '9999' }), MAX_RETRY_DELAY_MS),
+      MAX_RETRY_DELAY_MS,
+    )
+    assert.equal(
+      retryAfterMs(new Headers({ 'retry-after': 'NaN' }), MAX_RETRY_DELAY_MS),
+      undefined,
+    )
+    assert.equal(
+      retryAfterMs(new Headers({ 'retry-after': '-1' }), MAX_RETRY_DELAY_MS),
+      undefined,
+    )
+  })
+})
 
 describe('SuitrunReporter', () => {
   it('streams batches with unique Idempotency-Keys and Bearer auth', async () => {
@@ -229,7 +268,7 @@ describe('SuitrunReporter', () => {
     }
   })
 
-  it('honors Retry-After seconds on 429 (capped to requestTimeoutMs)', async () => {
+  it('honors Retry-After seconds on 429 (capped to MAX_RETRY_DELAY_MS)', async () => {
     const sleeps: number[] = []
     let n = 0
     const server = await startServer((req) => {
@@ -253,16 +292,19 @@ describe('SuitrunReporter', () => {
           token: 't',
           runId: 'run-ra',
           batchSize: 1,
-          requestTimeoutMs: 2500,
         },
         {},
-        { sleep: async (ms) => { sleeps.push(ms) } },
+        {
+          sleep: async (ms) => {
+            sleeps.push(ms)
+          },
+        },
       )
       reporter.onBegin(config, emptySuite)
       reporter.onTestEnd(realisticTest(), fakeResult('passed'))
       await reporter.onEnd({ status: 'passed' } as never)
       assert.equal(n, 2)
-      assert.ok(sleeps.includes(2500), `expected capped sleep, got ${sleeps}`)
+      assert.ok(sleeps.includes(3000), `expected 3000ms sleep, got ${sleeps}`)
     } finally {
       await server.close()
     }
@@ -350,8 +392,8 @@ describe('SuitrunReporter', () => {
         reporter.onTestEnd(realisticTest({ title }), fakeResult('passed'))
         await new Promise((r) => setTimeout(r, 40))
       }
-      assert.ok(reporter._circuitOpenForTest)
       const after = hits
+      assert.ok(after >= 9, `expected ≥9 hits after 3 failed batches, got ${after}`)
       reporter.onTestEnd(realisticTest({ title: 'd' }), fakeResult('passed'))
       await new Promise((r) => setTimeout(r, 30))
       await reporter.onEnd({ status: 'passed' } as never)
@@ -362,8 +404,8 @@ describe('SuitrunReporter', () => {
   })
 
   it('resets consecutive failure count after a success (N22)', async () => {
-    // Per-batch: 3 attempts (withRetry) then next batch. Sequence:
-    // batch1: three 503 → failure counted; batch2: 200 → reset; batch3: three 503.
+    // F(3 hits) → S(1) → F(3) → F(3) → F(3) = 13 hits when reset works.
+    // Without reset the circuit opens after the 4th batch (10 hits) and drops the 5th.
     let n = 0
     const server = await startServer((req) => {
       if (!req.url?.includes('/results/bulk')) return { status: 404, json: {} }
@@ -384,13 +426,16 @@ describe('SuitrunReporter', () => {
         { sleep: async () => undefined },
       )
       reporter.onBegin(config, emptySuite)
-      for (const title of ['a', 'b', 'c']) {
+      for (const title of ['a', 'b', 'c', 'd', 'e']) {
         reporter.onTestEnd(realisticTest({ title }), fakeResult('passed'))
         await new Promise((r) => setTimeout(r, 50))
       }
       await reporter.onEnd({ status: 'passed' } as never)
-      assert.equal(reporter._circuitOpenForTest, false)
-      assert.ok(reporter._consecutiveFailuresForTest < 3)
+      assert.equal(
+        n,
+        13,
+        `expected 13 HTTP attempts with consecutive reset; got ${n}`,
+      )
     } finally {
       await server.close()
     }
@@ -443,11 +488,23 @@ describe('SuitrunReporter', () => {
     }
   })
 
-  it('unrefs flush timer and clears it on onEnd (N8/N9)', async () => {
+  it('unrefs flush timer and clearInterval on onEnd (N8/N9)', async () => {
     const server = await startServer((req) => {
       if (req.url?.includes('/results/bulk')) return okBulk()
       return { status: 404, json: {} }
     })
+    const cleared: unknown[] = []
+    const origClear = globalThis.clearInterval
+    const origSet = globalThis.setInterval
+    let created: ReturnType<typeof setInterval> | undefined
+    globalThis.setInterval = ((fn: () => void, ms?: number) => {
+      created = origSet(fn, ms)
+      return created
+    }) as typeof setInterval
+    globalThis.clearInterval = ((id: unknown) => {
+      cleared.push(id)
+      return origClear(id as NodeJS.Timeout)
+    }) as typeof clearInterval
     try {
       const reporter = new SuitrunReporter({
         url: `http://127.0.0.1:${server.port}`,
@@ -457,14 +514,18 @@ describe('SuitrunReporter', () => {
         flushIntervalMs: 50,
       })
       reporter.onBegin(config, emptySuite)
-      const timer = reporter._flushTimerForTest
-      assert.ok(timer)
-      assert.equal(timer!.hasRef(), false)
+      assert.ok(created)
+      assert.equal(created!.hasRef(), false)
       reporter.onTestEnd(realisticTest(), fakeResult('passed'))
       await new Promise((r) => setTimeout(r, 80))
       await reporter.onEnd({ status: 'passed' } as never)
-      assert.equal(reporter._flushTimerForTest, undefined)
+      assert.ok(
+        cleared.includes(created),
+        'onEnd must clearInterval the flush timer',
+      )
     } finally {
+      globalThis.clearInterval = origClear
+      globalThis.setInterval = origSet
       await server.close()
     }
   })
@@ -527,5 +588,101 @@ describe('SuitrunReporter', () => {
     const end = await reporter.onEnd({ status: 'passed' } as never)
     assert.deepEqual(end, {})
     assert.ok(Date.now() - started < 3000)
+  })
+
+  it('skips closeRun and strict when deadline drops results (R11)', async () => {
+    const server = await startServer(() => 'hang')
+    const warn = captureWarn()
+    try {
+      const reporter = new SuitrunReporter({
+        url: `http://127.0.0.1:${server.port}`,
+        token: 't',
+        projectId: 'proj-dead',
+        batchSize: 1,
+        closeRun: true,
+        strict: true,
+        requestTimeoutMs: 5000,
+        onEndDeadlineMs: 80,
+      })
+      reporter.onBegin(config, emptySuite)
+      reporter.onTestEnd(realisticTest(), fakeResult('passed'))
+      const end = await reporter.onEnd({ status: 'passed' } as never)
+      assert.deepEqual(end, {})
+      assert.ok(!server.records.some((r) => r.method === 'PUT'))
+      assert.ok(
+        warn.lines.some((l) => /deadline reached; \d+ result\(s\) dropped/.test(l)),
+        `missing dropped-count warning: ${warn.lines.join(' | ')}`,
+      )
+    } finally {
+      warn.restore()
+      await server.close()
+    }
+  })
+
+  it('skips closeRun and strict after a failed batch (incomplete flush)', async () => {
+    let closed = 0
+    const server = await startServer((req) => {
+      if (req.url?.includes('/projects/')) {
+        return { status: 200, json: { id: 'run-inc' } }
+      }
+      if (req.url?.includes('/results/bulk')) {
+        return { status: 500, json: { error: 'x' } }
+      }
+      if (req.method === 'PUT') {
+        closed += 1
+        return { status: 200, json: {} }
+      }
+      return { status: 404, json: {} }
+    })
+    try {
+      const reporter = new SuitrunReporter(
+        {
+          url: `http://127.0.0.1:${server.port}`,
+          token: 't',
+          projectId: 'proj-inc',
+          batchSize: 1,
+          closeRun: true,
+          strict: true,
+        },
+        {},
+        { sleep: async () => undefined },
+      )
+      reporter.onBegin(config, emptySuite)
+      reporter.onTestEnd(realisticTest(), fakeResult('passed'))
+      await new Promise((r) => setTimeout(r, 80))
+      const end = await reporter.onEnd({ status: 'passed' } as never)
+      assert.deepEqual(end, {})
+      assert.equal(closed, 0)
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('URL-encodes runId and projectId path segments', async () => {
+    const server = await startServer((req) => {
+      if (req.method === 'POST' && req.url?.includes('/projects/')) {
+        assert.ok(req.url.includes('/projects/proj%2Fwith%20space/runs'))
+        return { status: 200, json: { id: 'run/weird' } }
+      }
+      if (req.url?.includes('/results/bulk')) {
+        assert.ok(req.url.includes('/runs/run%2Fweird/results/bulk'))
+        return okBulk()
+      }
+      return { status: 404, json: {} }
+    })
+    try {
+      const reporter = new SuitrunReporter({
+        url: `http://127.0.0.1:${server.port}`,
+        token: 't',
+        projectId: 'proj/with space',
+        batchSize: 1,
+      })
+      reporter.onBegin(config, emptySuite)
+      reporter.onTestEnd(realisticTest(), fakeResult('passed'))
+      await reporter.onEnd({ status: 'passed' } as never)
+      assert.ok(server.records.some((r) => r.url.includes('/results/bulk')))
+    } finally {
+      await server.close()
+    }
   })
 })

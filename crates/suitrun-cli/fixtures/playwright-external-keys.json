@@ -7,5 +7,5 @@
   "flat.spec.ts",
   "webkit > tests/nested/win.spec.ts > handles windows paths & specials",
   "chromium > sub/dir/deep.spec.ts > deep path",
-  "chromium > tests/special.spec.ts > arrow > and \"quotes\" and \u65e5\u672c\u8a9e"
+  "chromium > tests/special.spec.ts > slashes/and \"quotes\" and \u65e5\u672c\u8a9e"
 ]

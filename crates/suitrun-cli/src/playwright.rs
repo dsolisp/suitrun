@@ -568,10 +568,17 @@ mod tests {
         assert_eq!(emoji.len(), 4);
         let s = format!("{}{}", "a".repeat(RAW_TEXT_LIMIT - 2), emoji);
         assert!(s.len() > RAW_TEXT_LIMIT);
-        let capped = cap_text(s, RAW_TEXT_LIMIT);
+        let capped = cap_text(s.clone(), RAW_TEXT_LIMIT);
         assert!(capped.ends_with("…[truncated]"));
+        assert_ne!(capped, s, "oversized input must truncate");
         let prefix = capped.trim_end_matches("\n…[truncated]");
         assert!(prefix.is_char_boundary(prefix.len()));
+        assert!(
+            prefix.len() <= RAW_TEXT_LIMIT,
+            "prefix UTF-8 bytes {} exceed limit {}",
+            prefix.len(),
+            RAW_TEXT_LIMIT
+        );
     }
 
     #[test]

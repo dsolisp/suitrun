@@ -78,27 +78,23 @@ export function resolveOptions(
     requestTimeoutMs: clampMs(options.requestTimeoutMs, 5000),
     strict: options.strict === true,
     closeRun: options.closeRun === true,
-    env: blankToUndef(options.env),
-    commitSha: blankToUndef(options.commitSha),
-    branch: blankToUndef(options.branch),
+    env: pick(options.env),
+    commitSha: pick(options.commitSha),
+    branch: pick(options.branch),
     flushIntervalMs: clampMs(options.flushIntervalMs, 2000),
     onEndDeadlineMs: clampMs(options.onEndDeadlineMs, 15_000),
   }
 }
 
+/** Trim; empty / whitespace-only → undefined. Optional env fallback. */
 function pick(
   option: string | undefined,
-  envValue: string | undefined,
+  envValue?: string | undefined,
 ): string | undefined {
   const fromOpt = option?.trim()
   if (fromOpt) return fromOpt
   const fromEnv = envValue?.trim()
   return fromEnv || undefined
-}
-
-function blankToUndef(value: string | undefined): string | undefined {
-  const t = value?.trim()
-  return t ? t : undefined
 }
 
 function stripTrailingSlashes(url: string): string {

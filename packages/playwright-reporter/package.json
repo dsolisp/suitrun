@@ -26,6 +26,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.49.0",
+    "@suitrun/api-client": "*",
     "@types/node": "^22.10.0",
     "tsx": "^4.19.2"
   }

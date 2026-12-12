@@ -33,5 +33,40 @@
     "strip_ansi": "TimeoutError: locator.click: Timeout 30000ms exceeded",
     "infer_error_type": "TimeoutError",
     "comment": "TimeoutError: locator.click: Timeout 30000ms exceeded"
+  },
+  {
+    "name": "exception-suffix",
+    "input": "ValueException: bad value",
+    "strip_ansi": "ValueException: bad value",
+    "infer_error_type": "ValueException",
+    "comment": "ValueException: bad value"
+  },
+  {
+    "name": "infer-head-exactly-100",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x",
+    "strip_ansi": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x",
+    "infer_error_type": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError",
+    "comment": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x"
+  },
+  {
+    "name": "infer-head-101-rejected",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x",
+    "strip_ansi": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x",
+    "infer_error_type": null,
+    "comment": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x"
+  },
+  {
+    "name": "malformed-csi-newline",
+    "input": "\u001b[\nError: x",
+    "strip_ansi": "\u001b[\nError: x",
+    "infer_error_type": null,
+    "comment": "\u001b["
+  },
+  {
+    "name": "unterminated-osc",
+    "input": "\u001b]8;;https://example.comError: link",
+    "strip_ansi": "\u001b]8;;https://example.comError: link",
+    "infer_error_type": null,
+    "comment": "\u001b]8;;https://example.comError: link"
   }
 ]
