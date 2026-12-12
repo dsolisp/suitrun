@@ -44,10 +44,11 @@ describe('failure-text parity with suitrun-cli', () => {
     assert.ok(Buffer.byteLength(prefix, 'utf8') <= RAW_TEXT_LIMIT)
   })
 
-  it('scrubs lone surrogates via toWellFormed in comment and raw_failure', () => {
+  it('replaces lone surrogates in comment via toWellFormed', () => {
     const lone = 'boom \ud83d truncated'
     const comment = readableComment(undefined, lone, undefined)
     assert.equal(comment, lone.toWellFormed())
     assert.ok(!comment.includes('\ud83d'))
+    assert.ok(comment.includes('\ufffd') || comment === lone.toWellFormed())
   })
 })

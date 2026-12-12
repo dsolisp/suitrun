@@ -38,9 +38,12 @@ export function truncateChars(value: string, maxChars: number): string {
   return `${chars.slice(0, Math.max(0, maxChars - 1)).join('')}…`
 }
 
-/** Same rules as `suitrun-cli` `infer_error_type`. */
+/**
+ * Same rules as `suitrun-cli` `infer_error_type`.
+ * Caller must pass already-stripped text (ANSI is stripped once at ingest).
+ */
 export function inferErrorType(source: string): string | undefined {
-  const head = firstLine(stripAnsi(source)).split(':')[0]?.trim() ?? ''
+  const head = firstLine(source).split(':')[0]?.trim() ?? ''
   if (!head || head.length > 100) return undefined
   const ident = [...head].every(
     (c) =>
@@ -54,12 +57,15 @@ export function inferErrorType(source: string): string | undefined {
   return ident && named ? head : undefined
 }
 
+/**
+ * Short comment. Inputs should already be ANSI-stripped (once at ingest).
+ */
 export function readableComment(
   failureType: string | undefined,
   message: string | undefined,
   stack: string | undefined,
 ): string {
-  const msg = message ? firstLine(stripAnsi(message)) : ''
+  const msg = message ? firstLine(message) : ''
   const ty = failureType?.trim() || undefined
   const cleanMsg = msg || undefined
   let text: string
@@ -74,13 +80,14 @@ export function readableComment(
   } else if (ty) {
     text = ty
   } else {
-    text = firstLine(stripAnsi(stack ?? ''))
+    text = firstLine(stack ?? '')
   }
   return truncateChars(text.trim(), 500).toWellFormed()
 }
 
+/** Wire-format raw_failure (`type` matches OpenAPI / serde rename). */
 export type RawFailureFields = {
-  failure_type?: string | null
+  type?: string | null
   message?: string | null
   stack?: string | null
   stdout?: string | null
@@ -96,6 +103,7 @@ export function buildRawFailure(input: {
   const stacks: string[] = []
   let failureType: string | undefined
   for (const error of input.errors) {
+    // Strip ANSI once here — never again in infer / comment / cap.
     const message = stripAnsi(error.message ?? '').trim()
     const stack = stripAnsi(error.stack ?? '').trim()
     if (!message && !stack) continue
@@ -108,7 +116,7 @@ export function buildRawFailure(input: {
   const stdout = blankToNone(stripAnsi(input.stdout ?? ''))
   const stderr = blankToNone(stripAnsi(input.stderr ?? ''))
   const raw: RawFailureFields = {
-    failure_type: failureType ?? null,
+    type: failureType ?? null,
     message: messages.length
       ? wellFormedCap(messages.join('\n---\n'), RAW_TEXT_LIMIT)
       : null,
@@ -118,23 +126,14 @@ export function buildRawFailure(input: {
     stdout: stdout ? wellFormedCap(stdout, RAW_TEXT_LIMIT) : null,
     stderr: stderr ? wellFormedCap(stderr, RAW_TEXT_LIMIT) : null,
   }
-  if (
-    !raw.failure_type &&
-    !raw.message &&
-    !raw.stack &&
-    !raw.stdout &&
-    !raw.stderr
-  ) {
+  if (!raw.type && !raw.message && !raw.stack && !raw.stdout && !raw.stderr) {
     return null
-  }
-  if (raw.failure_type) {
-    raw.failure_type = wellFormedCap(raw.failure_type, 200)
   }
   return raw
 }
 
 function wellFormedCap(value: string, limit: number): string {
-  return capText(value.toWellFormed(), limit).toWellFormed()
+  return capText(value.toWellFormed(), limit)
 }
 
 function blankToNone(value: string): string | undefined {

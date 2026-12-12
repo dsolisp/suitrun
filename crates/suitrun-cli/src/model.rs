@@ -67,27 +67,16 @@ impl ParsedCase {
 }
 
 /// Cap raw failure text fields before they leave the CLI.
+/// ANSI is stripped once at ingest; do not strip again here.
 pub fn cap_raw_failure(raw: &mut RawFailure) {
-    raw.failure_type = raw
-        .failure_type
-        .take()
-        .map(|s| cap_text(strip_ansi(&s), 200));
+    raw.failure_type = raw.failure_type.take().map(|s| cap_text(s, 200));
     raw.message = raw
         .message
         .take()
-        .map(|s| cap_text(strip_ansi(&s), RAW_TEXT_LIMIT));
-    raw.stack = raw
-        .stack
-        .take()
-        .map(|s| cap_text(strip_ansi(&s), RAW_TEXT_LIMIT));
-    raw.stdout = raw
-        .stdout
-        .take()
-        .map(|s| cap_text(strip_ansi(&s), RAW_TEXT_LIMIT));
-    raw.stderr = raw
-        .stderr
-        .take()
-        .map(|s| cap_text(strip_ansi(&s), RAW_TEXT_LIMIT));
+        .map(|s| cap_text(s, RAW_TEXT_LIMIT));
+    raw.stack = raw.stack.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
+    raw.stdout = raw.stdout.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
+    raw.stderr = raw.stderr.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
 }
 
 pub fn blank_to_none(value: impl AsRef<str>) -> Option<String> {
@@ -196,17 +185,13 @@ pub fn truncate_chars(value: &str, max_chars: usize) -> String {
 }
 
 /// Short comment. The stack and logs stay in `raw_failure`.
+/// Inputs should already be ANSI-stripped once at ingest.
 pub fn readable_comment(
     failure_type: Option<&str>,
     message: Option<&str>,
     stack: Option<&str>,
 ) -> String {
-    let message_owned = message.map(strip_ansi);
-    let stack_owned = stack.map(strip_ansi);
-    let message = message_owned
-        .as_deref()
-        .map(first_line)
-        .filter(|s| !s.is_empty());
+    let message = message.map(first_line).filter(|s| !s.is_empty());
     let failure_type = failure_type.map(str::trim).filter(|s| !s.is_empty());
     let text = match (failure_type, message) {
         (Some(ty), Some(message)) => {
@@ -219,7 +204,7 @@ pub fn readable_comment(
         }
         (None, Some(message)) => message.to_string(),
         (Some(ty), None) => ty.to_string(),
-        (None, None) => first_line(stack_owned.as_deref().unwrap_or("")).to_string(),
+        (None, None) => first_line(stack.unwrap_or("")).to_string(),
     };
     truncate_chars(text.trim(), 500)
 }

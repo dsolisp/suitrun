@@ -46,13 +46,13 @@ describe('failure parity', () => {
       stdout: 'out',
       stderr: 'err',
     })
-    assert.equal(raw?.failure_type, 'Error')
+    assert.equal(raw?.type, 'Error')
     assert.equal(raw?.message, 'Error: boom')
     assert.ok(raw?.stack?.includes('at x.ts:1'))
     assert.equal(raw?.stdout, 'out')
     assert.equal(raw?.stderr, 'err')
     assert.equal(
-      readableComment(raw?.failure_type ?? undefined, raw?.message ?? undefined, undefined),
+      readableComment(raw?.type ?? undefined, raw?.message ?? undefined, undefined),
       'Error: boom',
     )
   })

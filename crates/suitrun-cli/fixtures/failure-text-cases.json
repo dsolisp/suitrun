@@ -68,5 +68,19 @@
     "strip_ansi": "\u001b]8;;https://example.comError: link",
     "infer_error_type": null,
     "comment": "\u001b]8;;https://example.comError: link"
+  },
+  {
+    "name": "csi-inside-unterminated-osc",
+    "input": "\u001b]8;;u\u001b[31m\u0007Error: z",
+    "strip_ansi": "\u001b]8;;u\u0007Error: z",
+    "infer_error_type": null,
+    "comment": "\u001b]8;;u\u0007Error: z"
+  },
+  {
+    "name": "esc-inside-osc-aborts",
+    "input": "\u001b]0;hi\u001bXmore\u0007left",
+    "strip_ansi": "\u001b]0;hi\u001bXmore\u0007left",
+    "infer_error_type": null,
+    "comment": "\u001b]0;hi\u001bXmore\u0007left"
   }
 ]

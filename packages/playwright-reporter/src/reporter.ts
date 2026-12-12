@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import type { components } from '@suitrun/api-client'
 import type {
   FullConfig,
   FullResult,
@@ -8,7 +7,11 @@ import type {
   TestCase,
   TestResult,
 } from '@playwright/test/reporter'
-import { buildRawFailure, readableComment } from './failure.js'
+import {
+  buildRawFailure,
+  readableComment,
+  type RawFailureFields,
+} from './failure.js'
 import {
   createHttpClient,
   MAX_RETRY_DELAY_MS,
@@ -24,14 +27,33 @@ import {
 } from './options.js'
 import { durationMs, mapStatus, retryToAttempt } from './status.js'
 
-/** OpenAPI bulk row — type-only import; zero runtime `@suitrun/api-client`. */
-export type BulkItem = components['schemas']['BulkResultItem']
-type Unmatched = components['schemas']['UnmatchedItem']
+/** Self-contained bulk row (wire-compatible with OpenAPI BulkResultItem). */
+export type BulkItem = {
+  case_external_key?: string | null
+  case_title?: string | null
+  status: string
+  comment?: string
+  elapsed_ms?: number | null
+  attempt?: number | null
+  env?: string | null
+  commit_sha?: string | null
+  branch?: string | null
+  error_signature?: string | null
+  test_id?: string | null
+  raw_failure?: RawFailureFields | null
+}
+
+/** Self-contained unmatched row (wire-compatible with OpenAPI UnmatchedItem). */
+export type Unmatched = {
+  index: number
+  key?: string | null
+  reason: string
+}
 
 const MAX_RETRIES = 2
 const CIRCUIT_FAILURES = 3
 /** Trip the circuit even if consecutive resets, so a flaky server cannot drag forever. */
-const TOTAL_FAILURE_CAP = 20
+export const TOTAL_FAILURE_CAP = 20
 
 /** Injectable for tests (backoff / deadline). */
 export type ReporterDeps = {
@@ -72,6 +94,7 @@ export default class SuitrunReporter implements Reporter {
   private flushTimer: NodeJS.Timeout | undefined
   private incompleteFlush = false
   private droppedResults = 0
+  private inFlightCount = 0
 
   constructor(
     options: SuitrunReporterOptions = {},
@@ -129,13 +152,13 @@ export default class SuitrunReporter implements Reporter {
     const comment =
       status === 'failed'
         ? readableComment(
-            raw?.failure_type ?? undefined,
+            raw?.type ?? undefined,
             raw?.message ?? undefined,
             raw?.stack ?? undefined,
           )
         : ''
     this.queue.push({
-      case_external_key: externalKeyForTest(test, this.rootDir),
+      case_external_key: externalKeyForTest(test, this.rootDir).toWellFormed(),
       case_title: parts.title.toWellFormed(),
       status,
       comment,
@@ -164,18 +187,17 @@ export default class SuitrunReporter implements Reporter {
         this.options.onEndDeadlineMs,
       )
       if (!finished) {
-        const leftover = this.queue.splice(0, this.queue.length).length
-        this.droppedResults += leftover
+        const droppedNow = this.queue.length + this.inFlightCount
+        this.droppedResults += this.queue.splice(0, this.queue.length).length
         this.incompleteFlush = true
         console.warn(
-          `@suitrun/playwright-reporter: onEnd deadline reached; ${this.droppedResults} result(s) dropped`,
+          `@suitrun/playwright-reporter: onEnd deadline reached; ${droppedNow} result(s) dropped`,
         )
       }
       if (
         this.options.closeRun &&
         this.createdRun &&
         this.runId &&
-        this.client &&
         !this.incompleteFlush
       ) {
         await this.safe(async () => {
@@ -196,7 +218,6 @@ export default class SuitrunReporter implements Reporter {
       }
     }
 
-    // strict only when every batch completed; incomplete unmatched list is not decisive.
     if (
       this.options.strict &&
       this.unmatched.length > 0 &&
@@ -215,7 +236,12 @@ export default class SuitrunReporter implements Reporter {
     }
     const batch = this.queue.splice(0, this.queue.length)
     if (batch.length === 0) return
-    this.flushChain = this.flushChain.then(() => this.flush(batch))
+    this.inFlightCount += batch.length
+    this.flushChain = this.flushChain.then(() =>
+      this.flush(batch).finally(() => {
+        this.inFlightCount -= batch.length
+      }),
+    )
   }
 
   private async ensureRun(): Promise<void> {
@@ -224,11 +250,14 @@ export default class SuitrunReporter implements Reporter {
     }
     await this.safe(async () => {
       const run = await this.withRetry(() =>
-        this.client!.postJson<{ id: string }>(
+        this.client!.postJson<{ id?: unknown }>(
           `/api/v1/projects/${encodeURIComponent(this.options.projectId!)}/runs`,
           { name: `playwright-${this.now()}`, include_all: true },
         ),
       )
+      if (typeof run?.id !== 'string' || run.id.length === 0) {
+        throw new Error('createRun response missing id')
+      }
       this.runId = run.id
       this.createdRun = true
     }, 0)
@@ -236,14 +265,12 @@ export default class SuitrunReporter implements Reporter {
 
   private async flush(batch: BulkItem[]): Promise<void> {
     if (!this.client || this.circuitOpen) {
-      this.droppedResults += batch.length
-      this.incompleteFlush = true
+      this.dropBatch(batch.length)
       return
     }
     await this.ensureRun()
     if (!this.runId || this.circuitOpen) {
-      this.droppedResults += batch.length
-      this.incompleteFlush = true
+      this.dropBatch(batch.length)
       return
     }
 
@@ -261,6 +288,11 @@ export default class SuitrunReporter implements Reporter {
         this.unmatched.push(...res.unmatched)
       }
     }, batch.length)
+  }
+
+  private dropBatch(n: number): void {
+    this.droppedResults += n
+    this.incompleteFlush = true
   }
 
   /** Retry transient errors with the same Idempotency-Key; never retry 4xx. */
@@ -359,7 +391,10 @@ function defaultSleep(ms: number): Promise<void> {
 }
 
 /** Wall-clock deadline — not the injectable backoff sleep (tests stub that). */
-async function withDeadline(promise: Promise<void>, ms: number): Promise<boolean> {
+export async function withDeadline(
+  promise: Promise<void>,
+  ms: number,
+): Promise<boolean> {
   let settled = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const guarded = promise.then(

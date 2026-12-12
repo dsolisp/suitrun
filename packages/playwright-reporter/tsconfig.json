@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    // ES2024.String provides String.prototype.toWellFormed() typings.
     "lib": ["ES2022", "ES2024.String"],
     "module": "ESNext",
     "moduleResolution": "bundler",

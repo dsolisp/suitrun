@@ -1,4 +1,4 @@
-/** Minimal Suitrun HTTP helper — no runtime dependency on `@suitrun/api-client`. */
+/** Minimal Suitrun HTTP helper (standalone; no shared client package at runtime). */
 
 export class SuitrunHttpError extends Error {
   status: number
@@ -9,8 +9,8 @@ export class SuitrunHttpError extends Error {
     super(message)
     this.name = 'SuitrunHttpError'
     this.status = status
-    this.body = body
     this.headers = headers
+    this.body = body
   }
 }
 
@@ -75,14 +75,8 @@ export function createHttpClient(opts: {
   }
 }
 
-/**
- * Parse Retry-After (delta-seconds). Ignores HTTP-date form.
- * Caps to `capMs` (callers pass `MAX_RETRY_DELAY_MS`).
- */
-export function retryAfterMs(
-  headers: Headers,
-  capMs: number = MAX_RETRY_DELAY_MS,
-): number | undefined {
+/** Parse Retry-After (delta-seconds). Ignores HTTP-date form. Caps to `capMs`. */
+export function retryAfterMs(headers: Headers, capMs: number): number | undefined {
   const raw = headers.get('retry-after')
   if (!raw) return undefined
   const secs = Number(raw)

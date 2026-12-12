@@ -214,10 +214,11 @@ fn finish_cases(open: &OpenCase) -> Vec<ParsedCase> {
     };
     let mut out = Vec::new();
     for (i, part) in open.priors.iter().enumerate() {
+        use crate::model::strip_ansi;
         let mut raw = RawFailure {
-            failure_type: part.failure_type.clone(),
-            message: part.message.clone(),
-            stack: blank_to_none(&part.stack),
+            failure_type: part.failure_type.as_ref().map(|s| strip_ansi(s)),
+            message: part.message.as_ref().map(|s| strip_ansi(s)),
+            stack: blank_to_none(strip_ansi(&part.stack)),
             stdout: None,
             stderr: None,
         };
@@ -294,26 +295,31 @@ fn finish_case(open: &OpenCase) -> Option<ParsedCase> {
 }
 
 fn raw_failure(open: &OpenCase) -> Option<RawFailure> {
+    use crate::model::strip_ansi;
     let mut parts = open.parts.clone();
     if let Some(current) = &open.current {
         parts.push(current.clone());
     }
-    let failure_type = parts.iter().find_map(|part| part.failure_type.clone());
+    let failure_type = parts
+        .iter()
+        .find_map(|part| part.failure_type.clone())
+        .map(|s| strip_ansi(&s));
     let messages: Vec<String> = parts
         .iter()
-        .filter_map(|part| part.message.clone())
+        .filter_map(|part| part.message.as_ref().map(|m| strip_ansi(m)))
+        .filter(|m| !m.trim().is_empty())
         .collect();
     let stacks: Vec<String> = parts
         .iter()
-        .map(|part| part.stack.clone())
+        .map(|part| strip_ansi(&part.stack))
         .filter(|stack| !stack.trim().is_empty())
         .collect();
     let raw = RawFailure {
         failure_type,
         message: join_parts(&messages),
         stack: join_parts(&stacks),
-        stdout: blank_to_none(&open.stdout),
-        stderr: blank_to_none(&open.stderr),
+        stdout: blank_to_none(strip_ansi(&open.stdout)),
+        stderr: blank_to_none(strip_ansi(&open.stderr)),
     };
     if raw.is_empty() {
         None

@@ -104,11 +104,11 @@
       "specs": [],
       "suites": [
         {
-          "title": "special.spec.ts",
+          "title": "  special.spec.ts  ",
           "file": "tests/special.spec.ts",
           "specs": [
             {
-              "title": "slashes/and \"quotes\" and 日本語",
+              "title": "  slashes/and \"quotes\" and 日本語  ",
               "tests": [
                 {
                   "projectName": "chromium",

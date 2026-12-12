@@ -525,8 +525,9 @@ mod tests {
         assert_eq!(strip_ansi("\u{1b}[31mError\u{1b}[0m: boom"), "Error: boom");
         assert_eq!(strip_ansi("\u{1b}[2KError: timed out"), "Error: timed out");
         assert_eq!(strip_ansi("\u{1b}]0;title\u{7}Error: boom"), "Error: boom");
+        let stripped = strip_ansi("\u{1b}[31mError: boom\u{1b}[0m");
         assert_eq!(
-            readable_comment(Some("Error"), Some("\u{1b}[31mError: boom\u{1b}[0m"), None),
+            readable_comment(Some("Error"), Some(&stripped), None),
             "Error: boom"
         );
     }
@@ -572,13 +573,10 @@ mod tests {
         assert!(capped.ends_with("…[truncated]"));
         assert_ne!(capped, s, "oversized input must truncate");
         let prefix = capped.trim_end_matches("\n…[truncated]");
-        assert!(prefix.is_char_boundary(prefix.len()));
-        assert!(
-            prefix.len() <= RAW_TEXT_LIMIT,
-            "prefix UTF-8 bytes {} exceed limit {}",
-            prefix.len(),
-            RAW_TEXT_LIMIT
-        );
+        // Input was (LIMIT-2) ASCII + 4-byte emoji; truncation drops the emoji.
+        assert_eq!(prefix.len(), RAW_TEXT_LIMIT - 2);
+        assert!(prefix.len() <= RAW_TEXT_LIMIT);
+        assert!(!prefix.contains('😀'));
     }
 
     #[test]
