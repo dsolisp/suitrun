@@ -20,7 +20,7 @@ pub const SEMANTIC_MIN_SIM: f64 = 0.35;
 /// Max `diff_summary` characters kept after trim (excess is truncated).
 pub const DIFF_SUMMARY_MAX_CHARS: usize = 2_000;
 /// HNSW candidate pool size for the semantic distance query.
-const SEMANTIC_CANDIDATE_LIMIT: i64 = 100;
+pub(crate) const SEMANTIC_CANDIDATE_LIMIT: i64 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -122,24 +122,31 @@ fn recall_against(failed: &[CaseRef], recommended: &HashSet<Uuid>) -> Recall {
     }
 }
 
+/// Session GUCs for project-filtered HNSW (pgvector ≥0.8; CI/compose pin 0.8.7).
+pub(crate) async fn apply_hnsw_settings(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SET LOCAL hnsw.iterative_scan = relaxed_order")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(&format!(
+        "SET LOCAL hnsw.ef_search = {SEMANTIC_CANDIDATE_LIMIT}"
+    ))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Project-scoped HNSW neighbors. Uses `iterative_scan` + raised `ef_search` so a
 /// `WHERE project_id = …` filter applied after the index scan still fills `LIMIT`
 /// in multi-project databases (pgvector default `ef_search=40` is global).
-/// Requires pgvector ≥0.8 (CI / compose pin 0.8.7).
 pub(crate) async fn nearest_case_distances(
     pool: &sqlx::PgPool,
     project_id: Uuid,
     query_vec: pgvector::Vector,
 ) -> Result<Vec<(Uuid, f64)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL hnsw.iterative_scan = relaxed_order")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(&format!(
-        "SET LOCAL hnsw.ef_search = {SEMANTIC_CANDIDATE_LIMIT}"
-    ))
-    .execute(&mut *tx)
-    .await?;
+    apply_hnsw_settings(&mut tx).await?;
     let rows = sqlx::query_as::<_, (Uuid, f64)>(
         r#"
         SELECT c.id, (c.embedding <=> $1)::float8 AS distance

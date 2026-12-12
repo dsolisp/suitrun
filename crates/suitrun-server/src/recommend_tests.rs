@@ -11,7 +11,7 @@ use pgvector::Vector;
 use crate::config::AiConfig;
 use crate::embeddings;
 use crate::jobs::{self, WorkerClients};
-use crate::recommend::nearest_case_distances;
+use crate::recommend::{self, nearest_case_distances};
 use crate::state;
 use crate::test_support::{
     auth, boot, mcp_post, mock_embedding_vector, mock_openai, seed_failed_run, send,
@@ -682,7 +682,6 @@ db_test!(recommend_ai_on_embed_error_degrades, |pool, dir| {
 });
 
 db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
-    embeddings::set_backfill_batch_for_tests(embeddings::CASE_BACKFILL_BATCH);
     let suggestion = json!({
         "label": "product_bug",
         "confidence": 0.9,
@@ -982,8 +981,8 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
         "running continuation must block a new head"
     );
 
-    // Handler continuation across >1 batch (small test batch size).
-    embeddings::set_backfill_batch_for_tests(1);
+    // Handler continuation across >1 batch (batch size via WorkerClients).
+    clients.case_backfill_batch = 1;
     sqlx::query(
         "UPDATE cases SET embedding = NULL, embedding_failed_at = NULL WHERE project_id = $1",
     )
@@ -1014,7 +1013,7 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
             }
         }
     }
-    embeddings::set_backfill_batch_for_tests(embeddings::CASE_BACKFILL_BATCH);
+    clients.case_backfill_batch = embeddings::CASE_BACKFILL_BATCH;
     let filled: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM cases WHERE project_id = $1 AND embedding IS NOT NULL",
     )
@@ -1038,6 +1037,169 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
         passes >= 2,
         "full batches must enqueue follow-up jobs: done={passes}"
     );
+
+    // Pending base job: two edits collapse — exactly one pending, no :refresh (K2).
+    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    jobs::enqueue_case_embed(&pool, &ai, case_id).await.unwrap();
+    jobs::enqueue_case_embed(&pool, &ai, case_id).await.unwrap();
+    let pending_base: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_queue \
+         WHERE kind = 'case_embed' AND status = 'pending' \
+           AND dedupe_key = $1",
+    )
+    .bind(format!("case_embed:{case_id}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let refresh_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_queue \
+         WHERE kind = 'case_embed' AND dedupe_key = $1",
+    )
+    .bind(format!("case_embed:{case_id}:refresh"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pending_base, 1, "pending edits must collapse to one job");
+    assert_eq!(refresh_rows, 0, "pending base must not create :refresh");
+
+    // Running base + locked row: enqueue serializes via FOR UPDATE and inserts :refresh.
+    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let running_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO job_queue (kind, payload, dedupe_key, status, locked_at)
+        VALUES ('case_embed', $1, $2, 'running', now())
+        RETURNING id
+        "#,
+    )
+    .bind(json!({ "case_id": case_id }))
+    .bind(format!("case_embed:{case_id}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut hold_job = pool.begin().await.unwrap();
+    let _: String = sqlx::query_scalar("SELECT status FROM job_queue WHERE id = $1 FOR UPDATE")
+        .bind(running_id)
+        .fetch_one(&mut *hold_job)
+        .await
+        .unwrap();
+    let pool_r = pool.clone();
+    let ai_r = ai.clone();
+    let refresh_enqueue =
+        tokio::spawn(async move { jobs::enqueue_case_embed(&pool_r, &ai_r, case_id).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !refresh_enqueue.is_finished(),
+        "enqueue must block on FOR UPDATE of the running base job"
+    );
+    hold_job.commit().await.unwrap();
+    refresh_enqueue.await.unwrap().unwrap();
+    let refresh_ok: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_queue \
+         WHERE kind = 'case_embed' AND dedupe_key = $1 AND status = 'pending'",
+    )
+    .bind(format!("case_embed:{case_id}:refresh"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refresh_ok, 1, "running base must queue :refresh after lock");
+
+    // Backfill terminates when every embed fails (batch < case count).
+    clients.case_backfill_batch = 2;
+    let bad_ai_chain = AiConfig {
+        enabled: true,
+        base_url: "http://127.0.0.1:1/v1".into(),
+        timeout: Duration::from_secs(1),
+        model: "fixture".into(),
+        embedding_model: "nomic-embed-text".into(),
+        ..AiConfig::default()
+    };
+    clients.ai = bad_ai_chain.clone();
+    sqlx::query(
+        "UPDATE cases SET embedding = NULL, embedding_failed_at = NULL WHERE project_id = $1",
+    )
+    .bind(pid)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Ensure ≥3 cases so one full batch (2) leaves remainder.
+    let case_n: i64 = sqlx::query_scalar("SELECT count(*) FROM cases WHERE project_id = $1")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(case_n >= 2, "need multiple cases for fail-chain test");
+    if case_n < 3 {
+        let (st, _) = send(
+            &app,
+            auth(
+                "POST",
+                &format!("/projects/{pid}/cases"),
+                &token,
+                Some(&format!(
+                    r#"{{"folder_id":"{folder}","title":"fail-chain third"}}"#
+                )),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        sqlx::query(
+            "UPDATE cases SET embedding = NULL, embedding_failed_at = NULL WHERE project_id = $1",
+        )
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(jobs::enqueue_case_embed_backfill(&pool, &bad_ai_chain, pid)
+        .await
+        .unwrap()
+        .is_some());
+    for _ in 0..30 {
+        if jobs::run_once_for_tests(&pool, &clients).await == 0 {
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM job_queue \
+                 WHERE kind = 'case_embed_backfill' AND status = 'pending'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if pending == 0 {
+                break;
+            }
+        }
+    }
+    let pending_bf: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_queue \
+         WHERE kind = 'case_embed_backfill' AND status = 'pending'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pending_bf, 0, "failing backfill chain must terminate");
+    let unmarked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cases \
+         WHERE project_id = $1 AND embedding IS NULL AND embedding_failed_at IS NULL",
+    )
+    .bind(pid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        unmarked, 0,
+        "every failed case must set embedding_failed_at"
+    );
+    clients.case_backfill_batch = embeddings::CASE_BACKFILL_BATCH;
+    clients.ai = ai.clone();
 
     // embedding_failed_at cooldown: recent failure skipped; aged failure retried; edit clears.
     let fail_case = case_id;
@@ -1223,36 +1385,33 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
         .map(|(id, _)| id)
         .collect();
 
-    // Force index path + confirm HNSW GUCs apply in this transaction.
+    // Production GUCs via apply_hnsw_settings + force the named HNSW index.
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL enable_seqscan = off")
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("SET LOCAL hnsw.iterative_scan = relaxed_order")
-        .execute(&mut *tx)
+    recommend::apply_hnsw_settings(&mut tx).await.unwrap();
+    let scan: String = sqlx::query_scalar("SHOW hnsw.iterative_scan")
+        .fetch_one(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("SET LOCAL hnsw.ef_search = 100")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    assert_eq!(scan.trim(), "relaxed_order");
     let ef: String = sqlx::query_scalar("SHOW hnsw.ef_search")
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(ef.trim(), "100");
-    // EXPLAIN yields one row per plan node — join them so we see Index/HNSW lines.
+    assert_eq!(ef.trim(), recommend::SEMANTIC_CANDIDATE_LIMIT.to_string());
+    // Omit project_id here: tiny filtered sets prefer the project btree over HNSW.
     let plan_lines: Vec<String> = sqlx::query_scalar(
         r#"
         EXPLAIN
         SELECT c.id FROM cases c
-        WHERE c.project_id = $1 AND c.embedding IS NOT NULL
-        ORDER BY c.embedding <=> $2
+        WHERE c.embedding IS NOT NULL
+        ORDER BY c.embedding <=> $1
         LIMIT 100
         "#,
     )
-    .bind(target_pid)
     .bind(query.clone())
     .fetch_all(&mut *tx)
     .await
@@ -1260,8 +1419,8 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
     tx.commit().await.unwrap();
     let plan = plan_lines.join("\n");
     assert!(
-        plan.to_lowercase().contains("hnsw") || plan.to_lowercase().contains("index"),
-        "expected HNSW/index plan, got: {plan}"
+        plan.contains("cases_embedding_hnsw_idx"),
+        "expected cases_embedding_hnsw_idx in plan, got: {plan}"
     );
 
     let rows = nearest_case_distances(&pool, target_pid, query)
@@ -1280,31 +1439,55 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
     }
 });
 
-db_test!(case_update_waits_for_row_lock, |pool, dir| {
-    let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
+db_test!(case_update_for_update_skips_redundant_embed, |pool, dir| {
+    // Without FOR UPDATE the handler reads the pre-commit value, sees a "change",
+    // and spuriously queues case_embed — even when the peer already wrote the same text.
+    let suggestion = json!({
+        "label": "product_bug",
+        "confidence": 0.9,
+        "evidence": ["x"],
+        "rationale": "x",
+        "suggested_action": "file_defect"
+    });
+    let (base_url, _requests) = mock_openai(suggestion).await;
+    let ai = AiConfig {
+        enabled: true,
+        base_url,
+        model: "fixture".into(),
+        embedding_model: "nomic-embed-text".into(),
+        ..AiConfig::default()
+    };
+    let (_state, app, token) = boot(pool.clone(), &dir, ai).await;
     let run_id = seed_failed_run(&app, &token).await;
     let (_, run) = send(&app, auth("GET", &format!("/runs/{run_id}"), &token, None)).await;
-    let case_id = {
-        let (_, cases) = send(
-            &app,
-            auth(
-                "GET",
-                &format!("/projects/{}/cases", run["project_id"].as_str().unwrap()),
-                &token,
-                None,
-            ),
-        )
-        .await;
-        Uuid::parse_str(cases["items"][0]["id"].as_str().unwrap()).unwrap()
-    };
-
-    let mut hold = pool.begin().await.unwrap();
-    let _: String = sqlx::query_scalar("SELECT title FROM cases WHERE id = $1 FOR UPDATE")
-        .bind(case_id)
-        .fetch_one(&mut *hold)
+    let (_, cases) = send(
+        &app,
+        auth(
+            "GET",
+            &format!("/projects/{}/cases", run["project_id"].as_str().unwrap()),
+            &token,
+            None,
+        ),
+    )
+    .await;
+    let case_id = Uuid::parse_str(cases["items"][0]["id"].as_str().unwrap()).unwrap();
+    let me: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = 'admin@suitrun.local'")
+        .fetch_one(&pool)
         .await
         .unwrap();
 
+    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Title: peer UPDATE to 'X' (uncommitted) + PUT {"title":"X"} → 0 embed jobs.
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("UPDATE cases SET title = 'X' WHERE id = $1")
+        .bind(case_id)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
     let app2 = app.clone();
     let token2 = token.clone();
     let put = tokio::spawn(async move {
@@ -1314,19 +1497,91 @@ db_test!(case_update_waits_for_row_lock, |pool, dir| {
                 "PUT",
                 &format!("/cases/{case_id}"),
                 &token2,
-                Some(r#"{"title":"after lock"}"#),
+                Some(r#"{"title":"X"}"#),
             ),
         )
         .await
     });
-
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !put.is_finished(),
-        "PUT must block while FOR UPDATE is held"
-    );
+    assert!(!put.is_finished(), "PUT must wait on peer UPDATE row lock");
     hold.commit().await.unwrap();
     let (st, body) = put.await.unwrap();
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body["title"], "after lock");
+    assert_eq!(body["title"], "X");
+    let pending_title: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_queue WHERE kind = 'case_embed' AND status = 'pending'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pending_title, 0,
+        "FOR UPDATE must see committed peer title — no spurious embed"
+    );
+
+    // Version: peer inserts summary 'S' + bumps current_version; POST same summary → 0 jobs.
+    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut hold = pool.begin().await.unwrap();
+    let _: String = sqlx::query_scalar("SELECT title FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(case_id)
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    let next: i32 = sqlx::query_scalar(
+        r#"
+        UPDATE cases SET current_version = current_version + 1, updated_at = now()
+        WHERE id = $1 RETURNING current_version
+        "#,
+    )
+    .bind(case_id)
+    .fetch_one(&mut *hold)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO case_versions (case_id, version, summary, preconditions, created_by)
+        VALUES ($1, $2, 'S', '', $3)
+        "#,
+    )
+    .bind(case_id)
+    .bind(next)
+    .bind(me)
+    .execute(&mut *hold)
+    .await
+    .unwrap();
+    let app3 = app.clone();
+    let token3 = token.clone();
+    let post = tokio::spawn(async move {
+        send(
+            &app3,
+            auth(
+                "POST",
+                &format!("/cases/{case_id}/versions"),
+                &token3,
+                Some(r#"{"summary":"S","preconditions":"","steps":[]}"#),
+            ),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !post.is_finished(),
+        "version POST must wait on peer case row lock"
+    );
+    hold.commit().await.unwrap();
+    let (st, body) = post.await.unwrap();
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let pending_ver: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_queue WHERE kind = 'case_embed' AND status = 'pending'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pending_ver, 0,
+        "FOR UPDATE must see committed peer summary — no spurious embed"
+    );
 });

@@ -25,27 +25,6 @@ pub const CASE_BACKFILL_BATCH: i64 = 100;
 /// Failures newer than this are skipped by backfill; older ones are retried.
 pub const EMBED_FAIL_COOLDOWN: &str = "24 hours";
 
-#[cfg(test)]
-static TEST_BACKFILL_BATCH: std::sync::atomic::AtomicI64 =
-    std::sync::atomic::AtomicI64::new(CASE_BACKFILL_BATCH);
-
-/// Batch size used by the backfill worker (overridable in tests).
-pub fn backfill_batch_size() -> i64 {
-    #[cfg(test)]
-    {
-        TEST_BACKFILL_BATCH.load(std::sync::atomic::Ordering::Relaxed)
-    }
-    #[cfg(not(test))]
-    {
-        CASE_BACKFILL_BATCH
-    }
-}
-
-#[cfg(test)]
-pub fn set_backfill_batch_for_tests(n: i64) {
-    TEST_BACKFILL_BATCH.store(n, std::sync::atomic::Ordering::Relaxed);
-}
-
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct SimilarCluster {
     pub id: Uuid,

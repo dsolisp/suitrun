@@ -21,8 +21,8 @@ Reason codes: `path_token`, `requirement_link`, `failure_history`, and `semantic
 Cases get a nullable `embedding vector(768)` (HNSW partial index where non-null). The worker embeds `title` + `external_key` + latest version `summary` via `embeddings::embed_text` when AI is enabled (text is redacted; fingerprint path-normalization is **not** applied, so multi-segment paths stay intact):
 
 - Case create / **changed** title / **changed** version summary enqueues `case_embed` (never blocks the write). Identical title or unchanged summary does not enqueue.
-- A refresh can queue while a prior embed job is still `running` (pending jobs still collapse; a mid-flight run gets a fresh pending job).
-- `recommend` enqueues a project `case_embed_backfill` that pages by case id (batches of 100) and continues automatically until remaining NULLs are scanned. Failures advance the cursor so one bad case cannot stall the project.
+- A refresh can queue while a prior embed job is still `running` (pending jobs still collapse under one fixed dedupe key; a mid-flight run gets `case_embed:{id}:refresh`).
+- `recommend` enqueues a project `case_embed_backfill` (fixed key `case_embed_backfill:{project}`). Each job embeds up to 100 eligible NULL-embedding cases; a full batch schedules a follow-up job after settle. Failures set `embedding_failed_at` and are skipped for **24 hours** (cleared on success or content change) so a brief outage cannot blacklist a case forever.
 - AI off: no column writes, no embed jobs, recommend scoring identical to the token-only path.
 
 Semantic scoring (cosine distance via HNSW `ORDER BY embedding <=> $vec LIMIT 100`):

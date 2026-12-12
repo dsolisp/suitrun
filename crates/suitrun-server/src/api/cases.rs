@@ -534,16 +534,26 @@ async fn insert_case_version(
 ) -> AppResult<CaseVersionCreated> {
     ensure_step_shared_ids(&state.db, project_id, &body.steps).await?;
     let mut tx = state.db.begin().await?;
+    // Lock first, then read summary in a separate statement. A single
+    // `FOR UPDATE OF c` + JOIN can resume after a wait on a stale snapshot of
+    // `case_versions`, missing a peer-committed version and spuriously enqueueing.
+    let current_version: i32 =
+        sqlx::query_scalar("SELECT current_version FROM cases WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| match e {
+                sqlx::Error::RowNotFound => AppError::NotFound,
+                other => AppError::from(other),
+            })?;
     let old_summary: String = sqlx::query_scalar(
         r#"
-        SELECT COALESCE(cv.summary, '')
-        FROM cases c
-        LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
-        WHERE c.id = $1
-        FOR UPDATE OF c
+        SELECT COALESCE(summary, '') FROM case_versions
+        WHERE case_id = $1 AND version = $2
         "#,
     )
     .bind(id)
+    .bind(current_version)
     .fetch_optional(&mut *tx)
     .await?
     .unwrap_or_default();
