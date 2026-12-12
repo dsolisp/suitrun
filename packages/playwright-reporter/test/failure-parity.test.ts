@@ -46,9 +46,9 @@ describe('failure-text parity with suitrun-cli', () => {
 
   it('replaces lone surrogates in comment via toWellFormed', () => {
     const lone = 'boom \ud83d truncated'
+    const expected = 'boom \ufffd truncated'
     const comment = readableComment(undefined, lone, undefined)
-    assert.equal(comment, lone.toWellFormed())
+    assert.equal(comment, expected)
     assert.ok(!comment.includes('\ud83d'))
-    assert.ok(comment.includes('\ufffd') || comment === lone.toWellFormed())
   })
 })

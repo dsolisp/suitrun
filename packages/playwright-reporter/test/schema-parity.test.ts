@@ -17,9 +17,20 @@ type Bidirectional<A, B> = Extends<A, B> extends true
     : false
   : false
 
-const _bulkOk: Bidirectional<BulkItem, OpenApiBulk> = true
-const _unmatchedOk: Bidirectional<Unmatched, OpenApiUnmatched> = true
-const _rawOk: Bidirectional<RawFailureFields, OpenApiRaw> = true
+/** Exact key-set equality — adding/removing any optional field fails typecheck. */
+type ExactKeys<A, B> = Exclude<keyof A, keyof B> | Exclude<keyof B, keyof A> extends never
+  ? true
+  : false
+
+type Parity<A, B> = Bidirectional<A, B> extends true
+  ? ExactKeys<A, B> extends true
+    ? true
+    : false
+  : false
+
+const _bulkOk: Parity<BulkItem, OpenApiBulk> = true
+const _unmatchedOk: Parity<Unmatched, OpenApiUnmatched> = true
+const _rawOk: Parity<RawFailureFields, OpenApiRaw> = true
 
 void _bulkOk
 void _unmatchedOk

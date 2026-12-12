@@ -3,7 +3,11 @@ import http from 'node:http'
 import { describe, it } from 'node:test'
 import type { FullConfig, Suite } from '@playwright/test/reporter'
 import { buildRawFailure, readableComment } from '../src/failure.js'
-import { MAX_RETRY_DELAY_MS, retryAfterMs } from '../src/http.js'
+import {
+  createHttpClient,
+  MAX_RETRY_DELAY_MS,
+  retryAfterMs,
+} from '../src/http.js'
 import SuitrunReporter, {
   TOTAL_FAILURE_CAP,
   withDeadline,
@@ -516,31 +520,30 @@ describe('SuitrunReporter', () => {
     }
   })
 
-  it('trips circuit after TOTAL_FAILURE_CAP even with resets (T1)', async () => {
-    // F,S,F,S,… until TOTAL_FAILURE_CAP failures (successes reset consecutive only).
-    const outcomes: Array<'F' | 'S'> = []
+  it('trips circuit after TOTAL_FAILURE_CAP even with consecutive resets (T1)', async () => {
+    // Alternating 500 / 200 so consecutive never reaches CIRCUIT_FAILURES=3;
+    // only TOTAL_FAILURE_CAP opens the circuit.
+    const statuses: number[] = []
     for (let i = 0; i < TOTAL_FAILURE_CAP; i++) {
-      outcomes.push('F')
-      if (i < TOTAL_FAILURE_CAP - 1) outcomes.push('S')
+      statuses.push(500)
+      if (i < TOTAL_FAILURE_CAP - 1) statuses.push(200)
     }
-    let outcomeIdx = 0
-    let attemptsInBatch = 0
-    let fails = 0
+    let statusIdx = 0
+    let attemptsInFailure = 0
     const server = await startServer((req) => {
       if (!req.url?.includes('/results/bulk')) return { status: 404, json: {} }
-      const outcome = outcomes[outcomeIdx] ?? 'F'
-      if (outcome === 'S') {
-        outcomeIdx += 1
-        attemptsInBatch = 0
+      const status = statuses[statusIdx] ?? 500
+      if (status === 200) {
+        statusIdx += 1
+        attemptsInFailure = 0
         return okBulk()
       }
-      attemptsInBatch += 1
-      if (attemptsInBatch >= 3) {
-        outcomeIdx += 1
-        attemptsInBatch = 0
-        fails += 1
+      attemptsInFailure += 1
+      if (attemptsInFailure >= 3) {
+        statusIdx += 1
+        attemptsInFailure = 0
       }
-      return { status: 503, json: {} }
+      return { status: 500, json: {} }
     })
     try {
       const reporter = new SuitrunReporter(
@@ -554,24 +557,27 @@ describe('SuitrunReporter', () => {
         { sleep: async () => undefined },
       )
       reporter.onBegin(config, emptySuite)
-      for (let i = 0; i < outcomes.length + 2; i++) {
+      for (let i = 0; i < statuses.length; i++) {
         reporter.onTestEnd(
           realisticTest({ title: `t${i}` }),
           fakeResult('passed'),
         )
-        await new Promise((r) => setTimeout(r, 30))
+        await new Promise((r) => setTimeout(r, 25))
       }
-      const hitsBefore = server.records.filter((r) =>
+      const hitsAtCap = server.records.filter((r) =>
         r.url.includes('/results/bulk'),
       ).length
       reporter.onTestEnd(realisticTest({ title: 'after' }), fakeResult('passed'))
-      await new Promise((r) => setTimeout(r, 30))
+      await new Promise((r) => setTimeout(r, 40))
       await reporter.onEnd({ status: 'passed' } as never)
       const hitsAfter = server.records.filter((r) =>
         r.url.includes('/results/bulk'),
       ).length
-      assert.equal(hitsAfter, hitsBefore, 'circuit must stop further bulk posts')
-      assert.ok(fails >= TOTAL_FAILURE_CAP)
+      assert.equal(hitsAfter, hitsAtCap, 'circuit must stop further bulk posts')
+      // Each failure burns 3 attempts (MAX_RETRIES+1); successes burn 1.
+      const expectedAttempts =
+        TOTAL_FAILURE_CAP * 3 + (TOTAL_FAILURE_CAP - 1) * 1
+      assert.equal(hitsAtCap, expectedAttempts)
     } finally {
       await server.close()
     }
@@ -733,8 +739,7 @@ describe('SuitrunReporter', () => {
     assert.ok(Date.now() - started < 3000)
   })
 
-  it('skips closeRun on deadline after createRun succeeds (R20) with non-zero drop count', async () => {
-    const warn = captureWarn()
+  it('skips closeRun on deadline after createRun succeeds (R20)', async () => {
     const server = await startServer((req) => {
       if (req.method === 'POST' && req.url?.includes('/projects/')) {
         return { status: 200, json: { id: 'run-dead' } }
@@ -759,12 +764,47 @@ describe('SuitrunReporter', () => {
       const end = await reporter.onEnd({ status: 'passed' } as never)
       assert.deepEqual(end, {})
       assert.ok(!server.records.some((r) => r.method === 'PUT'))
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('deadline drop count is only the hung in-flight batch (F2)', async () => {
+    let bulk = 0
+    const warn = captureWarn()
+    const server = await startServer((req) => {
+      if (!req.url?.includes('/results/bulk')) return { status: 404, json: {} }
+      bulk += 1
+      if (bulk === 1) return okBulk()
+      return 'hang'
+    })
+    try {
+      const reporter = new SuitrunReporter({
+        url: `http://127.0.0.1:${server.port}`,
+        token: 't',
+        runId: 'run-f2',
+        batchSize: 50,
+        flushIntervalMs: 40,
+        requestTimeoutMs: 5000,
+        onEndDeadlineMs: 120,
+      })
+      reporter.onBegin(config, emptySuite)
+      // Batch 1: 2 results — interval flush succeeds and decrements inFlightCount.
+      reporter.onTestEnd(realisticTest({ title: 'a' }), fakeResult('passed'))
+      reporter.onTestEnd(realisticTest({ title: 'b' }), fakeResult('passed'))
+      await new Promise((r) => setTimeout(r, 90))
+      assert.equal(bulk, 1)
+      // Batch 2: 3 results hang past the deadline.
+      reporter.onTestEnd(realisticTest({ title: 'c' }), fakeResult('passed'))
+      reporter.onTestEnd(realisticTest({ title: 'd' }), fakeResult('passed'))
+      reporter.onTestEnd(realisticTest({ title: 'e' }), fakeResult('passed'))
+      await reporter.onEnd({ status: 'passed' } as never)
       const dropLine = warn.lines.find((l) => /deadline reached;/.test(l))
       assert.ok(dropLine, `missing deadline warning: ${warn.lines.join(' | ')}`)
       const m = /deadline reached; (\d+) result\(s\) dropped/.exec(dropLine!)
       assert.ok(m)
-      // createRun succeeded; one bulk batch hung in flight → drop count is exact.
-      assert.equal(Number(m![1]), 1, `expected exactly 1 dropped, got ${m![1]}`)
+      // Must be 3 (hung batch), not 5 (if inFlightCount never decremented).
+      assert.equal(Number(m![1]), 3, `expected exactly 3 dropped, got ${m![1]}`)
     } finally {
       warn.restore()
       await server.close()
@@ -809,7 +849,53 @@ describe('SuitrunReporter', () => {
     }
   })
 
-  it('treats empty createRun 200 as failure; allows empty 204 close (B1)', async () => {
+  it('treats empty HTTP bodies as {} without throwing (B1)', async () => {
+    const server = await startServer((req) => {
+      if (req.method === 'POST' && req.url?.includes('/projects/')) {
+        return { status: 200, json: { id: 'run-empty-body' } }
+      }
+      // Genuinely empty body (res.end('')), not '{}'.
+      if (req.url?.includes('/results/bulk')) {
+        return { status: 200, json: undefined as never }
+      }
+      if (req.method === 'PUT') {
+        return { status: 204, json: undefined as never }
+      }
+      return { status: 404, json: {} }
+    })
+    try {
+      const client = createHttpClient({
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        token: 't',
+        fetch,
+      })
+      const bulk = await client.postJson('/api/v1/runs/run-empty-body/results/bulk', {
+        results: [],
+      })
+      assert.deepEqual(bulk, {})
+      const closed = await client.putJson('/api/v1/runs/run-empty-body', {
+        status: 'closed',
+      })
+      assert.deepEqual(closed, {})
+
+      const reporter = new SuitrunReporter({
+        url: `http://127.0.0.1:${server.port}`,
+        token: 't',
+        projectId: 'proj-b1',
+        batchSize: 1,
+        closeRun: true,
+      })
+      reporter.onBegin(config, emptySuite)
+      reporter.onTestEnd(realisticTest(), fakeResult('passed'))
+      await reporter.onEnd({ status: 'passed' } as never)
+      assert.ok(server.records.some((r) => r.url.includes('/results/bulk')))
+      assert.ok(server.records.some((r) => r.method === 'PUT'))
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('counts createRun missing-id failures and trips the circuit (V1/V2)', async () => {
     let createHits = 0
     const server = await startServer((req) => {
       if (req.method === 'POST' && req.url?.includes('/projects/')) {
@@ -823,46 +909,33 @@ describe('SuitrunReporter', () => {
         {
           url: `http://127.0.0.1:${server.port}`,
           token: 't',
-          projectId: 'proj-empty',
+          projectId: 'proj-noid',
           batchSize: 1,
         },
         {},
         { sleep: async () => undefined },
       )
       reporter.onBegin(config, emptySuite)
-      reporter.onTestEnd(realisticTest(), fakeResult('passed'))
+      // CIRCUIT_FAILURES = 3: onBegin ensureRun + enough flushes to trip.
+      for (let i = 0; i < 6; i++) {
+        reporter.onTestEnd(
+          realisticTest({ title: `t${i}` }),
+          fakeResult('passed'),
+        )
+        await new Promise((r) => setTimeout(r, 30))
+      }
       await reporter.onEnd({ status: 'passed' } as never)
-      assert.ok(createHits >= 1)
+      assert.equal(createHits, 3, `circuit must open after 3 missing-id failures`)
       assert.ok(
         !server.records.some((r) => r.url.includes('/results/bulk')),
         'bulk must not proceed without a run id',
       )
+      const hitsAfter = createHits
+      reporter.onTestEnd(realisticTest({ title: 'late' }), fakeResult('passed'))
+      await new Promise((r) => setTimeout(r, 40))
+      assert.equal(createHits, hitsAfter, 'open circuit must not retry createRun')
     } finally {
       await server.close()
-    }
-
-    const closer = await startServer((req) => {
-      if (req.method === 'POST' && req.url?.includes('/projects/')) {
-        return { status: 200, json: { id: 'run-204' } }
-      }
-      if (req.url?.includes('/results/bulk')) return okBulk()
-      if (req.method === 'PUT') return { status: 204, json: undefined as never }
-      return { status: 404, json: {} }
-    })
-    try {
-      const reporter = new SuitrunReporter({
-        url: `http://127.0.0.1:${closer.port}`,
-        token: 't',
-        projectId: 'proj-204',
-        batchSize: 1,
-        closeRun: true,
-      })
-      reporter.onBegin(config, emptySuite)
-      reporter.onTestEnd(realisticTest(), fakeResult('passed'))
-      await reporter.onEnd({ status: 'passed' } as never)
-      assert.ok(closer.records.some((r) => r.method === 'PUT'))
-    } finally {
-      await closer.close()
     }
   })
 

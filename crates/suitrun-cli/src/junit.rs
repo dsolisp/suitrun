@@ -5,7 +5,8 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use crate::model::{
-    blank_to_none, cap_raw_failure, join_parts, readable_comment, ParsedCase, RawFailure,
+    blank_to_none, cap_raw_failure, join_parts, readable_comment, strip_ansi, ParsedCase,
+    RawFailure,
 };
 
 #[derive(Clone, Default)]
@@ -214,7 +215,6 @@ fn finish_cases(open: &OpenCase) -> Vec<ParsedCase> {
     };
     let mut out = Vec::new();
     for (i, part) in open.priors.iter().enumerate() {
-        use crate::model::strip_ansi;
         let mut raw = RawFailure {
             failure_type: part.failure_type.as_ref().map(|s| strip_ansi(s)),
             message: part.message.as_ref().map(|s| strip_ansi(s)),
@@ -295,7 +295,6 @@ fn finish_case(open: &OpenCase) -> Option<ParsedCase> {
 }
 
 fn raw_failure(open: &OpenCase) -> Option<RawFailure> {
-    use crate::model::strip_ansi;
     let mut parts = open.parts.clone();
     if let Some(current) = &open.current {
         parts.push(current.clone());
@@ -307,7 +306,6 @@ fn raw_failure(open: &OpenCase) -> Option<RawFailure> {
     let messages: Vec<String> = parts
         .iter()
         .filter_map(|part| part.message.as_ref().map(|m| strip_ansi(m)))
-        .filter(|m| !m.trim().is_empty())
         .collect();
     let stacks: Vec<String> = parts
         .iter()
@@ -596,6 +594,27 @@ line two of the stack</ns2:failure>
         let cases = parse_junit_xml(xml).unwrap();
         assert_eq!(cases[0].attempt, Some(7));
         assert_eq!(cases[0].comment, "AssertionError: x");
+    }
+
+    #[test]
+    fn strips_ansi_once_in_failure_fields() {
+        let xml = concat!(
+            r#"<?xml version="1.0"?><testcase classname="C" name="ansi">"#,
+            "<failure type=\"\u{1b}[31mError\u{1b}[0m\" message=\"\u{1b}[31mError: z\u{1b}[0m\">",
+            "\u{1b}[2Kat C.java:1",
+            "</failure>",
+            "<system-out>\u{1b}]0;title\u{7}out</system-out>",
+            "</testcase>",
+        );
+        let cases = parse_junit_xml(xml).unwrap();
+        assert_eq!(cases.len(), 1);
+        let raw = cases[0].raw_failure.as_ref().unwrap();
+        assert_eq!(raw.failure_type.as_deref(), Some("Error"));
+        assert_eq!(raw.message.as_deref(), Some("Error: z"));
+        assert_eq!(raw.stack.as_deref(), Some("at C.java:1"));
+        assert_eq!(raw.stdout.as_deref(), Some("out"));
+        assert_eq!(cases[0].comment, "Error: z");
+        assert!(!cases[0].comment.contains('\u{1b}'));
     }
 
     #[test]
