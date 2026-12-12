@@ -2825,11 +2825,10 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Max lines (default 1000, max 5000). Values `<= 0` are rejected with 400.",
+            "description": "Max lines (default 1000, max 5000). Non-integer or `<= 0` → structured 400.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string"
             }
           }
         ],
@@ -7880,7 +7879,7 @@
               "string",
               "null"
             ],
-            "description": "Optional short natural-language diff summary (AI on only; ignored when AI is off)."
+            "description": "Optional short natural-language diff summary (AI on only; ignored when AI is off).\nServer trims, redacts secrets/tokens, and caps at 2000 characters before embedding."
           },
           "run_id": {
             "type": [

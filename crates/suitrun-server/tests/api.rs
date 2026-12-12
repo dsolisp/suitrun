@@ -603,6 +603,35 @@ async fn role_permission_matrix(pool: PgPool) {
         "viewer",
     )
     .await;
+    // Role with reports.view only — no cases.view (non-member of the cases surface).
+    sqlx::query(
+        r#"
+        INSERT INTO roles (name, description, is_system)
+        VALUES ('no_cases', 'matrix: no cases.view', false)
+        ON CONFLICT (name) DO NOTHING
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO role_permissions (role_id, permission)
+        SELECT id, 'reports.view' FROM roles WHERE name = 'no_cases'
+        ON CONFLICT DO NOTHING
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_id, no_cases) = create_user_with_role(
+        &app,
+        &pool,
+        "nocases@suitrun.local",
+        "role-pass-12",
+        "no_cases",
+    )
+    .await;
 
     let cases_get = format!("/projects/{}/cases", s.project_id);
     let cases_post = cases_get.clone();
@@ -640,6 +669,7 @@ async fn role_permission_matrix(pool: PgPool) {
         ("lead", "GET", &gold_export, None, StatusCode::OK),
         ("tester", "GET", &gold_export, None, StatusCode::OK),
         ("viewer", "GET", &gold_export, None, StatusCode::OK),
+        ("no_cases", "GET", &gold_export, None, StatusCode::FORBIDDEN),
         ("tester", "GET", &history_get, None, StatusCode::OK),
         ("viewer", "GET", &history_get, None, StatusCode::OK),
         ("tester", "GET", &compare_path, None, StatusCode::OK),
@@ -766,6 +796,7 @@ async fn role_permission_matrix(pool: PgPool) {
             "lead" => &lead,
             "tester" => &tester,
             "viewer" => &viewer,
+            "no_cases" => &no_cases,
             _ => unreachable!(),
         };
         let (st, resp) = json(&app, req(method, path, Some(token), body.cloned())).await;

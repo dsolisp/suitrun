@@ -195,7 +195,7 @@ fn triage_gold_eval() {
     let from_env = std::env::var(gold::GOLD_PATH_ENV).is_ok();
     let items = gold::load_gold_or_fallback(GOLD_JSONL).expect("parse gold.jsonl");
     // Committed fixture requires ≥10 items. Custom `SUITRUN_GOLD_PATH` exports may be smaller;
-    // cluster gates still run, and label metrics skip rows without `mock_label`.
+    // cluster gates still run. Label metrics skip rows without `mock_label`.
     if !from_env {
         assert!(
             items.len() >= 10,
@@ -222,6 +222,14 @@ fn triage_gold_eval() {
         .iter()
         .filter_map(|it| it.mock_label.map(|m| (it.label, Pred::Ok(m))))
         .collect();
+    // Built-in fixture must keep mock_label on every row (no silent shrink).
+    if !from_env {
+        assert_eq!(
+            pairs.len(),
+            items.len(),
+            "committed gold fixture is missing mock_label on some rows"
+        );
+    }
     if pairs.is_empty() {
         eprintln!(
             "triage gold eval: n={} (no mock_label rows; label metrics skipped)",
@@ -230,6 +238,8 @@ fn triage_gold_eval() {
         return;
     }
     let labels = label_metrics(&pairs, &[]);
+    // Fixture-tuned thresholds only apply to the committed gold set. Custom
+    // `SUITRUN_GOLD_PATH` exports print the same metrics without failing them.
     if !from_env {
         assert!(labels.accuracy > 0.5 && labels.accuracy < 1.0, "{labels:?}");
         assert!(

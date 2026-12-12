@@ -62,7 +62,8 @@ SUITRUN_GOLD_PATH=./gold.jsonl cargo test -p suitrun triage_gold_eval -- --nocap
 |------|-------------------|----------------------------|
 | ≥ 10 items | required | relaxed (small exports allowed) |
 | Cluster purity = 1 / collision = 0 | always | always |
-| Label accuracy / false-quarantine ≤ 0.25 | always | only rows that include `mock_label` are scored; rows without `mock_label` are skipped for label metrics |
+| Every row has `mock_label` | required (`pairs.len() == items.len()`) | not required; rows without `mock_label` are skipped for label metrics |
+| Label accuracy / false-quarantine ≤ 0.25 | asserted (fixture-tuned) | **printed only** — custom exports do not fail on fixture-tuned accuracy / false-quarantine thresholds |
 
 The CI `rust` job runs `cargo test` against the committed fixture. The test fails if clustering regressions split or merge `cluster_key` buckets; it prints metric lines with `--nocapture`.
 

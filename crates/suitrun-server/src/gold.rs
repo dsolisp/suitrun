@@ -96,15 +96,21 @@ pub fn parse_since(raw: &str) -> AppResult<DateTime<Utc>> {
     )))
 }
 
-/// Validate/normalize `limit`: omit → default; `<= 0` → 400; else clamp to max.
-pub fn resolve_export_limit(limit: Option<i64>) -> AppResult<i64> {
-    match limit {
-        None => Ok(EXPORT_LIMIT_DEFAULT),
-        Some(n) if n <= 0 => Err(AppError::BadRequest(
+/// Validate/normalize `limit` query text: omit/empty → default; non-integer or
+/// `<= 0` → structured 400; else clamp to [`EXPORT_LIMIT_MAX`].
+pub fn resolve_export_limit(limit: Option<&str>) -> AppResult<i64> {
+    let Some(raw) = limit.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(EXPORT_LIMIT_DEFAULT);
+    };
+    let n: i64 = raw.parse().map_err(|_| {
+        AppError::BadRequest(format!("limit must be a positive integer, got {raw:?}"))
+    })?;
+    if n <= 0 {
+        return Err(AppError::BadRequest(
             "limit must be a positive integer".into(),
-        )),
-        Some(n) => Ok(n.min(EXPORT_LIMIT_MAX)),
+        ));
     }
+    Ok(n.min(EXPORT_LIMIT_MAX))
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -252,14 +258,15 @@ mod unit {
     }
 
     #[test]
-    fn resolve_export_limit_rejects_non_positive() {
+    fn resolve_export_limit_rejects_non_positive_and_non_integer() {
         assert_eq!(resolve_export_limit(None).unwrap(), EXPORT_LIMIT_DEFAULT);
-        assert_eq!(resolve_export_limit(Some(9)).unwrap(), 9);
+        assert_eq!(resolve_export_limit(Some("9")).unwrap(), 9);
         assert_eq!(
-            resolve_export_limit(Some(999_999)).unwrap(),
+            resolve_export_limit(Some("999999")).unwrap(),
             EXPORT_LIMIT_MAX
         );
-        assert!(resolve_export_limit(Some(0)).is_err());
-        assert!(resolve_export_limit(Some(-1)).is_err());
+        assert!(resolve_export_limit(Some("0")).is_err());
+        assert!(resolve_export_limit(Some("-1")).is_err());
+        assert!(resolve_export_limit(Some("abc")).is_err());
     }
 }

@@ -6,7 +6,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::config::AiConfig;
-use crate::gold::{self, GOLD_PATH_ENV};
+use crate::gold;
 use crate::labeling::{self, Label};
 use crate::test_support::{auth, boot, seed_failed_run, send, send_text};
 use crate::triage;
@@ -181,9 +181,10 @@ db_test!(
     .fetch_one(&pool)
     .await
     .unwrap();
-        labeling::override_label(&pool, human_only, me_id, Label::Flaky, "no model here")
-            .await
-            .unwrap();
+        let newest_human =
+            labeling::override_label(&pool, human_only, me_id, Label::Flaky, "no model here")
+                .await
+                .unwrap();
 
         let (st, body) = send_text(
             &app,
@@ -201,6 +202,9 @@ db_test!(
         assert!(!body.contains("TOKEN=nope"), "{body}");
         assert!(!body.contains("session=abc"), "{body}");
         assert!(!body.contains("sid=xyz"), "{body}");
+        assert!(!body.contains("rep-secret"), "{body}");
+        assert!(!body.contains("TOKEN=rep"), "{body}");
+        assert!(!body.contains("raw-db-secret"), "{body}");
         assert!(body.contains("[REDACTED]"), "{body}");
 
         let items = gold::load_jsonl(&body).expect("parse export");
@@ -300,6 +304,8 @@ db_test!(
         .await;
         assert_eq!(st, StatusCode::OK, "{capped}");
         assert_eq!(gold::load_jsonl(&capped).unwrap().len(), 2);
+        // Cap is the literal 5000 (not only the named constant).
+        assert_eq!(gold::resolve_export_limit(Some("99999")).unwrap(), 5000);
 
         let (st, one) = send_text(
             &app,
@@ -312,7 +318,31 @@ db_test!(
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(gold::load_jsonl(&one).unwrap().len(), 1);
+        let one_items = gold::load_jsonl(&one).unwrap();
+        assert_eq!(one_items.len(), 1);
+        // Newest human label first (`ORDER BY created_at DESC`).
+        assert_eq!(
+            one_items[0].id,
+            newest_human.to_string(),
+            "limit=1 must return newest cluster label"
+        );
+
+        let (st, bad_abc) = send(
+            &app,
+            auth(
+                "GET",
+                &format!("/projects/{project_id}/triage/gold.jsonl?limit=abc"),
+                &token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad_abc}");
+        assert_eq!(bad_abc["code"], "bad_request", "{bad_abc}");
+        assert!(
+            bad_abc["detail"].as_str().unwrap_or("").contains("limit"),
+            "{bad_abc}"
+        );
 
         let key = format!("ge{}", &Uuid::new_v4().simple().to_string()[..8]);
         let (st, proj) = send(
@@ -339,8 +369,5 @@ db_test!(
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(empty2, "");
-
-        // Prefer load_gold_from_path in parallel tests — do not mutate SUITRUN_GOLD_PATH.
-        let _ = GOLD_PATH_ENV;
     }
 );

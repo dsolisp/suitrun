@@ -1322,7 +1322,10 @@ export interface components {
     };
     RecommendRequest: {
       changed_files: string[];
-      /** @description Optional short natural-language diff summary (AI on only; ignored when AI is off). */
+      /**
+       * @description Optional short natural-language diff summary (AI on only; ignored when AI is off).
+       * Server trims, redacts secrets/tokens, and caps at 2000 characters before embedding.
+       */
       diff_summary?: string | null;
       /** Format: uuid */
       run_id?: string | null;
@@ -2847,8 +2850,8 @@ export interface operations {
       query?: {
         /** @description Only labels created at or after this time (RFC3339 or `YYYY-MM-DD` UTC midnight). */
         since?: string;
-        /** @description Max lines (default 1000, max 5000). Values `<= 0` are rejected with 400. */
-        limit?: number;
+        /** @description Max lines (default 1000, max 5000). Non-integer or `<= 0` → structured 400. */
+        limit?: string;
       };
       path: {
         /** @description Project id */

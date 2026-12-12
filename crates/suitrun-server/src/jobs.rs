@@ -281,9 +281,9 @@ pub async fn enqueue_visual_triage_if_ready(
 
 /// Enqueue a case embedding refresh when AI is enabled. No-op when AI is off.
 ///
-/// Collapses duplicate **pending** jobs for the same case. If a job is already
-/// `running`, a new pending row is still inserted (fresh dedupe key) so a
-/// concurrent title/summary edit is not lost.
+/// Collapses duplicate **pending** jobs for the same case (any `case_embed:{id}%`
+/// key). If a job is already `running` and no pending refresh exists, a new
+/// pending row is inserted (fresh dedupe key) so a concurrent edit is not lost.
 pub async fn enqueue_case_embed(
     pool: &PgPool,
     ai: &crate::config::AiConfig,
@@ -292,15 +292,20 @@ pub async fn enqueue_case_embed(
     if !ai.enabled {
         return Ok(None);
     }
-    let base = format!("case_embed:{case_id}");
+    // Content changed → allow a fresh embed attempt after a prior failure.
+    sqlx::query("UPDATE cases SET embedding_failed_at = NULL WHERE id = $1")
+        .bind(case_id)
+        .execute(pool)
+        .await?;
+    let like = format!("case_embed:{case_id}%");
     let pending: bool = sqlx::query_scalar(
         "SELECT EXISTS(\
            SELECT 1 FROM job_queue \
-           WHERE kind = $1 AND dedupe_key = $2 AND status = 'pending'\
+           WHERE kind = $1 AND dedupe_key LIKE $2 AND status = 'pending'\
          )",
     )
     .bind(KIND_CASE_EMBED)
-    .bind(&base)
+    .bind(&like)
     .fetch_one(pool)
     .await?;
     if pending {
@@ -313,19 +318,22 @@ pub async fn enqueue_case_embed(
          )",
     )
     .bind(KIND_CASE_EMBED)
-    .bind(format!("case_embed:{case_id}%"))
+    .bind(&like)
     .fetch_one(pool)
     .await?;
     let dedupe = if running {
         format!("case_embed:{case_id}:{}", Uuid::new_v4())
     } else {
-        base
+        format!("case_embed:{case_id}")
     };
     enqueue_deduped(pool, KIND_CASE_EMBED, json!({ "case_id": case_id }), dedupe).await
 }
 
 /// Enqueue a project-scoped backfill of missing case embeddings when AI is on.
 /// `after_id` continues a prior batch (`id > after_id`); omit to start from the beginning.
+///
+/// Head enqueue is skipped while any `case_embed_backfill:{project}%` job is
+/// already `pending` or `running`, so parallel recommend calls cannot fork chains.
 pub async fn enqueue_case_embed_backfill(
     pool: &PgPool,
     ai: &crate::config::AiConfig,
@@ -334,6 +342,23 @@ pub async fn enqueue_case_embed_backfill(
 ) -> Result<Option<Uuid>, sqlx::Error> {
     if !ai.enabled {
         return Ok(None);
+    }
+    if after_id.is_none() {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(\
+               SELECT 1 FROM job_queue \
+               WHERE kind = $1 \
+                 AND dedupe_key LIKE $2 \
+                 AND status IN ('pending', 'running')\
+             )",
+        )
+        .bind(KIND_CASE_EMBED_BACKFILL)
+        .bind(format!("case_embed_backfill:{project_id}%"))
+        .fetch_one(pool)
+        .await?;
+        if active {
+            return Ok(None);
+        }
     }
     // Distinct dedupe keys per cursor so a continuation is not collapsed into the head job.
     let dedupe = match after_id {

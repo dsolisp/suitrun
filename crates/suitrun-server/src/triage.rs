@@ -63,8 +63,10 @@ const REDACT: &[Rule] = &[
     ),
     (r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*", "[REDACTED]"),
     (r"(?i)\bbasic\s+[A-Za-z0-9+/]+=*", "[REDACTED]"),
-    (r"(?i)(cookie\s*[:=]\s*)[^\r\n]+", "${1}[REDACTED]"),
-    (r"(?i)(set-cookie\s*[:=]\s*)[^\r\n]+", "${1}[REDACTED]"),
+    // `\b` + Set-Cookie first so the Cookie rule cannot swallow `Set-Cookie`.
+    // Stop at `;` / EOL so trailing log text / cookie attrs stay intact.
+    (r"(?i)\b(set-cookie\s*[:=]\s*)[^\r\n;]+", "${1}[REDACTED]"),
+    (r"(?i)\b(cookie\s*[:=]\s*)[^\r\n;]+", "${1}[REDACTED]"),
     (
         r#"(?i)(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|id[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key)\s*[:=]\s*["']?)[^\s"'&,;]+"#,
         "${1}[REDACTED]",
@@ -548,10 +550,21 @@ mod tests {
                 "https://user:[REDACTED]@ex.com",
             ),
             ("ghp_abcdefghijklmnopqrstuvwx", "[REDACTED]"),
-            ("Cookie: session=abc; other=1", "Cookie: [REDACTED]"),
+            (
+                "Cookie: session=abc; other=1",
+                "Cookie: [REDACTED]; other=1",
+            ),
             (
                 "Set-Cookie: sid=xyz; Path=/; HttpOnly",
-                "Set-Cookie: [REDACTED]",
+                "Set-Cookie: [REDACTED]; Path=/; HttpOnly",
+            ),
+            (
+                "log Cookie: session=abc; Path=/ next=ok",
+                "log Cookie: [REDACTED]; Path=/ next=ok",
+            ),
+            (
+                "hdr Set-Cookie: sid=xyz; Path=/ done",
+                "hdr Set-Cookie: [REDACTED]; Path=/ done",
             ),
             ("plain AssertionError", "plain AssertionError"),
         ];

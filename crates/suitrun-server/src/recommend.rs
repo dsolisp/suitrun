@@ -122,6 +122,50 @@ fn recall_against(failed: &[CaseRef], recommended: &HashSet<Uuid>) -> Recall {
     }
 }
 
+/// Project-scoped HNSW neighbors. Uses `iterative_scan` + raised `ef_search` so a
+/// `WHERE project_id = …` filter applied after the index scan still fills `LIMIT`
+/// in multi-project databases (pgvector default `ef_search=40` is global).
+pub(crate) async fn nearest_case_distances(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    query_vec: pgvector::Vector,
+) -> Result<Vec<(Uuid, f64)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // pgvector ≥0.8: keep scanning until LIMIT is filled after the project filter.
+    // Older builds reject the GUC — use a savepoint so the transaction stays usable.
+    sqlx::query("SAVEPOINT hnsw_iterative_scan")
+        .execute(&mut *tx)
+        .await?;
+    if sqlx::query("SET LOCAL hnsw.iterative_scan = relaxed_order")
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        sqlx::query("ROLLBACK TO SAVEPOINT hnsw_iterative_scan")
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("SET LOCAL hnsw.ef_search = 100")
+        .execute(&mut *tx)
+        .await?;
+    let rows = sqlx::query_as::<_, (Uuid, f64)>(
+        r#"
+        SELECT c.id, (c.embedding <=> $1)::float8 AS distance
+        FROM cases c
+        WHERE c.project_id = $2 AND c.embedding IS NOT NULL
+        ORDER BY c.embedding <=> $1
+        LIMIT $3
+        "#,
+    )
+    .bind(query_vec)
+    .bind(project_id)
+    .bind(SEMANTIC_CANDIDATE_LIMIT)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
 /// Rank cases for `changed_files`. When `before_run` is set, failure history from that
 /// run onward is excluded, and the response includes shadow recall against that run.
 /// With AI on, optional `diff_summary` feeds the semantic embedding query.
@@ -214,21 +258,7 @@ pub async fn recommend(
         if !q.is_empty() {
             match embeddings::embed_text(&state.http, &state.config.ai, &q).await {
                 Ok(query_vec) => {
-                    match sqlx::query_as::<_, (Uuid, f64)>(
-                        r#"
-                        SELECT c.id, (c.embedding <=> $1)::float8 AS distance
-                        FROM cases c
-                        WHERE c.project_id = $2 AND c.embedding IS NOT NULL
-                        ORDER BY c.embedding <=> $1
-                        LIMIT $3
-                        "#,
-                    )
-                    .bind(query_vec)
-                    .bind(project_id)
-                    .bind(SEMANTIC_CANDIDATE_LIMIT)
-                    .fetch_all(&state.db)
-                    .await
-                    {
+                    match nearest_case_distances(&state.db, project_id, query_vec).await {
                         Ok(rows) => {
                             for (id, distance) in rows {
                                 if let Some(pts) = semantic_points(distance) {

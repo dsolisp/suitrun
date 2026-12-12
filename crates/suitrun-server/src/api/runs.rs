@@ -1125,9 +1125,9 @@ pub struct GoldExportQuery {
     /// Only labels created at or after this time (RFC3339 or `YYYY-MM-DD` UTC midnight).
     #[serde(default)]
     pub since: Option<String>,
-    /// Max lines (default 1000, max 5000). Values `<= 0` are rejected with 400.
+    /// Max lines (default 1000, max 5000). Non-integer or `<= 0` → structured 400.
     #[serde(default)]
-    pub limit: Option<i64>,
+    pub limit: Option<String>,
 }
 
 #[utoipa::path(
@@ -1158,7 +1158,7 @@ pub(crate) async fn export_triage_gold(
         Some(raw) => Some(gold::parse_since(raw)?),
         None => None,
     };
-    let limit = gold::resolve_export_limit(q.limit)?;
+    let limit = gold::resolve_export_limit(q.limit.as_deref())?;
     let body = gold::export_project_jsonl(&state.db, project_id, since, limit).await?;
     Response::builder()
         .status(StatusCode::OK)

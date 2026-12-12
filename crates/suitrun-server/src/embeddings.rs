@@ -206,6 +206,18 @@ async fn load_case_embed_row(pool: &PgPool, case_id: Uuid) -> Option<CaseEmbedRo
         .flatten()
 }
 
+async fn mark_case_embed_failed(pool: &PgPool, case_id: Uuid) {
+    if let Err(e) = sqlx::query(
+        "UPDATE cases SET embedding_failed_at = now() WHERE id = $1 AND embedding IS NULL",
+    )
+    .bind(case_id)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%case_id, error = %e, "case embeddings: mark failed_at failed");
+    }
+}
+
 async fn store_case_embedding(
     pool: &PgPool,
     http: &reqwest::Client,
@@ -215,23 +227,27 @@ async fn store_case_embedding(
 ) -> bool {
     let text = case_embed_source(&row.external_key, &row.title, &row.summary);
     if text.is_empty() {
+        mark_case_embed_failed(pool, row.id).await;
         return false;
     }
     match embed_text(http, ai, &text).await {
         Ok(vec) => {
             let sql = if only_if_null {
-                "UPDATE cases SET embedding = $2 WHERE id = $1 AND embedding IS NULL"
+                "UPDATE cases SET embedding = $2, embedding_failed_at = NULL \
+                 WHERE id = $1 AND embedding IS NULL"
             } else {
-                "UPDATE cases SET embedding = $2 WHERE id = $1"
+                "UPDATE cases SET embedding = $2, embedding_failed_at = NULL WHERE id = $1"
             };
             if let Err(e) = sqlx::query(sql).bind(row.id).bind(vec).execute(pool).await {
                 tracing::warn!(case_id = %row.id, error = %e, "case embeddings: store failed");
+                mark_case_embed_failed(pool, row.id).await;
                 return false;
             }
             true
         }
         Err(e) => {
             tracing::warn!(case_id = %row.id, error = %e, "case embeddings: skipped");
+            mark_case_embed_failed(pool, row.id).await;
             false
         }
     }
@@ -256,7 +272,7 @@ pub struct BackfillBatch {
 }
 
 /// Embed up to `limit` NULL-embedding cases with `id > after_id` (or all if `None`).
-/// Advances past failures so a permanent embed error cannot stall the cursor.
+/// Skips rows with `embedding_failed_at` set (cleared on content change / success).
 /// AI off → empty batch.
 pub async fn embed_cases_backfill(
     pool: &PgPool,
@@ -277,6 +293,7 @@ pub async fn embed_cases_backfill(
         "{CASE_EMBED_SELECT}
         WHERE c.project_id = $1
           AND c.embedding IS NULL
+          AND c.embedding_failed_at IS NULL
           AND ($2::uuid IS NULL OR c.id > $2)
         ORDER BY c.id
         LIMIT $3"
@@ -296,8 +313,28 @@ pub async fn embed_cases_backfill(
     let scanned = rows.len();
     let last_id = rows.last().map(|r| r.id);
     for row in &rows {
-        // Advance past failures: still count as scanned via last_id.
+        // Failures set embedding_failed_at so the next page/chain skips them.
         let _ = store_case_embedding(pool, http, ai, row, true).await;
     }
     BackfillBatch { scanned, last_id }
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    #[test]
+    fn case_embed_source_keeps_deep_paths() {
+        let path = "apps/web/src/pages/checkout/PaymentForm.tsx";
+        let out = case_embed_source("KEY-1", path, "covers checkout PaymentForm");
+        assert!(
+            out.contains(path) || out.contains("checkout/PaymentForm.tsx"),
+            "path segments must survive: {out}"
+        );
+        assert!(
+            !out.contains("<PATH>"),
+            "must not fingerprint-normalize: {out}"
+        );
+        assert!(out.contains("KEY-1"), "{out}");
+    }
 }

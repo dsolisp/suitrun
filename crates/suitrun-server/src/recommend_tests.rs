@@ -6,11 +6,16 @@ use axum::http::StatusCode;
 use serde_json::json;
 use uuid::Uuid;
 
+use pgvector::Vector;
+
 use crate::config::AiConfig;
 use crate::embeddings;
 use crate::jobs::{self, WorkerClients};
+use crate::recommend::nearest_case_distances;
 use crate::state;
-use crate::test_support::{auth, boot, mcp_post, mock_openai, seed_failed_run, send};
+use crate::test_support::{
+    auth, boot, mcp_post, mock_embedding_vector, mock_openai, seed_failed_run, send,
+};
 
 db_test!(recommend_ranking_recall_risk_and_mcp, |pool, dir| {
     let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
@@ -196,13 +201,21 @@ db_test!(
             "suggested_action": "file_defect"
         });
         let (base_url, requests) = mock_openai(suggestion).await;
-        // AI off even though a mock exists — zero embedding calls expected.
-        let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
-        let _ = base_url;
+        // AI off but pointed at the mock — any stray HTTP call is caught.
+        let ai_off = AiConfig {
+            enabled: false,
+            base_url: base_url.clone(),
+            model: "fixture".into(),
+            embedding_model: "nomic-embed-text".into(),
+            ..AiConfig::default()
+        };
+        let (_state, app, token) = boot(pool.clone(), &dir, ai_off.clone()).await;
+        let http = state::http_client();
 
         let run_id = seed_failed_run(&app, &token).await;
         let (_, run) = send(&app, auth("GET", &format!("/runs/{run_id}"), &token, None)).await;
         let pid = run["project_id"].as_str().unwrap();
+        let project_id = Uuid::parse_str(pid).unwrap();
         let (_, cases) = send(
             &app,
             auth("GET", &format!("/projects/{pid}/cases"), &token, None),
@@ -210,6 +223,8 @@ db_test!(
         .await;
         let folder = cases["items"][0]["folder_id"].as_str().unwrap();
         let case_id = cases["items"][0]["id"].as_str().unwrap();
+        let case_uuid = Uuid::parse_str(case_id).unwrap();
+        let login_key = cases["items"][0]["external_key"].as_str().unwrap();
 
         let (st, created) = send(
             &app,
@@ -232,16 +247,28 @@ db_test!(
                 "PUT",
                 &format!("/cases/{case_id}"),
                 &token,
-                Some(r#"{"title":"ai off rename"}"#),
+                Some(r#"{"title":"login auth form"}"#),
             ),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
 
-        let emb_null: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM cases WHERE project_id = $1::uuid AND embedding IS NOT NULL",
+        let (st, _) = send(
+            &app,
+            auth(
+                "POST",
+                &format!("/cases/{case_id}/versions"),
+                &token,
+                Some(r#"{"summary":"ai off version","preconditions":"","steps":[]}"#),
+            ),
         )
-        .bind(Uuid::parse_str(pid).unwrap())
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        let emb_null: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM cases WHERE project_id = $1 AND embedding IS NOT NULL",
+        )
+        .bind(project_id)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -257,14 +284,32 @@ db_test!(
             requests.lock().unwrap().is_empty(),
             "AI off must not call embedding mock"
         );
-        let _ = new_id;
 
+        embeddings::embed_case(&pool, &http, &ai_off, case_uuid).await;
+        embeddings::embed_case(&pool, &http, &ai_off, new_id).await;
+        let batch =
+            embeddings::embed_cases_backfill(&pool, &http, &ai_off, project_id, None, 100).await;
+        assert_eq!(batch.scanned, 0);
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "AI-off worker helpers must be no-ops"
+        );
+        let still_null: bool =
+            sqlx::query_scalar("SELECT embedding IS NULL FROM cases WHERE id = $1")
+                .bind(case_uuid)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(still_null);
+
+        // path tokens: auth ∩ {login,auth,form} → path_hits=1 → score 11.
+        // run_id excludes that run's own failures from failure_history.
         let body = json!({
             "changed_files": ["src/auth/LoginPage.tsx"],
             "run_id": run_id,
             "diff_summary": "ignored when AI is off"
         });
-        let (st, rec1) = send(
+        let (st, rec) = send(
             &app,
             auth(
                 "POST",
@@ -274,24 +319,26 @@ db_test!(
             ),
         )
         .await;
-        assert_eq!(st, StatusCode::OK, "{rec1}");
-        let (st, rec2) = send(
-            &app,
-            auth(
-                "POST",
-                &format!("/projects/{pid}/recommend"),
-                &token,
-                Some(&body.to_string()),
-            ),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{rec2}");
-        let a = serde_json::to_string(&rec1).unwrap();
-        let b = serde_json::to_string(&rec2).unwrap();
-        assert_eq!(a, b, "AI-off recommend must be byte-stable");
-        assert!(
-            !a.contains("recall_token_only") && !a.contains("semantic"),
-            "{a}"
+        assert_eq!(st, StatusCode::OK, "{rec}");
+        let expected = json!({
+            "recommendations": [{
+                "case_id": case_id,
+                "external_key": login_key,
+                "title": "login auth form",
+                "score": 11,
+                "reasons": ["path_token"]
+            }],
+            "risk_notes": [],
+            "recall": {
+                "hit": 1,
+                "total": 1,
+                "missed": []
+            }
+        });
+        assert_eq!(
+            serde_json::to_string(&rec).unwrap(),
+            serde_json::to_string(&expected).unwrap(),
+            "AI-off recommend must match literal JSON"
         );
         assert!(requests.lock().unwrap().is_empty());
     }
@@ -368,6 +415,44 @@ db_test!(recommend_semantic_recall_compare_and_edges, |pool, dir| {
         .execute(&pool)
         .await
         .unwrap();
+
+    // Historical failure for the semantic-only case (before the shadow run).
+    let (_, hist) = send(
+        &app,
+        auth(
+            "POST",
+            &format!("/projects/{pid}/runs"),
+            &token,
+            Some(r#"{"name":"sem-hist","include_all":true}"#),
+        ),
+    )
+    .await;
+    let hist_id = hist["id"].as_str().unwrap();
+    let (_, hist_tests) = send(
+        &app,
+        auth("GET", &format!("/runs/{hist_id}/tests"), &token, None),
+    )
+    .await;
+    for t in hist_tests["items"].as_array().unwrap() {
+        let tid = t["id"].as_str().unwrap();
+        let case_id = t["case_id"].as_str().unwrap();
+        let status = if case_id == sem_id.to_string() {
+            "failed"
+        } else {
+            "passed"
+        };
+        let (st, _) = send(
+            &app,
+            auth(
+                "POST",
+                &format!("/tests/{tid}/results"),
+                &token,
+                Some(&format!(r#"{{"status":"{status}"}}"#)),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
 
     // Deep path must survive into the embedding query (not collapsed to <PATH>).
     let deep = "apps/web/src/pages/checkout/PaymentForm.tsx";
@@ -479,6 +564,14 @@ db_test!(recommend_semantic_recall_compare_and_edges, |pool, dir| {
             .iter()
             .any(|r| r == "path_token"),
         "{sem_hit}"
+    );
+    assert!(
+        sem_hit["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "failure_history"),
+        "semantic-only cases still get failure_history: {sem_hit}"
     );
     // recall (token+semantic) > recall_token_only > 0
     let full_hit = rec["recall"]["hit"].as_u64().unwrap();
@@ -618,7 +711,6 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
         .execute(&pool)
         .await
         .unwrap();
-    let before_calls = requests.lock().unwrap().len();
 
     // Identical title → no enqueue.
     let (st, _) = send(
@@ -731,7 +823,7 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
     .unwrap();
     assert_eq!(pending, 1, "changed summary must enqueue");
 
-    // Running job must not block a refresh after a concurrent edit.
+    // Running job: two edits while running leave exactly one pending refresh.
     sqlx::query(
         "UPDATE job_queue SET status = 'running', locked_at = now() \
          WHERE kind = 'case_embed' AND status = 'pending'",
@@ -750,6 +842,17 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/cases/{case_id}"),
+            &token,
+            Some(r#"{"title":"second edit while running"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
     let pending_while_running: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM job_queue WHERE kind = 'case_embed' AND status = 'pending'",
     )
@@ -758,7 +861,7 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
     .unwrap();
     assert_eq!(
         pending_while_running, 1,
-        "edit during running must queue a new pending job"
+        "two edits during running must leave exactly one pending job"
     );
 
     // Backfill: clear embeddings for all cases in project, run recommend, drain.
@@ -835,5 +938,148 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
     assert_eq!(batch.scanned, 0);
     assert_eq!(requests.lock().unwrap().len(), before);
 
-    let _ = before_calls;
+    // Cursor pagination + continuation across >1 batch (small limit).
+    sqlx::query(
+        "UPDATE cases SET embedding = NULL, embedding_failed_at = NULL WHERE project_id = $1",
+    )
+    .bind(pid)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let page1 = embeddings::embed_cases_backfill(&pool, &http, &ai, pid, None, 1).await;
+    assert_eq!(page1.scanned, 1);
+    let cursor = page1.last_id.expect("page1 cursor");
+    let page2 = embeddings::embed_cases_backfill(&pool, &http, &ai, pid, Some(cursor), 1).await;
+    assert_eq!(page2.scanned, 1);
+    assert_ne!(page2.last_id, page1.last_id);
+
+    // Active backfill chain blocks a second head enqueue.
+    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let head = jobs::enqueue_case_embed_backfill(&pool, &ai, pid, None)
+        .await
+        .unwrap();
+    assert!(head.is_some());
+    let dup = jobs::enqueue_case_embed_backfill(&pool, &ai, pid, None)
+        .await
+        .unwrap();
+    assert!(dup.is_none(), "active chain must skip second head");
+    // Mark head running + enqueue a continuation key; head enqueue still skipped.
+    sqlx::query("UPDATE job_queue SET status = 'running', locked_at = now() WHERE id = $1")
+        .bind(head.unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cont = jobs::enqueue_case_embed_backfill(&pool, &ai, pid, Some(cursor))
+        .await
+        .unwrap();
+    assert!(cont.is_some());
+    let still = jobs::enqueue_case_embed_backfill(&pool, &ai, pid, None)
+        .await
+        .unwrap();
+    assert!(still.is_none(), "running/pending chain must block new head");
+});
+
+db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
+    let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
+    let me: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = 'admin@suitrun.local'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    async fn make_project(app: &axum::Router, token: &str, name: &str) -> (Uuid, Uuid) {
+        let key = format!("h{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let (st, proj) = send(
+            app,
+            auth(
+                "POST",
+                "/projects",
+                token,
+                Some(&format!(r#"{{"key":"{key}","name":"{name}"}}"#)),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{proj}");
+        let pid = Uuid::parse_str(proj["id"].as_str().unwrap()).unwrap();
+        let (_, folders) = send(
+            app,
+            auth("GET", &format!("/projects/{pid}/folders"), token, None),
+        )
+        .await;
+        let folder = Uuid::parse_str(folders["items"][0]["id"].as_str().unwrap()).unwrap();
+        (pid, folder)
+    }
+
+    let (noise_pid, noise_folder) = make_project(&app, &token, "hnsw-noise").await;
+    let (target_pid, target_folder) = make_project(&app, &token, "hnsw-target").await;
+
+    let query = Vector::from(mock_embedding_vector("checkout payment gateway"));
+    let near_vals = mock_embedding_vector("checkout payment gateway timeout");
+    let far_vals = mock_embedding_vector("zzzz unrelated noise vector");
+
+    // >100 embedded cases in another project (global HNSW neighbors).
+    for i in 0..120 {
+        let emb = Vector::from(if i % 2 == 0 {
+            near_vals.clone()
+        } else {
+            far_vals.clone()
+        });
+        sqlx::query(
+            r#"
+            INSERT INTO cases (project_id, folder_id, external_key, title, created_by, embedding)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            "#,
+        )
+        .bind(noise_pid)
+        .bind(noise_folder)
+        .bind(format!("noise-{i}"))
+        .bind(format!("noise case {i}"))
+        .bind(me)
+        .bind(emb)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // Target project: 105 cases so LIMIT 100 is exercised.
+    let mut target_ids = Vec::new();
+    for i in 0..105 {
+        let id: Uuid = sqlx::query_scalar(
+            r#"
+            INSERT INTO cases (project_id, folder_id, external_key, title, created_by, embedding)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING id
+            "#,
+        )
+        .bind(target_pid)
+        .bind(target_folder)
+        .bind(format!("tgt-{i}"))
+        .bind(format!("target checkout {i}"))
+        .bind(me)
+        .bind(Vector::from(near_vals.clone()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        target_ids.push(id);
+    }
+
+    let rows = nearest_case_distances(&pool, target_pid, query)
+        .await
+        .expect("hnsw query");
+    assert_eq!(
+        rows.len(),
+        100,
+        "LIMIT 100 must fill despite other-project noise"
+    );
+    for (id, _) in &rows {
+        assert!(
+            target_ids.contains(id),
+            "neighbor {id} must belong to target project"
+        );
+    }
 });

@@ -451,15 +451,15 @@ pub(crate) async fn update_case(
     if let Some(folder_id) = body.folder_id {
         ensure_in_project(&state.db, Owned::Folder, folder_id, project_id).await?;
     }
-    let title_changed = if let Some(ref new_title) = body.title {
-        let old: String = sqlx::query_scalar("SELECT title FROM cases WHERE id = $1")
-            .bind(id)
-            .fetch_one(&state.db)
-            .await?;
-        old != *new_title
-    } else {
-        false
-    };
+    let mut tx = state.db.begin().await?;
+    let old_title: String = sqlx::query_scalar("SELECT title FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let title_changed = body
+        .title
+        .as_ref()
+        .is_some_and(|new_title| old_title != *new_title);
     ensure_affected(
         sqlx::query(
             r#"UPDATE cases SET title = COALESCE($2, title), folder_id = COALESCE($3, folder_id), priority = COALESCE($4, priority), case_type = COALESCE($5, case_type), tags = COALESCE($6, tags), updated_at = now() WHERE id = $1"#,
@@ -470,10 +470,11 @@ pub(crate) async fn update_case(
         .bind(body.priority.as_deref())
         .bind(body.case_type.as_deref())
         .bind(body.tags.as_ref())
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?
         .rows_affected(),
     )?;
+    tx.commit().await?;
     if title_changed {
         if let Err(e) = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await {
             tracing::warn!(case_id = %id, error = %e, "enqueue case_embed failed");
@@ -532,20 +533,21 @@ async fn insert_case_version(
     body: CreateCaseVersion,
 ) -> AppResult<CaseVersionCreated> {
     ensure_step_shared_ids(&state.db, project_id, &body.steps).await?;
+    let mut tx = state.db.begin().await?;
     let old_summary: String = sqlx::query_scalar(
         r#"
         SELECT COALESCE(cv.summary, '')
         FROM cases c
         LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
         WHERE c.id = $1
+        FOR UPDATE OF c
         "#,
     )
     .bind(id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .unwrap_or_default();
     let summary_changed = old_summary != body.summary;
-    let mut tx = state.db.begin().await?;
     let next: i32 = sqlx::query_scalar(
         r#"UPDATE cases SET current_version = current_version + 1, updated_at = now() WHERE id = $1 RETURNING current_version"#,
     )
@@ -759,6 +761,7 @@ pub struct RecommendRequest {
     #[serde(default)]
     pub run_id: Option<Uuid>,
     /// Optional short natural-language diff summary (AI on only; ignored when AI is off).
+    /// Server trims, redacts secrets/tokens, and caps at 2000 characters before embedding.
     #[serde(default)]
     pub diff_summary: Option<String>,
 }
