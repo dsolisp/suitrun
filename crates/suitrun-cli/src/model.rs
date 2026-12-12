@@ -70,10 +70,7 @@ impl ParsedCase {
 /// ANSI is stripped once at ingest; do not strip again here.
 pub fn cap_raw_failure(raw: &mut RawFailure) {
     raw.failure_type = raw.failure_type.take().map(|s| cap_text(s, 200));
-    raw.message = raw
-        .message
-        .take()
-        .map(|s| cap_text(s, RAW_TEXT_LIMIT));
+    raw.message = raw.message.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
     raw.stack = raw.stack.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
     raw.stdout = raw.stdout.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
     raw.stderr = raw.stderr.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
