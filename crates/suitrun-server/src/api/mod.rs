@@ -364,6 +364,7 @@ pub fn router_path_templates() -> &'static [&'static str] {
         "/integrations/github",
         "/ai/draft-case",
         "/projects/{project_id}/recommend",
+        "/projects/{project_id}/triage/gold.jsonl",
     ]
 }
 
@@ -522,6 +523,10 @@ fn routes() -> Router<AppState> {
         .route(
             "/projects/{project_id}/recommend",
             post(cases::recommend_cases),
+        )
+        .route(
+            "/projects/{project_id}/triage/gold.jsonl",
+            get(runs::export_triage_gold),
         )
         .route("/auth/oidc/callback", get(crate::oidc::oidc_callback))
 }

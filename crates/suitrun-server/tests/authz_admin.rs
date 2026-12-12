@@ -644,6 +644,7 @@ fn methods_and_body(
         "/projects/{project_id}/recommend" => {
             vec![("POST", Some(json!({"changed_files": ["a.rs"]})))]
         }
+        // gold.jsonl uses default GET probe (bound 403 on foreign project).
         _ => vec![("GET", None)],
     }
 }
@@ -1407,6 +1408,82 @@ async fn project_bound_token_forbidden_on_other_project(pool: PgPool) {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn gold_export_bound_token_forbidden_on_foreign_project(pool: PgPool) {
+    let (app, _state, session) = boot(pool.clone()).await;
+    let a = create_project(&app, &session, "goldA").await;
+    let b = create_project(&app, &session, "goldB").await;
+    let (_id, bound_a) = mint(&app, &session, &["cases.read"], Some(a)).await;
+
+    let (st, body) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/projects/{a}/triage/gold.jsonl"),
+            Some(&bound_a),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "bound cases.read may export own: {body}"
+    );
+
+    let (st, body) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/projects/{b}/triage/gold.jsonl"),
+            Some(&bound_a),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "bound token must not export foreign project: {body}"
+    );
+
+    // Bound token whose scopes do not grant cases.view → 403 (even on own project).
+    let admin_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'admin@suitrun.local'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let raw = format!("sr_test_{}", Uuid::new_v4().simple());
+    let token_hash = hash_token(&raw);
+    sqlx::query(
+        r#"
+        INSERT INTO api_tokens (user_id, name, token_hash, scopes, project_id)
+        VALUES ($1, 'no-cases', $2, ARRAY['project.manage'], $3)
+        "#,
+    )
+    .bind(admin_id)
+    .bind(&token_hash)
+    .bind(a)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (st, body) = json(
+        &app,
+        req(
+            "GET",
+            &format!("/projects/{a}/triage/gold.jsonl"),
+            Some(&raw),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "bound token without cases.read must 403: {body}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

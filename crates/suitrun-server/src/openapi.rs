@@ -58,6 +58,7 @@ use suitrun_api_types::{
         crate::api::runs::create_cluster_defect,
         crate::api::runs::create_cluster_defect_github,
         crate::api::runs::create_cluster_quarantine,
+        crate::api::runs::export_triage_gold,
         crate::api::results::create_result,
         crate::api::results::get_result,
         crate::api::results::override_visual,

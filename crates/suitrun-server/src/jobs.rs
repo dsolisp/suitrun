@@ -44,6 +44,12 @@ pub const KIND_VISUAL_TRIAGE: &str = "visual_triage";
 /// Payload is `{ webhook_id, delivery_id, event, body }`.
 pub const KIND_WEBHOOK_DELIVERY: &str = "webhook_delivery";
 
+/// Payload is `{ "case_id": "<uuid>" }`. Refreshes `cases.embedding` when AI is on.
+pub const KIND_CASE_EMBED: &str = "case_embed";
+
+/// Payload is `{ "project_id": "<uuid>" }`. Backfills missing case embeddings.
+pub const KIND_CASE_EMBED_BACKFILL: &str = "case_embed_backfill";
+
 /// Audit action written when triage finishes clustering a run.
 pub const TRIAGE_CLUSTERED_ACTION: &str = "triage.clustered";
 
@@ -69,6 +75,8 @@ pub struct WorkerClients {
     pub ai: AiConfig,
     pub attachment_dir: PathBuf,
     pub public_url: Option<String>,
+    /// Cases scanned per `case_embed_backfill` job (production: [`CASE_BACKFILL_BATCH`]).
+    pub case_backfill_batch: i64,
 }
 
 impl WorkerClients {
@@ -78,6 +86,7 @@ impl WorkerClients {
             ai: state.config.ai.clone(),
             attachment_dir: state.config.attachment_dir.clone(),
             public_url: state.config.public_url.clone(),
+            case_backfill_batch: crate::embeddings::CASE_BACKFILL_BATCH,
         }
     }
 
@@ -88,6 +97,7 @@ impl WorkerClients {
             ai: AiConfig::default(),
             attachment_dir,
             public_url: Some("http://suitrun.test".into()),
+            case_backfill_batch: crate::embeddings::CASE_BACKFILL_BATCH,
         }
     }
 }
@@ -140,6 +150,14 @@ impl JobError {
     }
 }
 
+/// Successful handler result. Continuations are typed — no payload mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobOutcome {
+    Done,
+    /// Full backfill batch scanned; [`settle_job`] enqueues another pass.
+    BackfillMore(Uuid),
+}
+
 #[derive(Debug, Deserialize)]
 struct TriagePayload {
     run_id: Uuid,
@@ -165,9 +183,9 @@ pub struct JobTransition {
     pub retry_delay: Option<Duration>,
 }
 
-pub fn job_transition(result: &Result<(), JobError>, attempts: i32) -> JobTransition {
+pub fn job_transition<T>(result: &Result<T, JobError>, attempts: i32) -> JobTransition {
     match result {
-        Ok(()) => JobTransition {
+        Ok(_) => JobTransition {
             status: "done",
             error: None,
             retry_delay: None,
@@ -190,11 +208,25 @@ pub fn job_transition(result: &Result<(), JobError>, attempts: i32) -> JobTransi
     }
 }
 
-async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
+async fn dispatch(ctx: JobContext) -> Result<JobOutcome, JobError> {
     match ctx.kind.as_str() {
-        KIND_TRIAGE => triage_handler(ctx).await,
-        KIND_VISUAL_TRIAGE => visual_triage_handler(ctx).await,
-        KIND_WEBHOOK_DELIVERY => crate::webhooks::deliver_job(ctx).await,
+        KIND_TRIAGE => {
+            triage_handler(ctx).await?;
+            Ok(JobOutcome::Done)
+        }
+        KIND_VISUAL_TRIAGE => {
+            visual_triage_handler(ctx).await?;
+            Ok(JobOutcome::Done)
+        }
+        KIND_WEBHOOK_DELIVERY => {
+            crate::webhooks::deliver_job(ctx).await?;
+            Ok(JobOutcome::Done)
+        }
+        KIND_CASE_EMBED => {
+            case_embed_handler(ctx).await?;
+            Ok(JobOutcome::Done)
+        }
+        KIND_CASE_EMBED_BACKFILL => case_embed_backfill_handler(ctx).await,
         #[cfg(test)]
         KIND_TEST_ALWAYS_RETRY => Err(JobError::retry("database unavailable")),
         #[cfg(test)]
@@ -202,7 +234,7 @@ async fn dispatch(ctx: JobContext) -> Result<(), JobError> {
             if ctx.attempts < 3 {
                 Err(JobError::retry(format!("transient {}", ctx.attempts)))
             } else {
-                Ok(())
+                Ok(JobOutcome::Done)
             }
         }
         other => Err(JobError::permanent(format!("unknown job kind '{other}'"))),
@@ -271,6 +303,142 @@ pub async fn enqueue_visual_triage_if_ready(
     .await
 }
 
+/// Enqueue a case embedding refresh when AI is enabled. No-op when AI is off.
+///
+/// Fixed dedupe keys (`case_embed:{id}` / `case_embed:{id}:refresh`) hit the
+/// active unique index via `ON CONFLICT` — no `LIKE` scans. A single transaction
+/// locks any active base row (`FOR UPDATE`) so a job cannot finish between the
+/// conflict check and the refresh decision (no lost edit).
+pub async fn enqueue_case_embed(
+    pool: &PgPool,
+    ai: &crate::config::AiConfig,
+    case_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    if !ai.enabled {
+        return Ok(());
+    }
+    // Content changed → allow a fresh embed attempt after a prior failure.
+    sqlx::query("UPDATE cases SET embedding_failed_at = NULL WHERE id = $1")
+        .bind(case_id)
+        .execute(pool)
+        .await?;
+
+    let base = format!("case_embed:{case_id}");
+    let payload = json!({ "case_id": case_id });
+    let mut tx = pool.begin().await?;
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM job_queue \
+         WHERE kind = $1 AND dedupe_key = $2 AND status IN ('pending', 'running') \
+         FOR UPDATE",
+    )
+    .bind(KIND_CASE_EMBED)
+    .bind(&base)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    match status.as_deref() {
+        None => {
+            // No active base job (or it finished before we locked). Insert base.
+            sqlx::query(
+                r#"
+                INSERT INTO job_queue (kind, payload, dedupe_key)
+                VALUES ($1, $2, $3)
+                ON CONFLICT DO NOTHING
+                "#,
+            )
+            .bind(KIND_CASE_EMBED)
+            .bind(&payload)
+            .bind(&base)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Some("pending") => {
+            // Collapse concurrent edits onto the pending job.
+        }
+        Some("running") => {
+            // Mid-flight embed: queue a refresh under a second fixed key.
+            sqlx::query(
+                r#"
+                INSERT INTO job_queue (kind, payload, dedupe_key)
+                VALUES ($1, $2, $3)
+                ON CONFLICT DO NOTHING
+                "#,
+            )
+            .bind(KIND_CASE_EMBED)
+            .bind(&payload)
+            .bind(format!("case_embed:{case_id}:refresh"))
+            .execute(&mut *tx)
+            .await?;
+        }
+        _ => {}
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Enqueue a project-scoped backfill of missing case embeddings when AI is on.
+///
+/// Single fixed dedupe key `case_embed_backfill:{project}` — `ON CONFLICT` skips
+/// while a pending/running chain is already active. Continuations are enqueued
+/// after the current job settles to `done` (see [`settle_job`]).
+pub async fn enqueue_case_embed_backfill(
+    pool: &PgPool,
+    ai: &crate::config::AiConfig,
+    project_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    if !ai.enabled {
+        return Ok(None);
+    }
+    enqueue_deduped(
+        pool,
+        KIND_CASE_EMBED_BACKFILL,
+        json!({ "project_id": project_id }),
+        format!("case_embed_backfill:{project_id}"),
+    )
+    .await
+}
+
+async fn case_embed_handler(ctx: JobContext) -> Result<(), JobError> {
+    #[derive(Deserialize)]
+    struct Payload {
+        case_id: Uuid,
+    }
+    let payload: Payload = serde_json::from_value(ctx.payload.clone())
+        .map_err(|e| JobError::permanent(format!("case_embed payload: {e}")))?;
+    crate::embeddings::embed_case(
+        &ctx.pool,
+        &ctx.clients.http,
+        &ctx.clients.ai,
+        payload.case_id,
+    )
+    .await;
+    Ok(())
+}
+
+async fn case_embed_backfill_handler(ctx: JobContext) -> Result<JobOutcome, JobError> {
+    #[derive(Deserialize)]
+    struct Payload {
+        project_id: Uuid,
+    }
+    let payload: Payload = serde_json::from_value(ctx.payload.clone())
+        .map_err(|e| JobError::permanent(format!("case_embed_backfill payload: {e}")))?;
+    let limit = ctx.clients.case_backfill_batch;
+    let batch = crate::embeddings::embed_cases_backfill(
+        &ctx.pool,
+        &ctx.clients.http,
+        &ctx.clients.ai,
+        payload.project_id,
+        limit,
+    )
+    .await;
+    // Fixed dedupe key is still held while `running`; settle enqueues after `done`.
+    if batch.scanned as i64 >= limit {
+        Ok(JobOutcome::BackfillMore(payload.project_id))
+    } else {
+        Ok(JobOutcome::Done)
+    }
+}
+
 /// Insert a `webhook_delivery` job. Each delivery row gets its own job.
 pub async fn enqueue_webhook_delivery<'c, E>(
     executor: E,
@@ -336,6 +504,12 @@ async fn settle_job(
         .unwrap_or("-");
     let result = dispatch(JobContext::from_claimed(pool, clients, &job)).await;
     let transition = job_transition(&result, job.attempts);
+    let continue_project = match &result {
+        Ok(JobOutcome::BackfillMore(project_id)) if transition.status == "done" => {
+            Some(*project_id)
+        }
+        _ => None,
+    };
     let updated = finish_claimed_job(pool, job.id, &transition).await?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if updated {
@@ -358,6 +532,15 @@ async fn settle_job(
             duration_ms,
             "job was no longer running when recording the outcome"
         );
+    }
+    if let Some(project_id) = continue_project {
+        if let Err(e) = enqueue_case_embed_backfill(pool, &clients.ai, project_id).await {
+            tracing::warn!(
+                %project_id,
+                error = %e,
+                "enqueue case_embed_backfill continuation failed"
+            );
+        }
     }
     Ok(())
 }
@@ -1165,7 +1348,7 @@ mod tests {
     #[test]
     fn job_transition_covers_done_fail_retry_and_terminal() {
         assert_eq!(
-            job_transition(&Ok(()), 1),
+            job_transition(&Ok(JobOutcome::Done), 1),
             JobTransition {
                 status: "done",
                 error: None,
@@ -1173,14 +1356,14 @@ mod tests {
             }
         );
         assert_eq!(
-            job_transition(&Err(JobError::permanent("bad")), 1).status,
+            job_transition::<JobOutcome>(&Err(JobError::permanent("bad")), 1).status,
             "failed"
         );
-        let retry = job_transition(&Err(JobError::retry("http")), 1);
+        let retry = job_transition::<JobOutcome>(&Err(JobError::retry("http")), 1);
         assert_eq!(retry.status, "pending");
         assert_eq!(retry.error.as_deref(), Some("http"));
         assert_eq!(retry.retry_delay, Some(Duration::from_secs(2)));
-        let terminal = job_transition(&Err(JobError::retry("http")), MAX_ATTEMPTS);
+        let terminal = job_transition::<JobOutcome>(&Err(JobError::retry("http")), MAX_ATTEMPTS);
         assert_eq!(terminal.status, "failed");
         assert!(terminal.error.as_ref().unwrap().contains("stopped after"));
         assert!(terminal.retry_delay.is_none());

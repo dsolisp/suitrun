@@ -287,6 +287,9 @@ pub(crate) async fn insert_case(
     .await?;
     insert_steps(&mut *tx, version_id, &body.steps).await?;
     tx.commit().await?;
+    if let Err(e) = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, case_id).await {
+        tracing::warn!(%case_id, error = %e, "enqueue case_embed failed");
+    }
     Ok(CaseCreated {
         id: case_id,
         external_key,
@@ -448,6 +451,15 @@ pub(crate) async fn update_case(
     if let Some(folder_id) = body.folder_id {
         ensure_in_project(&state.db, Owned::Folder, folder_id, project_id).await?;
     }
+    let mut tx = state.db.begin().await?;
+    let old_title: String = sqlx::query_scalar("SELECT title FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let title_changed = body
+        .title
+        .as_ref()
+        .is_some_and(|new_title| old_title != *new_title);
     ensure_affected(
         sqlx::query(
             r#"UPDATE cases SET title = COALESCE($2, title), folder_id = COALESCE($3, folder_id), priority = COALESCE($4, priority), case_type = COALESCE($5, case_type), tags = COALESCE($6, tags), updated_at = now() WHERE id = $1"#,
@@ -458,10 +470,16 @@ pub(crate) async fn update_case(
         .bind(body.priority.as_deref())
         .bind(body.case_type.as_deref())
         .bind(body.tags.as_ref())
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?
         .rows_affected(),
     )?;
+    tx.commit().await?;
+    if title_changed {
+        if let Err(e) = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await {
+            tracing::warn!(case_id = %id, error = %e, "enqueue case_embed failed");
+        }
+    }
     Ok(Json(load_case(&state, id).await?))
 }
 
@@ -516,6 +534,30 @@ async fn insert_case_version(
 ) -> AppResult<CaseVersionCreated> {
     ensure_step_shared_ids(&state.db, project_id, &body.steps).await?;
     let mut tx = state.db.begin().await?;
+    // Lock first, then read summary in a separate statement. A single
+    // `FOR UPDATE OF c` + JOIN can resume after a wait on a stale snapshot of
+    // `case_versions`, missing a peer-committed version and spuriously enqueueing.
+    let current_version: i32 =
+        sqlx::query_scalar("SELECT current_version FROM cases WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| match e {
+                sqlx::Error::RowNotFound => AppError::NotFound,
+                other => AppError::from(other),
+            })?;
+    let old_summary: String = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(summary, '') FROM case_versions
+        WHERE case_id = $1 AND version = $2
+        "#,
+    )
+    .bind(id)
+    .bind(current_version)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or_default();
+    let summary_changed = old_summary != body.summary;
     let next: i32 = sqlx::query_scalar(
         r#"UPDATE cases SET current_version = current_version + 1, updated_at = now() WHERE id = $1 RETURNING current_version"#,
     )
@@ -538,6 +580,11 @@ async fn insert_case_version(
     .await?;
     insert_steps(&mut *tx, row.id, &body.steps).await?;
     tx.commit().await?;
+    if summary_changed {
+        if let Err(e) = crate::jobs::enqueue_case_embed(&state.db, &state.config.ai, id).await {
+            tracing::warn!(case_id = %id, error = %e, "enqueue case_embed failed");
+        }
+    }
     Ok(row)
 }
 
@@ -723,6 +770,10 @@ pub struct RecommendRequest {
     pub changed_files: Vec<String>,
     #[serde(default)]
     pub run_id: Option<Uuid>,
+    /// Optional short natural-language diff summary (AI on only; ignored when AI is off).
+    /// Server trims, redacts secrets/tokens, and caps at 2000 characters before embedding.
+    #[serde(default)]
+    pub diff_summary: Option<String>,
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{project_id}/recommend", tag = "ai", security(("bearer" = [])),
@@ -736,6 +787,13 @@ pub(crate) async fn recommend_cases(
 ) -> AppResult<Json<crate::recommend::RecommendResult>> {
     user.require_project(project_id)?;
     Ok(Json(
-        crate::recommend::recommend(&state, project_id, &body.changed_files, body.run_id).await?,
+        crate::recommend::recommend(
+            &state,
+            project_id,
+            &body.changed_files,
+            body.run_id,
+            body.diff_summary.as_deref(),
+        )
+        .await?,
     ))
 }

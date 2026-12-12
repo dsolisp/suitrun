@@ -9,25 +9,12 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use serde::Deserialize;
 use serde_json::json;
-use suitrun_api_types::RawFailure;
 
 use crate::config::AiConfig;
+use crate::gold::{self, GoldItem};
 use crate::labeling::{self, AdapterError, Label};
 use crate::triage::{self, signature_from_raw};
-
-#[derive(Debug, Clone, Deserialize)]
-struct GoldItem {
-    id: String,
-    /// Expected cluster bucket (same key ⇒ same signature after normalize).
-    cluster_key: String,
-    raw_failure: RawFailure,
-    /// Human ground truth.
-    label: Label,
-    /// Deterministic stand-in for a model prediction (CI; no LLM).
-    mock_label: Label,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 struct ClusterMetrics {
@@ -80,17 +67,6 @@ fn ratio(num: usize, den: usize) -> f64 {
     } else {
         num as f64 / den as f64
     }
-}
-
-fn load_jsonl(text: &str) -> Result<Vec<GoldItem>, String> {
-    text.lines()
-        .enumerate()
-        .map(|(i, line)| (i, line.trim()))
-        .filter(|(_, line)| !line.is_empty())
-        .map(|(i, line)| {
-            serde_json::from_str(line).map_err(|e| format!("gold.jsonl line {}: {e}", i + 1))
-        })
-        .collect()
 }
 
 fn signatures(items: &[GoldItem]) -> Vec<String> {
@@ -216,12 +192,17 @@ const LIVE_MODEL_ENV: &str = "SUITRUN_AI_MODEL";
 
 #[test]
 fn triage_gold_eval() {
-    let items = load_jsonl(GOLD_JSONL).expect("parse gold.jsonl");
-    assert!(
-        items.len() >= 10,
-        "expected at least 10 gold items, got {}",
-        items.len()
-    );
+    let from_env = std::env::var(gold::GOLD_PATH_ENV).is_ok();
+    let items = gold::load_gold_or_fallback(GOLD_JSONL).expect("parse gold.jsonl");
+    // Committed fixture requires ≥10 items. Custom `SUITRUN_GOLD_PATH` exports may be smaller;
+    // cluster gates still run. Label metrics skip rows without `mock_label`.
+    if !from_env {
+        assert!(
+            items.len() >= 10,
+            "expected at least 10 gold items, got {}",
+            items.len()
+        );
+    }
     let sigs = signatures(&items);
     assert_same_key_same_sig(&items, &sigs);
 
@@ -239,30 +220,50 @@ fn triage_gold_eval() {
 
     let pairs: Vec<_> = items
         .iter()
-        .map(|it| (it.label, Pred::Ok(it.mock_label)))
+        .filter_map(|it| it.mock_label.map(|m| (it.label, Pred::Ok(m))))
         .collect();
+    // Built-in fixture must keep mock_label on every row (no silent shrink).
+    if !from_env {
+        assert_eq!(
+            pairs.len(),
+            items.len(),
+            "committed gold fixture is missing mock_label on some rows"
+        );
+    }
+    if pairs.is_empty() {
+        eprintln!(
+            "triage gold eval: n={} (no mock_label rows; label metrics skipped)",
+            items.len()
+        );
+        return;
+    }
     let labels = label_metrics(&pairs, &[]);
-    assert!(labels.accuracy > 0.5 && labels.accuracy < 1.0, "{labels:?}");
-    assert!(
-        labels.false_quarantine_rate > 0.0,
-        "fixture should include one false quarantine"
-    );
-    assert!(
-        labels.false_quarantine_rate <= FALSE_QUARANTINE_POLICY_MAX,
-        "false_quarantine_rate={:?} exceeds {}",
-        labels.false_quarantine_rate,
-        FALSE_QUARANTINE_POLICY_MAX
-    );
-    assert_eq!(labels.invalid_json_rate, 0.0);
-    assert_eq!(labels.validate_fail_rate, 0.0);
+    // Fixture-tuned thresholds only apply to the committed gold set. Custom
+    // `SUITRUN_GOLD_PATH` exports print the same metrics without failing them.
+    if !from_env {
+        assert!(labels.accuracy > 0.5 && labels.accuracy < 1.0, "{labels:?}");
+        assert!(
+            labels.false_quarantine_rate > 0.0,
+            "fixture should include one false quarantine"
+        );
+        assert!(
+            labels.false_quarantine_rate <= FALSE_QUARANTINE_POLICY_MAX,
+            "false_quarantine_rate={:?} exceeds {}",
+            labels.false_quarantine_rate,
+            FALSE_QUARANTINE_POLICY_MAX
+        );
+        assert_eq!(labels.invalid_json_rate, 0.0);
+        assert_eq!(labels.validate_fail_rate, 0.0);
+    }
 
     eprintln!(
-        "triage gold eval: n={} clusters purity={:.3} collision={:.3}",
+        "triage gold eval: n={} labeled={} clusters purity={:.3} collision={:.3}",
         items.len(),
+        pairs.len(),
         clusters.purity,
         clusters.signature_collision_rate,
     );
-    print_label_metrics("mock_label", items.len(), &labels);
+    print_label_metrics("mock_label", pairs.len(), &labels);
 }
 
 fn pred_from_adapter(err: AdapterError) -> Pred {
@@ -288,7 +289,7 @@ async fn triage_gold_eval_live() {
         ..AiConfig::from_env()
     };
 
-    let items = load_jsonl(GOLD_JSONL).expect("parse gold.jsonl");
+    let items = gold::load_gold_or_fallback(GOLD_JSONL).expect("parse gold.jsonl");
     crate::tls::ensure_crypto_provider();
     let http = reqwest::Client::new();
     let mut pairs = Vec::with_capacity(items.len());

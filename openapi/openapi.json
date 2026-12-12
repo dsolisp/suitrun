@@ -2796,6 +2796,87 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/triage/gold.jsonl": {
+      "get": {
+        "tags": [
+          "triage"
+        ],
+        "operationId": "export_triage_gold",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only labels created at or after this time (RFC3339 or `YYYY-MM-DD` UTC midnight).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Max lines (default 1000, max 5000). Non-integer or `<= 0` → structured 400.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "NDJSON gold lines (empty body when none)",
+            "content": {
+              "application/x-ndjson": {}
+            }
+          },
+          "400": {
+            "description": "Invalid since or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/webhooks": {
       "get": {
         "tags": [
@@ -7753,7 +7834,8 @@
         "enum": [
           "path_token",
           "requirement_link",
-          "failure_history"
+          "failure_history",
+          "semantic"
         ]
       },
       "Recall": {
@@ -7792,6 +7874,13 @@
               "type": "string"
             }
           },
+          "diff_summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional short natural-language diff summary (AI on only; ignored when AI is off).\nServer trims, redacts secrets/tokens, and caps at 2000 characters before embedding."
+          },
           "run_id": {
             "type": [
               "string",
@@ -7812,6 +7901,17 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Recall"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recall_token_only": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Recall",
+                "description": "Token-only recall (no `semantic` reason) for the same `run_id` when AI is on."
               },
               {
                 "type": "null"

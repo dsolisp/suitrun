@@ -30,7 +30,7 @@ fn compare_body(offset: i64, limit: i64, total: i64) -> String {
     )
 }
 
-fn read_http_request(stream: &mut impl Read) -> (String, HashMap<String, String>) {
+fn read_http_request(stream: &mut impl Read) -> (String, HashMap<String, String>, String) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
     loop {
@@ -39,26 +39,47 @@ fn read_http_request(stream: &mut impl Read) -> (String, HashMap<String, String>
             break;
         }
         buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let header_end = pos + 4;
+            let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+            let content_len = headers
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.eq_ignore_ascii_case("content-length") {
+                        v.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                let n = stream.read(&mut tmp).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let end = (header_end + content_len).min(buf.len());
+            let body = String::from_utf8_lossy(&buf[header_end..end]).into_owned();
+            let request_line = headers.lines().next().unwrap_or("");
+            let mut parts = request_line.split_whitespace();
+            let _method = parts.next().unwrap_or("");
+            let target = parts.next().unwrap_or("").to_string();
+            let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let mut params = HashMap::new();
+            for pair in query.split('&').filter(|s| !s.is_empty()) {
+                if let Some((k, v)) = pair.split_once('=') {
+                    params.insert(k.to_string(), v.to_string());
+                }
+            }
+            return (target, params, body);
         }
         if buf.len() > 64 * 1024 {
             break;
         }
     }
-    let text = String::from_utf8_lossy(&buf);
-    let request_line = text.lines().next().unwrap_or("");
-    let mut parts = request_line.split_whitespace();
-    let _method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("").to_string();
-    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
-    let mut params = HashMap::new();
-    for pair in query.split('&').filter(|s| !s.is_empty()) {
-        if let Some((k, v)) = pair.split_once('=') {
-            params.insert(k.to_string(), v.to_string());
-        }
-    }
-    (target, params)
+    (String::new(), HashMap::new(), String::new())
 }
 
 fn write_json(stream: &mut impl Write, body: &str) {
@@ -70,14 +91,22 @@ fn write_json(stream: &mut impl Write, body: &str) {
 }
 
 fn spawn_stub(paths: Arc<Mutex<Vec<String>>>) -> String {
+    spawn_stub_with_bodies(paths, Arc::new(Mutex::new(Vec::new())))
+}
+
+fn spawn_stub_with_bodies(
+    paths: Arc<Mutex<Vec<String>>>,
+    bodies: Arc<Mutex<Vec<String>>>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let (target, params) = read_http_request(&mut stream);
+            let (target, params, body) = read_http_request(&mut stream);
             paths.lock().unwrap().push(target.clone());
+            bodies.lock().unwrap().push(body);
             let path = target.split('?').next().unwrap_or(target.as_str());
 
             if path.contains("/compare") {
@@ -107,6 +136,27 @@ fn spawn_stub(paths: Arc<Mutex<Vec<String>>>) -> String {
                     &mut stream,
                     r#"{"items":[],"total":0,"limit":5,"offset":0}"#,
                 );
+            } else if path.ends_with("/triage/gold.jsonl") {
+                if params.get("limit").map(String::as_str) == Some("403") {
+                    let body = r#"{"detail":"forbidden"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if params.get("since").map(String::as_str) == Some("EMPTY") {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let line = r#"{"id":"g1","cluster_key":"sig","raw_failure":{"type":"Error","message":"x"},"label":"flaky","mock_label":"flaky"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}\n",
+                        line.len() + 1
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            } else if path.ends_with("/recommend") {
+                write_json(&mut stream, r#"{"recommendations":[],"risk_notes":[]}"#);
             } else if path.starts_with("/api/v1/runs/") && path.matches('/').count() == 4 {
                 // GET /api/v1/runs/{id}
                 write_json(&mut stream, r#"{"status":"open"}"#);
@@ -263,4 +313,180 @@ fn summary_open_failures_pending_and_closed_zero_skips_wait() {
         !logged.iter().any(|p| p.contains("/clusters")),
         "zero failures must not wait on clusters: {logged:?}"
     );
+}
+
+#[test]
+fn triage_export_gold_writes_file_and_passes_query() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub(paths.clone());
+    let out =
+        std::env::temp_dir().join(format!("suitrun-gold-export-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let project = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let since = "2026-01-01T00:00:00Z";
+
+    let out_s = out.to_string_lossy().to_string();
+    let run = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "triage",
+            "export-gold",
+            "--project-id",
+            project,
+            "--out",
+            &out_s,
+            "--since",
+            since,
+            "--limit",
+            "25",
+        ])
+        .output()
+        .expect("export-gold");
+    assert!(
+        run.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let body = std::fs::read_to_string(&out).expect("read gold");
+    assert!(body.contains("\"cluster_key\":\"sig\""), "{body}");
+    let logged = paths.lock().unwrap().clone();
+    let hit = logged
+        .iter()
+        .find(|p| p.contains("/triage/gold.jsonl"))
+        .expect("gold request");
+    assert!(
+        hit.contains(&format!("/projects/{project}/triage/gold.jsonl")),
+        "{hit}"
+    );
+    assert!(hit.contains("limit=25"), "{hit}");
+    assert!(
+        hit.contains("since=2026-01-01T00%3A00%3A00Z"),
+        "since must be percent-encoded by reqwest: {hit}"
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn triage_export_gold_empty_200_writes_empty_file() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub(paths.clone());
+    let out = std::env::temp_dir().join(format!("suitrun-gold-empty-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let out_s = out.to_string_lossy().to_string();
+    let run = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "triage",
+            "export-gold",
+            "--project-id",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "--out",
+            &out_s,
+            "--since",
+            "EMPTY",
+        ])
+        .output()
+        .expect("export-gold empty");
+    assert!(
+        run.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let body = std::fs::read_to_string(&out).expect("read empty gold");
+    assert_eq!(body, "");
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn triage_export_gold_non_2xx_exits_nonzero() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub(paths.clone());
+    let out = std::env::temp_dir().join(format!("suitrun-gold-err-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let out_s = out.to_string_lossy().to_string();
+    let run = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "triage",
+            "export-gold",
+            "--project-id",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "--out",
+            &out_s,
+            "--limit",
+            "403",
+        ])
+        .output()
+        .expect("export-gold 403");
+    assert!(
+        !run.status.success(),
+        "expected failure; stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        err.contains("403") || String::from_utf8_lossy(&run.stdout).contains("403"),
+        "stdout={} stderr={err}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    assert!(!out.exists(), "non-2xx must not create the output file");
+}
+
+#[test]
+fn recommend_sends_diff_summary_in_json_body() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let url = spawn_stub_with_bodies(paths.clone(), bodies.clone());
+    let project = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let run = cli()
+        .args([
+            "--url",
+            &url,
+            "--token",
+            "t",
+            "recommend",
+            "--project-id",
+            project,
+            "--file",
+            "src/auth/LoginPage.tsx",
+            "--diff-summary",
+            "checkout payment gateway",
+        ])
+        .output()
+        .expect("recommend");
+    assert!(
+        run.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let logged = paths.lock().unwrap().clone();
+    assert!(
+        logged
+            .iter()
+            .any(|p| p.contains(&format!("/projects/{project}/recommend"))),
+        "{logged:?}"
+    );
+    let bodies = bodies.lock().unwrap().clone();
+    let hit = bodies
+        .iter()
+        .find(|b| b.contains("diff_summary"))
+        .expect("recommend body");
+    assert!(
+        hit.contains("\"diff_summary\":\"checkout payment gateway\""),
+        "{hit}"
+    );
+    assert!(hit.contains("LoginPage.tsx"), "{hit}");
 }

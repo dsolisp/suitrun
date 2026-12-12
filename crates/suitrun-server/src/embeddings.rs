@@ -1,6 +1,7 @@
-//! Cluster embeddings for similar-failure search (issue #64).
+//! Cluster embeddings for similar-failure search (issue #64) and case
+//! embeddings for semantic recommend (issue #111).
 //!
-//! Runs in the triage worker path only. Never blocks result ingest.
+//! Worker-only writes. Never blocks result ingest or case HTTP writes.
 //! With AI off this module is a no-op and `similar` returns `{disabled:true,items:[]}`.
 
 use pgvector::Vector;
@@ -17,6 +18,12 @@ use crate::triage;
 /// Fixed column dimension for `result_clusters.embedding`.
 /// Matches Ollama `nomic-embed-text` (default `SUITRUN_AI_EMBEDDING_MODEL`).
 pub const EMBEDDING_DIM: usize = 768;
+
+/// Max cases scanned per backfill job before continuing with a new job.
+pub const CASE_BACKFILL_BATCH: i64 = 100;
+
+/// Failures newer than this are skipped by backfill; older ones are retried.
+pub const EMBED_FAIL_COOLDOWN: &str = "24 hours";
 
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct SimilarCluster {
@@ -158,4 +165,169 @@ pub async fn similar_clusters(
     .fetch_all(pool)
     .await?;
     Ok(Some(rows))
+}
+
+/// Text embedded for a case: title + external_key (+ latest summary when present).
+/// Redacts secrets; does **not** run fingerprint `normalize_text` (that collapses paths).
+pub(crate) fn case_embed_source(external_key: &str, title: &str, summary: &str) -> String {
+    let mut parts = Vec::with_capacity(3);
+    let title = title.trim();
+    let key = external_key.trim();
+    let summary = summary.trim();
+    if !title.is_empty() {
+        parts.push(title);
+    }
+    if !key.is_empty() {
+        parts.push(key);
+    }
+    if !summary.is_empty() {
+        parts.push(summary);
+    }
+    triage::redact_text(&parts.join("\n"))
+}
+
+#[derive(sqlx::FromRow)]
+struct CaseEmbedRow {
+    id: Uuid,
+    external_key: String,
+    title: String,
+    summary: String,
+}
+
+const CASE_EMBED_SELECT: &str = r#"
+    SELECT c.id, c.external_key, c.title, COALESCE(cv.summary, '') AS summary
+    FROM cases c
+    LEFT JOIN case_versions cv ON cv.case_id = c.id AND cv.version = c.current_version
+"#;
+
+async fn load_case_embed_row(pool: &PgPool, case_id: Uuid) -> Option<CaseEmbedRow> {
+    sqlx::query_as(&format!("{CASE_EMBED_SELECT} WHERE c.id = $1"))
+        .bind(case_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn mark_case_embed_failed(pool: &PgPool, case_id: Uuid) {
+    if let Err(e) = sqlx::query(
+        "UPDATE cases SET embedding_failed_at = now() WHERE id = $1 AND embedding IS NULL",
+    )
+    .bind(case_id)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%case_id, error = %e, "case embeddings: mark failed_at failed");
+    }
+}
+
+async fn store_case_embedding(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    ai: &AiConfig,
+    row: &CaseEmbedRow,
+    only_if_null: bool,
+) -> bool {
+    let text = case_embed_source(&row.external_key, &row.title, &row.summary);
+    if text.is_empty() {
+        mark_case_embed_failed(pool, row.id).await;
+        return false;
+    }
+    match embed_text(http, ai, &text).await {
+        Ok(vec) => {
+            let sql = if only_if_null {
+                "UPDATE cases SET embedding = $2, embedding_failed_at = NULL \
+                 WHERE id = $1 AND embedding IS NULL"
+            } else {
+                "UPDATE cases SET embedding = $2, embedding_failed_at = NULL WHERE id = $1"
+            };
+            if let Err(e) = sqlx::query(sql).bind(row.id).bind(vec).execute(pool).await {
+                tracing::warn!(case_id = %row.id, error = %e, "case embeddings: store failed");
+                mark_case_embed_failed(pool, row.id).await;
+                return false;
+            }
+            true
+        }
+        Err(e) => {
+            tracing::warn!(case_id = %row.id, error = %e, "case embeddings: skipped");
+            mark_case_embed_failed(pool, row.id).await;
+            false
+        }
+    }
+}
+
+/// Embed one case (overwrite). AI off → no-op.
+pub async fn embed_case(pool: &PgPool, http: &reqwest::Client, ai: &AiConfig, case_id: Uuid) {
+    if !ai.enabled {
+        return;
+    }
+    let Some(row) = load_case_embed_row(pool, case_id).await else {
+        return;
+    };
+    let _ = store_case_embedding(pool, http, ai, &row, false).await;
+}
+
+/// Result of one backfill batch.
+#[derive(Debug, Clone, Copy)]
+pub struct BackfillBatch {
+    pub scanned: usize,
+}
+
+/// Embed up to `limit` NULL-embedding cases eligible for retry.
+/// Skips failures newer than [`EMBED_FAIL_COOLDOWN`] (cleared on content change / success).
+/// AI off → empty batch.
+pub async fn embed_cases_backfill(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    ai: &AiConfig,
+    project_id: Uuid,
+    limit: i64,
+) -> BackfillBatch {
+    if !ai.enabled {
+        return BackfillBatch { scanned: 0 };
+    }
+    let limit = limit.clamp(1, 200);
+    let Ok(rows) = sqlx::query_as::<_, CaseEmbedRow>(&format!(
+        "{CASE_EMBED_SELECT}
+        WHERE c.project_id = $1
+          AND c.embedding IS NULL
+          AND (c.embedding_failed_at IS NULL
+               OR c.embedding_failed_at < now() - interval '{EMBED_FAIL_COOLDOWN}')
+        ORDER BY c.id
+        LIMIT $2"
+    ))
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    else {
+        tracing::warn!(%project_id, "case embeddings: backfill load failed");
+        return BackfillBatch { scanned: 0 };
+    };
+    let scanned = rows.len();
+    for row in &rows {
+        // Failures set embedding_failed_at; cooldown keeps them out of the next pass.
+        let _ = store_case_embedding(pool, http, ai, row, true).await;
+    }
+    BackfillBatch { scanned }
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    #[test]
+    fn case_embed_source_keeps_deep_paths() {
+        let path = "apps/web/src/pages/checkout/PaymentForm.tsx";
+        let out = case_embed_source("KEY-1", path, "covers checkout PaymentForm");
+        assert!(
+            out.contains(path) || out.contains("checkout/PaymentForm.tsx"),
+            "path segments must survive: {out}"
+        );
+        assert!(
+            !out.contains("<PATH>"),
+            "must not fingerprint-normalize: {out}"
+        );
+        assert!(out.contains("KEY-1"), "{out}");
+    }
 }

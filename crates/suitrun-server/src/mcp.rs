@@ -106,6 +106,8 @@ struct RecommendArgs {
     changed_files: Vec<String>,
     #[serde(default)]
     run_id: Option<Uuid>,
+    #[serde(default)]
+    diff_summary: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -275,6 +277,7 @@ impl SuitrunMcp {
                 args.project_id,
                 &args.changed_files,
                 args.run_id,
+                args.diff_summary.as_deref(),
             )
             .await?,
         )
