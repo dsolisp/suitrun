@@ -164,7 +164,9 @@ On GitHub Actions the same four values are picked up with the flags omitted. The
 
 ## 5. Live Playwright reporter
 
-`@suitrun/playwright-reporter` streams each finished test to `POST /api/v1/runs/{id}/results/bulk` during the suite so the run page / SSE update before the process exits. It reuses `@suitrun/api-client` and the same `external_key` rules as `import-playwright` ([import-formats.md](import-formats.md)).
+`@suitrun/playwright-reporter` streams each finished test to `POST /api/v1/runs/{id}/results/bulk` during the suite so the run page / SSE update before the process exits. It reuses `@suitrun/api-client` and the same `external_key` rules as `import-playwright` ([import-formats.md](import-formats.md)). Requires Node **≥ 20.3**.
+
+**Install:** the package lives in this monorepo (`packages/playwright-reporter`). From a Suitrun checkout, depend on the workspace package and build it (`npm run build -w @suitrun/playwright-reporter` emits `dist/`). It is not published to the public npm registry yet — point Playwright at the built package path or add it via `file:` / workspace protocol in your own repo.
 
 ```ts
 // playwright.config.ts
@@ -175,24 +177,31 @@ export default defineConfig({
     [
       '@suitrun/playwright-reporter',
       {
-        // Or set SUITRUN_URL / SUITRUN_TOKEN / SUITRUN_RUN_ID|SUITRUN_PROJECT_ID
+        // Or set SUITRUN_URL / SUITRUN_TOKEN / SUITRUN_RUN_ID | SUITRUN_PROJECT_ID
         url: process.env.SUITRUN_URL,
         token: process.env.SUITRUN_TOKEN,
         projectId: process.env.SUITRUN_PROJECT_ID, // creates a run when runId is omitted
-        // runId: process.env.SUITRUN_RUN_ID,
-        batchSize: 10,          // default 10; flush also runs on onEnd
-        strict: true,           // fail the Playwright run if unmatched keys remain
-        closeRun: true,         // PUT status=closed on onEnd
-        requestTimeoutMs: 5000, // bounded; network errors never fail the suite
+        // runId: process.env.SUITRUN_RUN_ID,     // wins over projectId when both set
+        batchSize: 10,          // default 10; clamped to 1..500; also flushes on a timer + onEnd
+        strict: true,           // fail only when Suitrun returns unmatched external_keys
+        closeRun: true,         // closes only runs this reporter created (not a shared runId)
+        requestTimeoutMs: 5000, // per-request timeout
+        env: process.env.GITHUB_ACTIONS ? 'ci' : undefined,
+        commitSha: process.env.GITHUB_SHA,
+        branch: process.env.GITHUB_REF_NAME,
       },
     ],
   ],
 })
 ```
 
-Env fallbacks: `SUITRUN_URL`, `SUITRUN_TOKEN`, `SUITRUN_PROJECT_ID`, `SUITRUN_RUN_ID`.
+Env fallbacks: `SUITRUN_URL`, `SUITRUN_TOKEN`, `SUITRUN_PROJECT_ID`, `SUITRUN_RUN_ID`. Empty/whitespace option values fall through to env. Optional metadata: `env`, `commitSha`, `branch` (no automatic CI detection — pass them explicitly as above).
 
-Transport errors (timeouts, closed port, 4xx/5xx) are logged once and ignored so Playwright keeps running. Unmatched keys are printed in the end-of-run summary; with `strict: true` the reporter returns a failed status from `onEnd`.
+**Shards:** share one `runId` across shards; leave `closeRun` false (default) or omit it — this reporter never closes a caller-supplied `runId`. Close once from CI after all shards finish. `closeRun: true` only closes a run created via `projectId`.
+
+**Reliability:** each batch uses a unique `Idempotency-Key` (`pw-reporter-{runId}-{instanceId}-{seq}`). Transient network/5xx errors retry a few times with the same key; 4xx is not retried. After consecutive failures (or 401/403) a circuit breaker stops further posts and **drops** remaining queued results (they are not buffered forever). `onEnd` waits up to a bounded deadline for in-flight flushes. Transport/auth failures are logged once and never fail the Playwright run.
+
+**`strict`:** applies only to unmatched `external_key`s returned by Suitrun. Unreachable servers, timeouts, and 401/403 do not fail the suite under `strict`.
 
 **Artifacts:** this reporter posts result rows only. Upload screenshots / traces / videos with `suitrun-cli results import-playwright` (or the GitHub Action) after the suite, or `results upload-artifact` for a known `result_id`.
 

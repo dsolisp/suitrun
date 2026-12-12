@@ -1,0 +1,92 @@
+{
+  "suites": [
+    {
+      "title": "login.spec.ts",
+      "file": "tests/login.spec.ts",
+      "specs": [],
+      "suites": [
+        {
+          "title": "login",
+          "file": "tests/login.spec.ts",
+          "suites": [
+            {
+              "title": "nested",
+              "file": "tests/login.spec.ts",
+              "specs": [
+                {
+                  "title": "shows an error banner",
+                  "file": "tests/login.spec.ts",
+                  "tests": [
+                    {
+                      "projectName": "chromium",
+                      "results": [{ "status": "failed", "retry": 0 }, { "status": "failed", "retry": 1 }]
+                    },
+                    {
+                      "projectName": "firefox",
+                      "results": [{ "status": "passed", "retry": 0 }]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "flat.spec.ts",
+      "file": "flat.spec.ts",
+      "specs": [
+        {
+          "title": "times out",
+          "tests": [
+            {
+              "projectName": "",
+              "results": [{ "status": "timedOut", "retry": 0 }]
+            }
+          ]
+        },
+        {
+          "title": "",
+          "file": "flat.spec.ts",
+          "tests": [
+            {
+              "projectName": "",
+              "results": [{ "status": "passed", "retry": 0 }]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "win.spec.ts",
+      "file": "tests\\nested\\win.spec.ts",
+      "specs": [
+        {
+          "title": "handles windows paths & specials",
+          "tests": [
+            {
+              "projectName": "webkit",
+              "results": [{ "status": "skipped", "retry": 0 }]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "sub/dir/deep.spec.ts",
+      "file": "sub/dir/deep.spec.ts",
+      "specs": [
+        {
+          "title": "deep path",
+          "tests": [
+            {
+              "projectName": "chromium",
+              "results": [{ "status": "passed", "retry": 0 }]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

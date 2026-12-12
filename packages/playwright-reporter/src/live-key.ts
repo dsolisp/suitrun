@@ -1,6 +1,10 @@
 import path from 'node:path'
 import type { Suite, TestCase } from '@playwright/test/reporter'
-import { externalKey } from './external-key.js'
+import {
+  externalKey,
+  normalizePathSep,
+  pathBasename,
+} from './external-key.js'
 
 /**
  * Derive project / file / suite titles / title from the live Playwright suite
@@ -24,20 +28,20 @@ export function keyPartsFromTest(
 
   for (const s of chain) {
     if (s.type === 'project') {
-      project = (s.project()?.name ?? s.title ?? '').trim()
+      // Prefer FullProject.name; empty projectName in JSON → no project segment.
+      project = (s.project()?.name ?? '').trim()
       continue
     }
     if (s.type === 'file') {
-      const raw = s.location?.file ?? s.title ?? ''
+      const raw = (s.location?.file ?? s.title ?? '').trim()
       file = relativize(raw, rootDir)
-      // JSON walker may keep a non-duplicating file-suite title; live file
-      // suites use the path as title, which duplicates `file` and is omitted.
+      // File-suite title that duplicates the path/basename is omitted (JSON parity).
       const title = s.title.trim()
       if (
         title !== '' &&
         suiteTitles.length === 0 &&
         title !== file &&
-        title !== path.basename(file)
+        title !== pathBasename(file)
       ) {
         suiteTitles.push(title)
       }
@@ -48,7 +52,7 @@ export function keyPartsFromTest(
       if (title === '') continue
       const duplicatesFile =
         suiteTitles.length === 0 &&
-        (title === path.basename(file) || title === file)
+        (title === pathBasename(file) || title === file)
       if (!duplicatesFile) {
         suiteTitles.push(title)
       }
@@ -56,7 +60,7 @@ export function keyPartsFromTest(
   }
 
   if (!file) {
-    file = relativize(test.location.file, rootDir)
+    file = relativize((test.location.file ?? '').trim(), rootDir)
   }
 
   const title = test.title.trim() || file
@@ -68,14 +72,26 @@ export function externalKeyForTest(test: TestCase, rootDir: string): string {
   return externalKey(project, file, suiteTitles, title)
 }
 
-function relativize(filePath: string, rootDir: string): string {
+/**
+ * Prefer a path relative to `rootDir` with `/` separators.
+ * Never emit OS-absolute / drive-letter paths into `external_key`.
+ */
+export function relativize(filePath: string, rootDir: string): string {
   if (!filePath) return ''
+  const asPosix = normalizePathSep(filePath)
   const abs = path.isAbsolute(filePath)
     ? filePath
     : path.resolve(rootDir, filePath)
-  let rel = path.relative(rootDir, abs)
-  if (!rel || rel.startsWith('..')) {
-    rel = filePath
+  const rel = path.relative(rootDir, abs)
+  if (
+    rel &&
+    rel !== '..' &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  ) {
+    return normalizePathSep(rel)
   }
-  return rel.split(path.sep).join('/')
+  // Outside rootDir: drop drive / leading abs so keys stay portable.
+  const trimmed = asPosix.replace(/^[A-Za-z]:/, '').replace(/^\/+/, '')
+  return trimmed || pathBasename(asPosix)
 }

@@ -19,7 +19,7 @@ docker compose -f docker-compose.yml pull
 docker compose -f docker-compose.yml up -d
 ```
 
-Image path: `ghcr.io/dsolisp/suitrun:${SUITRUN_VERSION:-latest}`. Production TLS setup: [deployment.md](deployment.md).
+Image path: `ghcr.io/dsolisp/suitrun:${SUITRUN_VERSION:-latest}`. New GHCR packages start private until package visibility is set to Public. Production TLS setup: [deployment.md](deployment.md).
 
 Open [http://localhost:8080](http://localhost:8080). With `SUITRUN_ENV=dev` the compose file boots:
 

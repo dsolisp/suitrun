@@ -134,6 +134,7 @@ jobs:
       - run: npm run build
       - run: npm run generate
       - run: git diff --exit-code -- packages/api-client/src/schema.ts
+
   docker:
     runs-on: ubuntu-latest
     steps:

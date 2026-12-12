@@ -1,4 +1,9 @@
 [
-  "chromium > tests/login.spec.ts > login > shows an error banner",
-  "chromium > tests/login.spec.ts > login > shows an error banner"
+  "chromium > tests/login.spec.ts > login > nested > shows an error banner",
+  "chromium > tests/login.spec.ts > login > nested > shows an error banner",
+  "firefox > tests/login.spec.ts > login > nested > shows an error banner",
+  "flat.spec.ts > times out",
+  "flat.spec.ts",
+  "webkit > tests/nested/win.spec.ts > handles windows paths & specials",
+  "chromium > sub/dir/deep.spec.ts > deep path"
 ]

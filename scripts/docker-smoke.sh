@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Shared image smoke checks for CI and the GHCR release job.
+# Verifies: non-root UID, writable attachments dir, `suitrun --help`,
+# and `suitrun migrate --help` (CLI help only — does not run a DB migration).
 # Usage: scripts/docker-smoke.sh <image>
 set -euo pipefail
 

@@ -26,7 +26,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
-Image: `ghcr.io/dsolisp/suitrun:${SUITRUN_VERSION:-latest}` (built from the repo `Dockerfile` on each `v*` tag). Local `docker compose up` still builds from source via `docker-compose.override.yml`.
+Image: `ghcr.io/dsolisp/suitrun:${SUITRUN_VERSION:-latest}` (built from the repo `Dockerfile` on each `v*` tag). New GHCR packages start **private** until you set visibility to Public under the repo’s Packages settings. Local `docker compose up` still builds from source via `docker-compose.override.yml`.
 
 Upgrade:
 

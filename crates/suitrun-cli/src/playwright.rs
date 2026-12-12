@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::model::{
     blank_to_none, cap_raw_failure, decode_b64, infer_error_type, join_parts, readable_comment,
-    ArtifactBody, ParsedCase, PlannedArtifact, RawFailure,
+    strip_ansi, ArtifactBody, ParsedCase, PlannedArtifact, RawFailure,
 };
 
 #[derive(Debug, Deserialize)]
@@ -109,11 +109,13 @@ fn walk_suite(
     report_dir: &Path,
     out: &mut Vec<ParsedCase>,
 ) {
-    let file = suite
+    let file_owned = suite
         .file
         .as_deref()
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-        .or(inherited_file);
+        .map(normalize_path_sep);
+    let file = file_owned.as_deref().or(inherited_file);
     let mut titles = suite_titles.to_vec();
     if let Some(title) = suite
         .title
@@ -121,11 +123,9 @@ fn walk_suite(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let base = file
-            .and_then(|path| Path::new(path).file_name())
-            .and_then(|name| name.to_str());
+        let base = file.map(path_basename);
         let duplicates_file =
-            suite_titles.is_empty() && (base == Some(title) || file == Some(title));
+            suite_titles.is_empty() && (base.as_deref() == Some(title) || file == Some(title));
         if !duplicates_file {
             titles.push(title.to_string());
         }
@@ -146,12 +146,13 @@ fn push_spec(
     out: &mut Vec<ParsedCase>,
 ) {
     let title = spec.title.trim().to_string();
-    let file = spec
+    let file_owned = spec
         .file
         .as_deref()
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-        .or(inherited_file)
-        .unwrap_or("");
+        .map(normalize_path_sep);
+    let file = file_owned.as_deref().or(inherited_file).unwrap_or("");
     for test in &spec.tests {
         let project = test.project_name.as_deref().unwrap_or("").trim();
         for result in &test.results {
@@ -161,6 +162,20 @@ fn push_spec(
             }
         }
     }
+}
+
+/// Normalize `\` → `/` so Linux and Windows reports share the same keys.
+pub fn normalize_path_sep(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+fn path_basename(path: &str) -> String {
+    let norm = normalize_path_sep(path);
+    norm.rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn one_result(
@@ -240,28 +255,36 @@ fn raw_from_errors(errors: &[&PwError], stdout: String, stderr: String) -> Optio
     let mut stacks = Vec::new();
     let mut failure_type = None;
     for error in errors {
-        let message = error.message.as_deref().unwrap_or("").trim();
-        let stack = error.stack.as_deref().unwrap_or("").trim();
+        let message = strip_ansi(error.message.as_deref().unwrap_or(""))
+            .trim()
+            .to_string();
+        let stack = strip_ansi(error.stack.as_deref().unwrap_or(""))
+            .trim()
+            .to_string();
         if message.is_empty() && stack.is_empty() {
             continue;
         }
         if failure_type.is_none() {
-            let source = if message.is_empty() { stack } else { message };
+            let source = if message.is_empty() {
+                stack.as_str()
+            } else {
+                message.as_str()
+            };
             failure_type = infer_error_type(source);
         }
         if !message.is_empty() {
-            messages.push(message.to_string());
+            messages.push(message);
         }
         if !stack.is_empty() {
-            stacks.push(stack.to_string());
+            stacks.push(stack);
         }
     }
     let raw = RawFailure {
         failure_type,
         message: join_parts(&messages),
         stack: join_parts(&stacks),
-        stdout: blank_to_none(stdout),
-        stderr: blank_to_none(stderr),
+        stdout: blank_to_none(strip_ansi(&stdout)),
+        stderr: blank_to_none(strip_ansi(&stderr)),
     };
     if raw.is_empty() {
         None
@@ -466,9 +489,9 @@ mod tests {
 
     #[test]
     fn fixture_external_keys_match_shared_golden() {
-        // Shared with packages/playwright-reporter (both read these two files).
+        // Shared with packages/playwright-reporter (key-matrix + golden keys).
         let dir = fixtures_dir();
-        let text = std::fs::read_to_string(dir.join("playwright-report.json")).unwrap();
+        let text = std::fs::read_to_string(dir.join("playwright-key-matrix.json")).unwrap();
         let cases = parse_playwright_report(&text, &dir).unwrap();
         let expected: Vec<String> = serde_json::from_str(
             &std::fs::read_to_string(dir.join("playwright-external-keys.json")).unwrap(),
@@ -476,6 +499,34 @@ mod tests {
         .unwrap();
         let keys: Vec<String> = cases.into_iter().map(|c| c.external_key).collect();
         assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn windows_separators_normalize_in_external_key() {
+        assert_eq!(
+            normalize_path_sep(r"tests\nested\win.spec.ts"),
+            "tests/nested/win.spec.ts"
+        );
+        let key = external_key(
+            "webkit",
+            &normalize_path_sep(r"tests\nested\win.spec.ts"),
+            &[],
+            "handles windows paths & specials",
+        );
+        assert_eq!(
+            key,
+            "webkit > tests/nested/win.spec.ts > handles windows paths & specials"
+        );
+    }
+
+    #[test]
+    fn strip_ansi_in_comment() {
+        use crate::model::{readable_comment, strip_ansi};
+        assert_eq!(strip_ansi("\u{1b}[31mError\u{1b}[0m: boom"), "Error: boom");
+        assert_eq!(
+            readable_comment(Some("Error"), Some("\u{1b}[31mError: boom\u{1b}[0m"), None),
+            "Error: boom"
+        );
     }
 
     #[test]

@@ -1,8 +1,14 @@
 export { default } from './reporter.js'
 export { default as SuitrunReporter } from './reporter.js'
-export { externalKey, keysFromPlaywrightJson } from './external-key.js'
+export { externalKey, normalizePathSep, pathBasename } from './external-key.js'
+export { externalKeyForTest, keyPartsFromTest, relativize } from './live-key.js'
+export { mapStatus, retryToAttempt, durationMs } from './status.js'
+export {
+  stripAnsi,
+  capText,
+  buildRawFailure,
+  readableComment,
+  RAW_TEXT_LIMIT,
+} from './failure.js'
+export { resolveOptions } from './options.js'
 export type { SuitrunReporterOptions } from './options.js'
-export type {
-  ExternalKeyCase,
-  PlaywrightJsonReport,
-} from './external-key.js'

@@ -1,9 +1,18 @@
 # Local/dev override (auto-merged by `docker compose up`).
-# Builds app/worker from the repo Dockerfile. Production uses
+# Builds the Dockerfile once as `suitrun:local`. Production uses
 # `docker compose -f docker-compose.yml -f docker-compose.prod.yml`
 # which does not load this file, so those hosts pull GHCR images only.
 services:
   app:
+    image: suitrun:local
     build: .
+    pull_policy: build
   worker:
-    build: .
+    image: suitrun:local
+    # No `build:` here — reuse the image produced by `app`.
+    pull_policy: never
+    depends_on:
+      db:
+        condition: service_healthy
+      app:
+        condition: service_started

@@ -68,11 +68,26 @@ impl ParsedCase {
 
 /// Cap raw failure text fields before they leave the CLI.
 pub fn cap_raw_failure(raw: &mut RawFailure) {
-    raw.failure_type = raw.failure_type.take().map(|s| cap_text(s, 200));
-    raw.message = raw.message.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
-    raw.stack = raw.stack.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
-    raw.stdout = raw.stdout.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
-    raw.stderr = raw.stderr.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
+    raw.failure_type = raw
+        .failure_type
+        .take()
+        .map(|s| cap_text(strip_ansi(&s), 200));
+    raw.message = raw
+        .message
+        .take()
+        .map(|s| cap_text(strip_ansi(&s), RAW_TEXT_LIMIT));
+    raw.stack = raw
+        .stack
+        .take()
+        .map(|s| cap_text(strip_ansi(&s), RAW_TEXT_LIMIT));
+    raw.stdout = raw
+        .stdout
+        .take()
+        .map(|s| cap_text(strip_ansi(&s), RAW_TEXT_LIMIT));
+    raw.stderr = raw
+        .stderr
+        .take()
+        .map(|s| cap_text(strip_ansi(&s), RAW_TEXT_LIMIT));
 }
 
 pub fn blank_to_none(value: impl AsRef<str>) -> Option<String> {
@@ -82,6 +97,29 @@ pub fn blank_to_none(value: impl AsRef<str>) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
+}
+
+/// Strip CSI SGR sequences (`\x1b[…m`) so comments/keys stay portable.
+pub fn strip_ansi(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'm' {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let ch = value[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 pub fn cap_text(value: String, limit: usize) -> String {
@@ -117,7 +155,12 @@ pub fn readable_comment(
     message: Option<&str>,
     stack: Option<&str>,
 ) -> String {
-    let message = message.map(first_line).filter(|s| !s.is_empty());
+    let message_owned = message.map(|m| strip_ansi(m));
+    let stack_owned = stack.map(|s| strip_ansi(s));
+    let message = message_owned
+        .as_deref()
+        .map(first_line)
+        .filter(|s| !s.is_empty());
     let failure_type = failure_type.map(str::trim).filter(|s| !s.is_empty());
     let text = match (failure_type, message) {
         (Some(ty), Some(message)) => {
@@ -130,7 +173,7 @@ pub fn readable_comment(
         }
         (None, Some(message)) => message.to_string(),
         (Some(ty), None) => ty.to_string(),
-        (None, None) => first_line(stack.unwrap_or("")).to_string(),
+        (None, None) => first_line(stack_owned.as_deref().unwrap_or("")).to_string(),
     };
     truncate_chars(text.trim(), 500)
 }

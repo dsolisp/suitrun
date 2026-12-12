@@ -1,6 +1,6 @@
 # Publish suitrun-cli (GitHub Release asset) and the multi-arch server image (GHCR).
-# Tag example: v0.1.0 → ghcr.io/dsolisp/suitrun:0.1.0 (+ :latest for non-prerelease).
-name: release-cli
+# Tag example: v0.1.0 → ghcr.io/<owner>/<repo>:0.1.0 (+ :latest for non-prerelease).
+name: release
 
 on:
   push:
@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
   linux:
@@ -29,12 +28,15 @@ jobs:
         with:
           body: |
             - `suitrun-cli-x86_64-unknown-linux-gnu` — HTTP client for the GitHub Action
-            - Server image: `ghcr.io/dsolisp/suitrun` (see image job)
+            - Server image: `ghcr.io/${{ github.repository }}` (see image job)
           files: suitrun-cli-x86_64-unknown-linux-gnu
           generate_release_notes: true
 
   image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -44,10 +46,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name
+        id: image
+        run: echo "name=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: ghcr.io/dsolisp/suitrun
+          images: ${{ steps.image.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

@@ -1,27 +1,27 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import {
   externalKey,
-  keysFromPlaywrightJson,
-  type PlaywrightJsonReport,
+  normalizePathSep,
+  pathBasename,
 } from '../src/external-key.js'
-
-const repoRoot = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../..',
-)
-const fixturePath = path.join(
-  repoRoot,
-  'crates/suitrun-cli/fixtures/playwright-report.json',
-)
+import { externalKeyForTest, relativize } from '../src/live-key.js'
+import {
+  fixturesDir,
+  readFixture,
+  realisticTest,
+  suiteTreeFromJsonReport,
+} from './helpers.js'
 
 describe('externalKey', () => {
   it('joins non-empty parts and skips a duplicate trailing title', () => {
     assert.equal(
-      externalKey('chromium', 'tests/login.spec.ts', ['login'], 'shows an error banner'),
+      externalKey(
+        'chromium',
+        'tests/login.spec.ts',
+        ['login'],
+        'shows an error banner',
+      ),
       'chromium > tests/login.spec.ts > login > shows an error banner',
     )
     assert.equal(
@@ -29,45 +29,72 @@ describe('externalKey', () => {
       'flat.spec.ts',
     )
   })
+
+  it('normalizes Windows separators', () => {
+    assert.equal(normalizePathSep(String.raw`tests\nested\win.spec.ts`), 'tests/nested/win.spec.ts')
+    assert.equal(pathBasename(String.raw`tests\nested\win.spec.ts`), 'win.spec.ts')
+  })
 })
 
-describe('keysFromPlaywrightJson fixture parity with suitrun-cli', () => {
-  it('matches shared golden keys for playwright-report.json', () => {
-    // Same fixtures as crates/suitrun-cli `fixture_external_keys_match_shared_golden`.
-    const report = JSON.parse(
-      readFileSync(fixturePath, 'utf8'),
-    ) as PlaywrightJsonReport
+describe('live-key via shared key-matrix fixture', () => {
+  it('matches shared golden keys through live Suite trees', () => {
+    const report = JSON.parse(readFixture('playwright-key-matrix.json')) as {
+      suites?: unknown[]
+    }
     const expected = JSON.parse(
-      readFileSync(
-        path.join(
-          repoRoot,
-          'crates/suitrun-cli/fixtures/playwright-external-keys.json',
-        ),
-        'utf8',
-      ),
+      readFixture('playwright-external-keys.json'),
     ) as string[]
-    const keys = keysFromPlaywrightJson(report).map((row) => row.externalKey)
+    const rootDir = fixturesDir
+    const { tests } = suiteTreeFromJsonReport(
+      report as Parameters<typeof suiteTreeFromJsonReport>[0],
+      rootDir,
+    )
+    const keys = tests.map((t) => externalKeyForTest(t, rootDir))
     assert.deepEqual(keys, expected)
   })
 
-  it('skips root suite title when it equals the file basename', () => {
-    const report: PlaywrightJsonReport = {
-      suites: [
-        {
-          title: 'flat.spec.ts',
-          file: 'flat.spec.ts',
-          specs: [
-            {
-              title: 'times out',
-              tests: [{ projectName: '', results: [{}] }],
-            },
-          ],
-        },
-      ],
+  it('builds realistic project → file → describe trees', () => {
+    const test = realisticTest({
+      project: 'chromium',
+      file: 'tests/login.spec.ts',
+      describes: ['login', 'nested'],
+      title: 'shows an error banner',
+      rootDir: '/work',
+    })
+    assert.equal(
+      externalKeyForTest(test, '/work'),
+      'chromium > tests/login.spec.ts > login > nested > shows an error banner',
+    )
+    // Exercise non-duplicating file-suite title branch (live-key.ts:35-43).
+    assert.equal(test.parent.type, 'describe')
+    let fileSuite = test.parent
+    while (fileSuite && fileSuite.type !== 'file') {
+      fileSuite = fileSuite.parent!
     }
-    assert.deepEqual(
-      keysFromPlaywrightJson(report).map((row) => row.externalKey),
-      ['flat.spec.ts > times out'],
+    assert.equal(fileSuite?.type, 'file')
+    assert.equal(fileSuite?.title, 'tests/login.spec.ts')
+  })
+})
+
+describe('relativize', () => {
+  it('returns paths relative to rootDir with forward slashes', () => {
+    assert.equal(
+      relativize('/work/tests/login.spec.ts', '/work'),
+      'tests/login.spec.ts',
+    )
+  })
+
+  it('avoids absolute paths outside rootDir', () => {
+    const key = relativize('/other/pkg/tests/a.spec.ts', '/work')
+    assert.ok(!key.startsWith('/'))
+    assert.ok(!/^[A-Za-z]:/.test(key))
+    assert.match(key, /a\.spec\.ts$/)
+  })
+
+  it('normalizes backslashes', () => {
+    assert.equal(
+      relativize(String.raw`tests\nested\win.spec.ts`, '/work'),
+      'tests/nested/win.spec.ts',
     )
   })
 })
