@@ -245,3 +245,19 @@ pub fn decode_b64(raw: &str) -> Option<Vec<u8>> {
         .decode(cleaned)
         .ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_ansi_single_pass_leaves_csi_inside_malformed_osc() {
+        // CSI nested in an OSC that aborts on inner ESC — single strip only removes CSI.
+        let input = "\u{1b}]8;;u\u{1b}[31m\u{7}Error: z";
+        let once = strip_ansi(input);
+        assert_eq!(once, "\u{1b}]8;;u\u{7}Error: z");
+        assert_ne!(once, "Error: z");
+        // A second pass would eat the leftover OSC — callers must strip exactly once.
+        assert_eq!(strip_ansi(&once), "Error: z");
+    }
+}

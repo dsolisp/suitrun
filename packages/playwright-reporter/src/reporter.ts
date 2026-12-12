@@ -55,6 +55,8 @@ const CIRCUIT_FAILURES = 3
 /** Trip the circuit even if consecutive resets, so a flaky server cannot drag forever. */
 export const TOTAL_FAILURE_CAP = 20
 
+class NonRetryableError extends Error {}
+
 /** Injectable for tests (backoff / deadline). */
 export type ReporterDeps = {
   sleep?: (ms: number) => Promise<void>
@@ -188,7 +190,6 @@ export default class SuitrunReporter implements Reporter {
         this.options.onEndDeadlineMs,
       )
       if (!finished) {
-        // Queue was already drained into in-flight batches by enqueueFlush.
         this.incompleteFlush = true
         console.warn(
           `@suitrun/playwright-reporter: onEnd deadline reached; ${this.inFlightCount} result(s) dropped`,
@@ -229,15 +230,7 @@ export default class SuitrunReporter implements Reporter {
   }
 
   private enqueueFlush(): void {
-    if (this.circuitOpen) {
-      this.queue.length = 0
-      return
-    }
-    const client = this.client
-    if (!client) {
-      this.queue.length = 0
-      return
-    }
+    const client = this.client!
     const batch = this.queue.splice(0, this.queue.length)
     if (batch.length === 0) return
     this.inFlightCount += batch.length
@@ -249,7 +242,7 @@ export default class SuitrunReporter implements Reporter {
   }
 
   private async ensureRun(client: HttpClient): Promise<void> {
-    if (this.runId || !this.options.projectId || this.circuitOpen) {
+    if (this.runId || !this.options.projectId) {
       return
     }
     await this.safe(async () => {
@@ -259,10 +252,7 @@ export default class SuitrunReporter implements Reporter {
           { name: `playwright-${this.now()}`, include_all: true },
         )
         if (typeof body?.id !== 'string' || body.id.length === 0) {
-          // Well-formed 2xx with no id — do not retry or reset the failure streak.
-          throw Object.assign(new Error('createRun response missing id'), {
-            noRetry: true as const,
-          })
+          throw new NonRetryableError('createRun response missing id')
         }
         return { id: body.id }
       })
@@ -274,8 +264,7 @@ export default class SuitrunReporter implements Reporter {
   private async flush(client: HttpClient, batch: BulkItem[]): Promise<void> {
     if (this.circuitOpen) return
     await this.ensureRun(client)
-    // ensureRun failure / tripCircuit already set incompleteFlush when !runId.
-    if (!this.runId || this.circuitOpen) return
+    if (!this.runId) return
 
     const seq = ++this.batchSeq
     const idempotencyKey = `pw-reporter-${this.runId}-${this.instanceId}-${seq}`
@@ -317,12 +306,7 @@ export default class SuitrunReporter implements Reporter {
             await this.sleep(retryMs)
             continue
           }
-        } else if (
-          err &&
-          typeof err === 'object' &&
-          'noRetry' in err &&
-          (err as { noRetry?: boolean }).noRetry
-        ) {
+        } else if (err instanceof NonRetryableError) {
           throw err
         } else if (attempt < MAX_RETRIES) {
           await this.sleep(backoffMs(attempt))

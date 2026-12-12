@@ -533,18 +533,6 @@ mod tests {
     }
 
     #[test]
-    fn strip_ansi_once_leaves_csi_inside_malformed_osc() {
-        use crate::model::strip_ansi;
-        // CSI nested in an OSC that aborts on inner ESC — single strip only removes CSI.
-        let input = "\u{1b}]8;;u\u{1b}[31m\u{7}Error: z";
-        let once = strip_ansi(input);
-        assert_eq!(once, "\u{1b}]8;;u\u{7}Error: z");
-        assert_ne!(once, "Error: z");
-        // A second pass would eat the leftover OSC — callers must strip exactly once.
-        assert_eq!(strip_ansi(&once), "Error: z");
-    }
-
-    #[test]
     fn shared_failure_text_cases() {
         use crate::model::{infer_error_type, readable_comment, strip_ansi};
         let dir = fixtures_dir();

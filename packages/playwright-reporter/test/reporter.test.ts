@@ -895,49 +895,58 @@ describe('SuitrunReporter', () => {
     }
   })
 
-  it('counts createRun missing-id failures and trips the circuit (V1/V2)', async () => {
-    let createHits = 0
-    const server = await startServer((req) => {
-      if (req.method === 'POST' && req.url?.includes('/projects/')) {
-        createHits += 1
-        return { status: 200, json: {} }
-      }
-      return { status: 404, json: {} }
-    })
-    try {
-      const reporter = new SuitrunReporter(
-        {
-          url: `http://127.0.0.1:${server.port}`,
-          token: 't',
-          projectId: 'proj-noid',
-          batchSize: 1,
-        },
-        {},
-        { sleep: async () => undefined },
-      )
-      reporter.onBegin(config, emptySuite)
-      // CIRCUIT_FAILURES = 3: onBegin ensureRun + enough flushes to trip.
-      for (let i = 0; i < 6; i++) {
-        reporter.onTestEnd(
-          realisticTest({ title: `t${i}` }),
-          fakeResult('passed'),
+  for (const [label, createBody] of [
+    ['missing id field', {}],
+    ['empty-string id', { id: '' }],
+  ] as const) {
+    it(`counts createRun ${label} failures and trips the circuit (V1/V2)`, async () => {
+      let createHits = 0
+      const server = await startServer((req) => {
+        if (req.method === 'POST' && req.url?.includes('/projects/')) {
+          createHits += 1
+          return { status: 200, json: createBody }
+        }
+        return { status: 404, json: {} }
+      })
+      try {
+        const reporter = new SuitrunReporter(
+          {
+            url: `http://127.0.0.1:${server.port}`,
+            token: 't',
+            projectId: `proj-${label.replace(/\s+/g, '-')}`,
+            batchSize: 1,
+          },
+          {},
+          { sleep: async () => undefined },
         )
-        await new Promise((r) => setTimeout(r, 30))
+        reporter.onBegin(config, emptySuite)
+        // CIRCUIT_FAILURES = 3: onBegin ensureRun + enough flushes to trip.
+        for (let i = 0; i < 6; i++) {
+          reporter.onTestEnd(
+            realisticTest({ title: `t${i}` }),
+            fakeResult('passed'),
+          )
+          await new Promise((r) => setTimeout(r, 30))
+        }
+        await reporter.onEnd({ status: 'passed' } as never)
+        assert.equal(
+          createHits,
+          3,
+          `circuit must open after 3 ${label} failures`,
+        )
+        assert.ok(
+          !server.records.some((r) => r.url.includes('/results/bulk')),
+          'bulk must not proceed without a run id',
+        )
+        const hitsAfter = createHits
+        reporter.onTestEnd(realisticTest({ title: 'late' }), fakeResult('passed'))
+        await new Promise((r) => setTimeout(r, 40))
+        assert.equal(createHits, hitsAfter, 'open circuit must not retry createRun')
+      } finally {
+        await server.close()
       }
-      await reporter.onEnd({ status: 'passed' } as never)
-      assert.equal(createHits, 3, `circuit must open after 3 missing-id failures`)
-      assert.ok(
-        !server.records.some((r) => r.url.includes('/results/bulk')),
-        'bulk must not proceed without a run id',
-      )
-      const hitsAfter = createHits
-      reporter.onTestEnd(realisticTest({ title: 'late' }), fakeResult('passed'))
-      await new Promise((r) => setTimeout(r, 40))
-      assert.equal(createHits, hitsAfter, 'open circuit must not retry createRun')
-    } finally {
-      await server.close()
-    }
-  })
+    })
+  }
 
   it('URL-encodes projectId, bulk runId, and closeRun runId (E3)', async () => {
     const paths: string[] = []

@@ -618,6 +618,67 @@ line two of the stack</ns2:failure>
     }
 
     #[test]
+    fn strips_malformed_osc_message_once_through_cap_raw_failure() {
+        // Single-strip leaves CSI-inside-OSC residue; double-strip would yield "Error: z".
+        let xml = concat!(
+            r#"<?xml version="1.0"?><testcase classname="C" name="osc">"#,
+            "<failure message=\"\u{1b}]8;;u\u{1b}[31m\u{7}Error: z\">",
+            "stack",
+            "</failure>",
+            "</testcase>",
+        );
+        let cases = parse_junit_xml(xml).unwrap();
+        assert_eq!(cases.len(), 1);
+        let raw = cases[0].raw_failure.as_ref().unwrap();
+        assert_eq!(
+            raw.message.as_deref(),
+            Some("\u{1b}]8;;u\u{7}Error: z"),
+            "cap_raw_failure must not strip ANSI a second time"
+        );
+        assert_ne!(raw.message.as_deref(), Some("Error: z"));
+        assert_eq!(cases[0].comment, "\u{1b}]8;;u\u{7}Error: z");
+    }
+
+    #[test]
+    fn strips_ansi_in_system_err() {
+        let xml = concat!(
+            r#"<?xml version="1.0"?><testcase classname="C" name="err">"#,
+            "<failure message=\"boom\"/>",
+            "<system-err>\u{1b}[31mwarn\u{1b}[0m: bad</system-err>",
+            "</testcase>",
+        );
+        let cases = parse_junit_xml(xml).unwrap();
+        let raw = cases[0].raw_failure.as_ref().unwrap();
+        assert_eq!(raw.stderr.as_deref(), Some("warn: bad"));
+        assert!(!raw.stderr.as_deref().unwrap().contains('\u{1b}'));
+    }
+
+    #[test]
+    fn strips_ansi_in_prior_attempt() {
+        let xml = concat!(
+            r#"<?xml version="1.0"?><testcase classname="F" name="flaky">"#,
+            "<flakyFailure type=\"\u{1b}[31mError\u{1b}[0m\" message=\"\u{1b}[31mError: prior\u{1b}[0m\">",
+            "\u{1b}[2Kat F.java:1",
+            "</flakyFailure>",
+            "<failure message=\"final\"/>",
+            "</testcase>",
+        );
+        let cases = parse_junit_xml(xml).unwrap();
+        assert_eq!(cases.len(), 2);
+        let prior = &cases[0];
+        assert_eq!(prior.attempt, Some(1));
+        assert_eq!(prior.status, "failed");
+        let raw = prior.raw_failure.as_ref().unwrap();
+        assert_eq!(raw.failure_type.as_deref(), Some("Error"));
+        assert_eq!(raw.message.as_deref(), Some("Error: prior"));
+        assert_eq!(raw.stack.as_deref(), Some("at F.java:1"));
+        assert_eq!(prior.comment, "Error: prior");
+        assert!(!prior.comment.contains('\u{1b}'));
+        assert_eq!(cases[1].attempt, Some(2));
+        assert_eq!(cases[1].comment, "final");
+    }
+
+    #[test]
     fn surefire_priors_become_separate_attempts() {
         let xml = r#"<?xml version="1.0"?><testsuite>
           <testcase classname="F" name="flaky">
