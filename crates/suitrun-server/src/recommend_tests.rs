@@ -7,6 +7,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use pgvector::Vector;
+use sqlx::postgres::PgPoolOptions;
 
 use crate::config::AiConfig;
 use crate::embeddings;
@@ -1385,12 +1386,35 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
         .map(|(id, _)| id)
         .collect();
 
-    // Production GUCs via apply_hnsw_settings + force the named HNSW index.
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("SET LOCAL enable_seqscan = off")
-        .execute(&mut *tx)
+    // Single-connection pool so session GUCs apply inside `nearest_case_distances`.
+    // Disable project btrees so the planner must use HNSW; without
+    // `apply_hnsw_settings` (iterative_scan + raised ef_search), a filtered HNSW
+    // scan cannot fill LIMIT 100 among multi-project noise.
+    let single = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .expect("single-connection pool");
+    sqlx::query("SET enable_seqscan = off")
+        .execute(&single)
         .await
         .unwrap();
+    sqlx::query(
+        r#"
+        UPDATE pg_index SET indisvalid = false
+        WHERE indexrelid IN (
+            'cases_project_folder_idx'::regclass,
+            'cases_project_id_external_key_key'::regclass
+        )
+        "#,
+    )
+    .execute(&single)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE cases").execute(&single).await.unwrap();
+
+    // EXPLAIN mirrors production SQL (including project_id) and must name the HNSW index.
+    let mut tx = single.begin().await.unwrap();
     recommend::apply_hnsw_settings(&mut tx).await.unwrap();
     let scan: String = sqlx::query_scalar("SHOW hnsw.iterative_scan")
         .fetch_one(&mut *tx)
@@ -1402,17 +1426,19 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
         .await
         .unwrap();
     assert_eq!(ef.trim(), recommend::SEMANTIC_CANDIDATE_LIMIT.to_string());
-    // Omit project_id here: tiny filtered sets prefer the project btree over HNSW.
     let plan_lines: Vec<String> = sqlx::query_scalar(
         r#"
         EXPLAIN
-        SELECT c.id FROM cases c
-        WHERE c.embedding IS NOT NULL
+        SELECT c.id, (c.embedding <=> $1)::float8 AS distance
+        FROM cases c
+        WHERE c.project_id = $2 AND c.embedding IS NOT NULL
         ORDER BY c.embedding <=> $1
-        LIMIT 100
+        LIMIT $3
         "#,
     )
     .bind(query.clone())
+    .bind(target_pid)
+    .bind(recommend::SEMANTIC_CANDIDATE_LIMIT)
     .fetch_all(&mut *tx)
     .await
     .unwrap();
@@ -1423,10 +1449,15 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
         "expected cases_embedding_hnsw_idx in plan, got: {plan}"
     );
 
-    let rows = nearest_case_distances(&pool, target_pid, query)
+    // Production path: only `nearest_case_distances` applies HNSW settings.
+    let rows = nearest_case_distances(&single, target_pid, query)
         .await
         .expect("hnsw query");
-    assert_eq!(rows.len(), 100, "LIMIT 100 must fill");
+    assert_eq!(
+        rows.len(),
+        100,
+        "LIMIT 100 must fill under HNSW (needs iterative_scan + ef_search)"
+    );
     let returned: std::collections::HashSet<Uuid> = rows.iter().map(|(id, _)| *id).collect();
     for id in &farthest {
         assert!(
@@ -1437,6 +1468,20 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
     for (id, _) in &rows {
         assert!(target_ids.contains(id), "neighbor {id} must be target");
     }
+
+    sqlx::query(
+        r#"
+        UPDATE pg_index SET indisvalid = true
+        WHERE indexrelid IN (
+            'cases_project_folder_idx'::regclass,
+            'cases_project_id_external_key_key'::regclass
+        )
+        "#,
+    )
+    .execute(&single)
+    .await
+    .unwrap();
+    single.close().await;
 });
 
 db_test!(case_update_for_update_skips_redundant_embed, |pool, dir| {
