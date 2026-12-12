@@ -30,9 +30,21 @@
 
 **Try it in the browser (no local Docker):** open a [Codespace](https://codespaces.new/dsolisp/suitrun). The first start builds the image, roughly 10–20 minutes on the free 2-core machine; later starts are fast (`docker compose up -d` for db, app, worker) and forward port **8080**. Sign in with `admin@suitrun.local` / `adminadmin`.
 
+From a clone (builds via `docker-compose.override.yml`):
+
 ```bash
 docker compose up --build
 ```
+
+On a clean host without a Rust toolchain, pull the published multi-arch image (`ghcr.io/dsolisp/suitrun`):
+
+```bash
+export SUITRUN_VERSION=0.1.0   # optional; defaults to :latest
+docker compose -f docker-compose.yml pull
+docker compose -f docker-compose.yml up -d
+```
+
+New GHCR packages start **private** until you set package visibility to Public in GitHub → Packages. Production TLS: [`docs/deployment.md`](docs/deployment.md).
 
 Open [http://localhost:8080](http://localhost:8080).
 

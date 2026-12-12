@@ -5,7 +5,8 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use crate::model::{
-    blank_to_none, cap_raw_failure, join_parts, readable_comment, ParsedCase, RawFailure,
+    blank_to_none, cap_raw_failure, join_parts, readable_comment, strip_ansi, ParsedCase,
+    RawFailure,
 };
 
 #[derive(Clone, Default)]
@@ -215,9 +216,9 @@ fn finish_cases(open: &OpenCase) -> Vec<ParsedCase> {
     let mut out = Vec::new();
     for (i, part) in open.priors.iter().enumerate() {
         let mut raw = RawFailure {
-            failure_type: part.failure_type.clone(),
-            message: part.message.clone(),
-            stack: blank_to_none(&part.stack),
+            failure_type: part.failure_type.as_ref().map(|s| strip_ansi(s)),
+            message: part.message.as_ref().map(|s| strip_ansi(s)),
+            stack: blank_to_none(strip_ansi(&part.stack)),
             stdout: None,
             stderr: None,
         };
@@ -298,22 +299,25 @@ fn raw_failure(open: &OpenCase) -> Option<RawFailure> {
     if let Some(current) = &open.current {
         parts.push(current.clone());
     }
-    let failure_type = parts.iter().find_map(|part| part.failure_type.clone());
+    let failure_type = parts
+        .iter()
+        .find_map(|part| part.failure_type.clone())
+        .map(|s| strip_ansi(&s));
     let messages: Vec<String> = parts
         .iter()
-        .filter_map(|part| part.message.clone())
+        .filter_map(|part| part.message.as_ref().map(|m| strip_ansi(m)))
         .collect();
     let stacks: Vec<String> = parts
         .iter()
-        .map(|part| part.stack.clone())
+        .map(|part| strip_ansi(&part.stack))
         .filter(|stack| !stack.trim().is_empty())
         .collect();
     let raw = RawFailure {
         failure_type,
         message: join_parts(&messages),
         stack: join_parts(&stacks),
-        stdout: blank_to_none(&open.stdout),
-        stderr: blank_to_none(&open.stderr),
+        stdout: blank_to_none(strip_ansi(&open.stdout)),
+        stderr: blank_to_none(strip_ansi(&open.stderr)),
     };
     if raw.is_empty() {
         None
@@ -590,6 +594,94 @@ line two of the stack</ns2:failure>
         let cases = parse_junit_xml(xml).unwrap();
         assert_eq!(cases[0].attempt, Some(7));
         assert_eq!(cases[0].comment, "AssertionError: x");
+    }
+
+    #[test]
+    fn strips_ansi_once_in_failure_fields() {
+        let xml = concat!(
+            r#"<?xml version="1.0"?><testcase classname="C" name="ansi">"#,
+            "<failure type=\"\u{1b}[31mError\u{1b}[0m\" message=\"\u{1b}[31mError: z\u{1b}[0m\">",
+            "\u{1b}[2Kat C.java:1",
+            "</failure>",
+            "<system-out>\u{1b}]0;title\u{7}out</system-out>",
+            "</testcase>",
+        );
+        let cases = parse_junit_xml(xml).unwrap();
+        assert_eq!(cases.len(), 1);
+        let raw = cases[0].raw_failure.as_ref().unwrap();
+        assert_eq!(raw.failure_type.as_deref(), Some("Error"));
+        assert_eq!(raw.message.as_deref(), Some("Error: z"));
+        assert_eq!(raw.stack.as_deref(), Some("at C.java:1"));
+        assert_eq!(raw.stdout.as_deref(), Some("out"));
+        assert_eq!(cases[0].comment, "Error: z");
+        assert!(!cases[0].comment.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn strips_malformed_osc_message_once_through_cap_raw_failure() {
+        // Single-strip leaves CSI-inside-OSC residue; double-strip would yield "Error: z".
+        let once = "\u{1b}]8;;u\u{7}Error: z";
+        let xml = concat!(
+            r#"<?xml version="1.0"?><testcase classname="C" name="osc">"#,
+            "<failure message=\"\u{1b}]8;;u\u{1b}[31m\u{7}Error: z\">stack</failure>",
+            "<system-out>\u{1b}]8;;u\u{1b}[31m\u{7}Error: z</system-out>",
+            "</testcase>",
+        );
+        let cases = parse_junit_xml(xml).unwrap();
+        assert_eq!(cases.len(), 1);
+        let raw = cases[0].raw_failure.as_ref().unwrap();
+        assert_eq!(
+            raw.message.as_deref(),
+            Some(once),
+            "cap_raw_failure must not strip ANSI a second time on message"
+        );
+        assert_eq!(
+            raw.stdout.as_deref(),
+            Some(once),
+            "cap_raw_failure must not strip ANSI a second time on stdout"
+        );
+        assert_ne!(raw.message.as_deref(), Some("Error: z"));
+        assert_ne!(raw.stdout.as_deref(), Some("Error: z"));
+        assert_eq!(cases[0].comment, once);
+    }
+
+    #[test]
+    fn strips_ansi_in_system_err() {
+        let xml = concat!(
+            r#"<?xml version="1.0"?><testcase classname="C" name="err">"#,
+            "<failure message=\"boom\"/>",
+            "<system-err>\u{1b}[31mwarn\u{1b}[0m: bad</system-err>",
+            "</testcase>",
+        );
+        let cases = parse_junit_xml(xml).unwrap();
+        let raw = cases[0].raw_failure.as_ref().unwrap();
+        assert_eq!(raw.stderr.as_deref(), Some("warn: bad"));
+        assert!(!raw.stderr.as_deref().unwrap().contains('\u{1b}'));
+    }
+
+    #[test]
+    fn strips_ansi_in_prior_attempt() {
+        let xml = concat!(
+            r#"<?xml version="1.0"?><testcase classname="F" name="flaky">"#,
+            "<flakyFailure type=\"\u{1b}[31mError\u{1b}[0m\" message=\"\u{1b}[31mError: prior\u{1b}[0m\">",
+            "\u{1b}[2Kat F.java:1",
+            "</flakyFailure>",
+            "<failure message=\"final\"/>",
+            "</testcase>",
+        );
+        let cases = parse_junit_xml(xml).unwrap();
+        assert_eq!(cases.len(), 2);
+        let prior = &cases[0];
+        assert_eq!(prior.attempt, Some(1));
+        assert_eq!(prior.status, "failed");
+        let raw = prior.raw_failure.as_ref().unwrap();
+        assert_eq!(raw.failure_type.as_deref(), Some("Error"));
+        assert_eq!(raw.message.as_deref(), Some("Error: prior"));
+        assert_eq!(raw.stack.as_deref(), Some("at F.java:1"));
+        assert_eq!(prior.comment, "Error: prior");
+        assert!(!prior.comment.contains('\u{1b}'));
+        assert_eq!(cases[1].attempt, Some(2));
+        assert_eq!(cases[1].comment, "final");
     }
 
     #[test]

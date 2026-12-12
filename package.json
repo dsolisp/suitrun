@@ -8,8 +8,9 @@
   "scripts": {
     "openapi:generate": "cargo run -p suitrun -- openapi --out openapi/openapi.json && npm run generate -w @suitrun/api-client",
     "lint": "npm run lint -w suitrun-web",
-    "typecheck": "npm run typecheck -w @suitrun/api-client && npm run typecheck -w suitrun-web",
-    "build": "npm run build -w suitrun-web",
+    "typecheck": "npm run typecheck -w @suitrun/api-client && npm run typecheck -w @suitrun/playwright-reporter && npm run typecheck -w suitrun-web",
+    "test": "npm run test -w @suitrun/playwright-reporter",
+    "build": "npm run build -w @suitrun/playwright-reporter && npm run build -w suitrun-web",
     "generate": "npm run generate -w @suitrun/api-client"
   },
   "devDependencies": {

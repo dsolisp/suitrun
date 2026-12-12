@@ -123,7 +123,7 @@ Each Playwright `results[]` entry becomes one Suitrun result, so a retry is its 
 
 `{projectName} > {file} > {describe titles…} > {spec title}`
 
-The root suite title is omitted when it equals the file name. Example: `chromium > tests/login.spec.ts > login > shows an error banner`. Title matching still uses the spec title alone.
+The ` > ` separator is not escaped: a suite or test title that itself contains ` > ` is indistinguishable from an extra segment after the join. Prefer titles without that substring. The root suite title is omitted when it equals the file name. Example: `chromium > tests/login.spec.ts > login > shows an error banner`. Title matching still uses the spec title alone.
 
 Attachment `name` / content type selects `kind`:
 

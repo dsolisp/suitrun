@@ -16,10 +16,24 @@ export SUITRUN_ADMIN_PASSWORD='choose-a-long-password'
 export POSTGRES_PASSWORD='choose-a-db-password'
 ```
 
-3. Start:
+3. Pull the published multi-arch image and start (no Rust toolchain on the host):
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+# Optional pin; omit to use :latest (stable tags only — prereleases do not move :latest)
+export SUITRUN_VERSION=0.1.0
+
+docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+```
+
+Image: `ghcr.io/dsolisp/suitrun:${SUITRUN_VERSION:-latest}` (built from the repo `Dockerfile` on each `v*` tag). New GHCR packages start **private** until you set visibility to Public under the repo’s Packages settings. Local `docker compose up` still builds from source via `docker-compose.override.yml`.
+
+Upgrade:
+
+```bash
+export SUITRUN_VERSION=0.2.0   # or leave unset for :latest
+docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
 4. Open `https://$SUITRUN_DOMAIN` and sign in with `SUITRUN_ADMIN_EMAIL` (default `admin@suitrun.local`) and your admin password.

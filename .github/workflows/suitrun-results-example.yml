@@ -1,5 +1,5 @@
 # Example only — enable via workflow_dispatch after configuring secrets
-# and publishing a v* tag (release-cli.yml) so the Action can download suitrun-cli.
+# and publishing a v* tag (release.yml) so the Action can download suitrun-cli.
 name: suitrun-results-example
 
 on:

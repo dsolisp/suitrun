@@ -67,6 +67,7 @@ impl ParsedCase {
 }
 
 /// Cap raw failure text fields before they leave the CLI.
+/// ANSI is stripped once at ingest; do not strip again here.
 pub fn cap_raw_failure(raw: &mut RawFailure) {
     raw.failure_type = raw.failure_type.take().map(|s| cap_text(s, 200));
     raw.message = raw.message.take().map(|s| cap_text(s, RAW_TEXT_LIMIT));
@@ -82,6 +83,75 @@ pub fn blank_to_none(value: impl AsRef<str>) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
+}
+
+/// Strip well-formed CSI (`ESC [ [0-?]* [ -/]* [@-~]`) and OSC
+/// (`ESC ] … BEL` / `ESC ] … ESC \`) sequences. Malformed or unterminated
+/// sequences are left as raw characters so later text is not eaten.
+pub fn strip_ansi(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'[' => {
+                    // CSI: ESC [ [0-?]* [ -/]* [@-~]
+                    if let Some(end) = match_csi(bytes, i + 2) {
+                        i = end;
+                        continue;
+                    }
+                }
+                b']' => {
+                    // OSC: ESC ] … BEL or ESC \
+                    if let Some(end) = match_osc(bytes, i + 2) {
+                        i = end;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ch = value[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Return index after a well-formed CSI starting at `start` (byte after `ESC [`).
+fn match_csi(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i < bytes.len() && (0x30..=0x3f).contains(&bytes[i]) {
+        i += 1;
+    }
+    while i < bytes.len() && (0x20..=0x2f).contains(&bytes[i]) {
+        i += 1;
+    }
+    if i < bytes.len() && (0x40..=0x7e).contains(&bytes[i]) {
+        Some(i + 1)
+    } else {
+        None
+    }
+}
+
+/// Return index after a well-formed OSC starting at `start` (byte after `ESC ]`).
+fn match_osc(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == 0x07 {
+            return Some(i + 1);
+        }
+        if bytes[i] == 0x1b {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                return Some(i + 2);
+            }
+            // ESC not starting ST — malformed / nested; do not consume.
+            return None;
+        }
+        i += 1;
+    }
+    None
 }
 
 pub fn cap_text(value: String, limit: usize) -> String {
@@ -112,6 +182,7 @@ pub fn truncate_chars(value: &str, max_chars: usize) -> String {
 }
 
 /// Short comment. The stack and logs stay in `raw_failure`.
+/// Inputs should already be ANSI-stripped once at ingest.
 pub fn readable_comment(
     failure_type: Option<&str>,
     message: Option<&str>,
@@ -156,7 +227,7 @@ pub fn infer_error_type(message: &str) -> Option<String> {
     let ident = head
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-    let named = head.ends_with("Error") || head.ends_with("Exception") || head == "Error";
+    let named = head.ends_with("Error") || head.ends_with("Exception");
     if ident && named {
         Some(head.to_string())
     } else {
@@ -173,4 +244,20 @@ pub fn decode_b64(raw: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(cleaned)
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_ansi_single_pass_leaves_csi_inside_malformed_osc() {
+        // CSI nested in an OSC that aborts on inner ESC — single strip only removes CSI.
+        let input = "\u{1b}]8;;u\u{1b}[31m\u{7}Error: z";
+        let once = strip_ansi(input);
+        assert_eq!(once, "\u{1b}]8;;u\u{7}Error: z");
+        assert_ne!(once, "Error: z");
+        // A second pass would eat the leftover OSC — callers must strip exactly once.
+        assert_eq!(strip_ansi(&once), "Error: z");
+    }
 }

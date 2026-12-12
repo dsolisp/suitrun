@@ -85,7 +85,7 @@ runs:
         ASSET="suitrun-cli-x86_64-unknown-linux-gnu"
         URL="https://github.com/dsolisp/suitrun/releases/download/${TAG}/${ASSET}"
         if ! curl -fsSL -o "${DEST}" "${URL}"; then
-          echo "::error::Failed to download ${URL}. Publish a release for tag ${TAG} (see .github/workflows/release-cli.yml), or pass cli-path."
+          echo "::error::Failed to download ${URL}. Publish a release for tag ${TAG} (see .github/workflows/release.yml), or pass cli-path."
           exit 1
         fi
         chmod +x "${DEST}"

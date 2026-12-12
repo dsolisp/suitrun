@@ -1,0 +1,86 @@
+[
+  {
+    "name": "csi-erase-line",
+    "input": "\u001b[2KError: timed out",
+    "strip_ansi": "Error: timed out",
+    "infer_error_type": "Error",
+    "comment": "Error: timed out"
+  },
+  {
+    "name": "osc-title",
+    "input": "\u001b]0;title\u0007Error: boom",
+    "strip_ansi": "Error: boom",
+    "infer_error_type": "Error",
+    "comment": "Error: boom"
+  },
+  {
+    "name": "sgr-color",
+    "input": "\u001b[31mError\u001b[0m: boom",
+    "strip_ansi": "Error: boom",
+    "infer_error_type": "Error",
+    "comment": "Error: boom"
+  },
+  {
+    "name": "timeout-not-error-type",
+    "input": "Timeout: 30000ms exceeded",
+    "strip_ansi": "Timeout: 30000ms exceeded",
+    "infer_error_type": null,
+    "comment": "Timeout: 30000ms exceeded"
+  },
+  {
+    "name": "timeout-error",
+    "input": "TimeoutError: locator.click: Timeout 30000ms exceeded",
+    "strip_ansi": "TimeoutError: locator.click: Timeout 30000ms exceeded",
+    "infer_error_type": "TimeoutError",
+    "comment": "TimeoutError: locator.click: Timeout 30000ms exceeded"
+  },
+  {
+    "name": "exception-suffix",
+    "input": "ValueException: bad value",
+    "strip_ansi": "ValueException: bad value",
+    "infer_error_type": "ValueException",
+    "comment": "ValueException: bad value"
+  },
+  {
+    "name": "infer-head-exactly-100",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x",
+    "strip_ansi": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x",
+    "infer_error_type": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError",
+    "comment": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x"
+  },
+  {
+    "name": "infer-head-101-rejected",
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x",
+    "strip_ansi": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x",
+    "infer_error_type": null,
+    "comment": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaError: x"
+  },
+  {
+    "name": "malformed-csi-newline",
+    "input": "\u001b[\nError: x",
+    "strip_ansi": "\u001b[\nError: x",
+    "infer_error_type": null,
+    "comment": "\u001b["
+  },
+  {
+    "name": "unterminated-osc",
+    "input": "\u001b]8;;https://example.comError: link",
+    "strip_ansi": "\u001b]8;;https://example.comError: link",
+    "infer_error_type": null,
+    "comment": "\u001b]8;;https://example.comError: link"
+  },
+  {
+    "name": "csi-inside-unterminated-osc",
+    "input": "\u001b]8;;u\u001b[31m\u0007Error: z",
+    "strip_ansi": "\u001b]8;;u\u0007Error: z",
+    "infer_error_type": null,
+    "comment": "\u001b]8;;u\u0007Error: z"
+  },
+  {
+    "name": "esc-inside-osc-aborts",
+    "input": "\u001b]0;hi\u001bXmore\u0007left",
+    "strip_ansi": "\u001b]0;hi\u001bXmore\u0007left",
+    "infer_error_type": null,
+    "comment": "\u001b]0;hi\u001bXmore\u0007left"
+  }
+]

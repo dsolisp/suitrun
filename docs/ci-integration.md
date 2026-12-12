@@ -8,7 +8,7 @@ Suitrun accepts automated results over HTTP with scoped API tokens. Prefer the o
 
 The action only ships `suitrun-cli`, the HTTP client. It does not run Suitrun. You need a running Suitrun server at a URL that GitHub runners can reach. GitHub-hosted runners cannot use `localhost`. For production HTTPS, follow [Deployment](deployment.md) (`docker compose` behind Caddy). For local tryouts, use [Getting started](getting-started.md) (`docker compose up --build`) and expose the server with a tunnel (for example `cloudflared tunnel --url http://localhost:8080`), or use a self-hosted runner on the same machine. Closing the run needs the `worker` running for triage — Docker Compose already includes it.
 
-Pin a published `v*` tag (for example `@v0.1.0`). The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. Releases are published by `.github/workflows/release-cli.yml` on `v*` tags.
+Pin a published `v*` tag (for example `@v0.1.0`). The action downloads the `suitrun-cli` linux amd64 asset for that same tag (`github.action_ref`), so the Action and CLI versions match. Releases are published by `.github/workflows/release.yml` on `v*` tags.
 
 ### Basic use case
 
@@ -162,7 +162,65 @@ suitrun-cli results import-junit \
 
 On GitHub Actions the same four values are picked up with the flags omitted. They are stored on each result row. JUnit `system-out` and `system-err` go to `raw_failure`, not to `comment`.
 
-## 5. Playwright JSON and artifacts
+## 5. Live Playwright reporter
+
+`@suitrun/playwright-reporter` streams each finished test to `POST /api/v1/runs/{id}/results/bulk` during the suite so the run page / SSE update before the process exits. It ships a small built-in HTTP client (no runtime `@suitrun/api-client`) and the same `external_key` rules as `import-playwright` ([import-formats.md](import-formats.md)). Requires Node **≥ 20.3**.
+
+**Install:** `@suitrun/playwright-reporter` is not on the public npm registry (and the `@suitrun` scope is not a published org package). From a Suitrun checkout:
+
+```bash
+npm run build -w @suitrun/playwright-reporter   # emits packages/playwright-reporter/dist/
+```
+
+In another repo, depend on the built package by path (runtime has **no** dependency on `@suitrun/api-client`):
+
+```bash
+npm i file:/path/to/suitrun/packages/playwright-reporter
+# or in package.json: "@suitrun/playwright-reporter": "file:../suitrun/packages/playwright-reporter"
+```
+
+Point Playwright at `@suitrun/playwright-reporter` after that install. Do not `npm i @suitrun/playwright-reporter` from the public registry.
+
+```ts
+// playwright.config.ts
+import { defineConfig } from '@playwright/test'
+
+export default defineConfig({
+  reporter: [
+    [
+      '@suitrun/playwright-reporter',
+      {
+        // Or set SUITRUN_URL / SUITRUN_TOKEN / SUITRUN_RUN_ID | SUITRUN_PROJECT_ID
+        url: process.env.SUITRUN_URL,
+        token: process.env.SUITRUN_TOKEN,
+        projectId: process.env.SUITRUN_PROJECT_ID, // creates a run when runId is omitted
+        // runId: process.env.SUITRUN_RUN_ID,     // wins over projectId when both set
+        batchSize: 10,          // default 10; NaN/Infinity/omitted → 10; else clamp 1..500
+        strict: true,           // fail only when Suitrun returns unmatched external_keys
+        closeRun: true,         // closes only runs this reporter created (not a shared runId)
+        requestTimeoutMs: 5000, // per-request; (0,1) and non-finite → 5000; max 2^31-1
+        flushIntervalMs: 2000,  // unref'd timer; same ms clamp
+        onEndDeadlineMs: 15000, // wall-clock onEnd wait; drops unsent batches on expiry
+        env: process.env.GITHUB_ACTIONS ? 'ci' : undefined,
+        commitSha: process.env.GITHUB_SHA,
+        branch: process.env.GITHUB_REF_NAME,
+      },
+    ],
+  ],
+})
+```
+
+Env fallbacks: `SUITRUN_URL`, `SUITRUN_TOKEN`, `SUITRUN_PROJECT_ID`, `SUITRUN_RUN_ID`. Empty/whitespace option values fall through to env. Optional metadata: `env`, `commitSha`, `branch` — trimmed; blank → unset (no automatic CI detection — pass them explicitly as above).
+
+**Shards:** share one `runId` across shards; leave `closeRun` false (default) or omit it — this reporter never closes a caller-supplied `runId`. Close once from CI after all shards finish. `closeRun: true` only closes a run created via `projectId`.
+
+**Reliability:** each batch uses a unique `Idempotency-Key` (`pw-reporter-{runId}-{instanceId}-{seq}`). Transient network/429/5xx errors retry a few times with the same key (honors `Retry-After` seconds when present, capped to 60s); other 4xx is not retried. Any failed or dropped batch marks the flush incomplete (skips `closeRun`, skips `strict`). After consecutive failures, a total-failure cap, or 401/403, a circuit breaker stops further posts and **drops** remaining queued results. `onEnd` waits up to `onEndDeadlineMs` for in-flight flushes; on expiry it logs the dropped count once. Transport/auth failures are logged once and never fail the Playwright run.
+
+**`strict`:** applies only to unmatched `external_key`s returned by Suitrun. Unreachable servers, timeouts, and 401/403 do not fail the suite under `strict`.
+
+**Artifacts:** this reporter posts result rows only. Upload screenshots / traces / videos with `suitrun-cli results import-playwright` (or the GitHub Action) after the suite, or `results upload-artifact` for a known `result_id`.
+
+## 6. Playwright JSON and artifacts
 
 ```bash
 npx playwright test --reporter=json > playwright-report.json
@@ -203,7 +261,7 @@ Kinds: `screenshot`, `trace`, `video`, `log`, `other`, plus `baseline` / `actual
 
 ## Frameworks
 
-Any runner that emits JUnit XML works (pytest, Jest, Playwright junit reporter, surefire). Playwright's JSON reporter is a separate command, `results import-playwright`, and is what carries traces and screenshots. For custom HTTP clients use `@suitrun/api-client` or the OpenAPI spec at `/api-docs/openapi.json` (Swagger UI: `/docs`). The bulk response field `created_results` lists `{index, result_id, key}` for rows that were inserted.
+Any runner that emits JUnit XML works (pytest, Jest, Playwright junit reporter, surefire). For live Suitrun updates during a Playwright suite use `@suitrun/playwright-reporter` (§5). Playwright's JSON reporter plus `results import-playwright` is the batch path that also uploads traces and screenshots. For custom HTTP clients use `@suitrun/api-client` or the OpenAPI spec at `/api-docs/openapi.json` (Swagger UI: `/docs`). The bulk response field `created_results` lists `{index, result_id, key}` for rows that were inserted.
 
 ## Close the run
 
