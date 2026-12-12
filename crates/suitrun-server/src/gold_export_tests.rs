@@ -99,8 +99,8 @@ db_test!(
         .bind(human_cluster)
         .bind(json!({
             "type": "AssertionError",
-            "message": "Authorization: Bearer db-secret-token Cookie: session=abc",
-            "stack": "Set-Cookie: sid=xyz; Path=/",
+            "message": "Authorization: Bearer db-secret-token Cookie: theme=dark; session=SECRET",
+            "stack": "Set-Cookie: sid=SECRET; Path=/",
             "stdout": "TOKEN=raw-db-secret"
         }))
         .execute(&pool)
@@ -200,8 +200,8 @@ db_test!(
         assert!(!body.contains("db-secret-token"), "{body}");
         assert!(!body.contains("should-strip"), "{body}");
         assert!(!body.contains("TOKEN=nope"), "{body}");
-        assert!(!body.contains("session=abc"), "{body}");
-        assert!(!body.contains("sid=xyz"), "{body}");
+        assert!(!body.contains("session=SECRET"), "{body}");
+        assert!(!body.contains("sid=SECRET"), "{body}");
         assert!(!body.contains("rep-secret"), "{body}");
         assert!(!body.contains("TOKEN=rep"), "{body}");
         assert!(!body.contains("raw-db-secret"), "{body}");

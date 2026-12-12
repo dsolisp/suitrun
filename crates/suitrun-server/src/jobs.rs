@@ -281,9 +281,9 @@ pub async fn enqueue_visual_triage_if_ready(
 
 /// Enqueue a case embedding refresh when AI is enabled. No-op when AI is off.
 ///
-/// Collapses duplicate **pending** jobs for the same case (any `case_embed:{id}%`
-/// key). If a job is already `running` and no pending refresh exists, a new
-/// pending row is inserted (fresh dedupe key) so a concurrent edit is not lost.
+/// Fixed dedupe keys (`case_embed:{id}` / `case_embed:{id}:refresh`) hit the
+/// active unique index via `ON CONFLICT` — no `LIKE` scans. If the base key is
+/// already `running`, a refresh key covers a concurrent edit.
 pub async fn enqueue_case_embed(
     pool: &PgPool,
     ai: &crate::config::AiConfig,
@@ -297,79 +297,58 @@ pub async fn enqueue_case_embed(
         .bind(case_id)
         .execute(pool)
         .await?;
-    let like = format!("case_embed:{case_id}%");
-    let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS(\
-           SELECT 1 FROM job_queue \
-           WHERE kind = $1 AND dedupe_key LIKE $2 AND status = 'pending'\
-         )",
+    let base = format!("case_embed:{case_id}");
+    if let Some(id) = enqueue_deduped(
+        pool,
+        KIND_CASE_EMBED,
+        json!({ "case_id": case_id }),
+        base.clone(),
     )
-    .bind(KIND_CASE_EMBED)
-    .bind(&like)
-    .fetch_one(pool)
-    .await?;
-    if pending {
-        return Ok(None);
+    .await?
+    {
+        return Ok(Some(id));
     }
+    // Base key is pending or running. Only queue a refresh while the base job runs.
     let running: bool = sqlx::query_scalar(
         "SELECT EXISTS(\
            SELECT 1 FROM job_queue \
-           WHERE kind = $1 AND dedupe_key LIKE $2 AND status = 'running'\
+           WHERE kind = $1 AND dedupe_key = $2 AND status = 'running'\
          )",
     )
     .bind(KIND_CASE_EMBED)
-    .bind(&like)
+    .bind(&base)
     .fetch_one(pool)
     .await?;
-    let dedupe = if running {
-        format!("case_embed:{case_id}:{}", Uuid::new_v4())
-    } else {
-        format!("case_embed:{case_id}")
-    };
-    enqueue_deduped(pool, KIND_CASE_EMBED, json!({ "case_id": case_id }), dedupe).await
+    if !running {
+        return Ok(None);
+    }
+    enqueue_deduped(
+        pool,
+        KIND_CASE_EMBED,
+        json!({ "case_id": case_id }),
+        format!("case_embed:{case_id}:refresh"),
+    )
+    .await
 }
 
 /// Enqueue a project-scoped backfill of missing case embeddings when AI is on.
-/// `after_id` continues a prior batch (`id > after_id`); omit to start from the beginning.
 ///
-/// Head enqueue is skipped while any `case_embed_backfill:{project}%` job is
-/// already `pending` or `running`, so parallel recommend calls cannot fork chains.
+/// Single fixed dedupe key `case_embed_backfill:{project}` — `ON CONFLICT` skips
+/// while a pending/running chain is already active. Continuations are enqueued
+/// after the current job settles to `done` (see [`settle_job`]).
 pub async fn enqueue_case_embed_backfill(
     pool: &PgPool,
     ai: &crate::config::AiConfig,
     project_id: Uuid,
-    after_id: Option<Uuid>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     if !ai.enabled {
         return Ok(None);
     }
-    if after_id.is_none() {
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(\
-               SELECT 1 FROM job_queue \
-               WHERE kind = $1 \
-                 AND dedupe_key LIKE $2 \
-                 AND status IN ('pending', 'running')\
-             )",
-        )
-        .bind(KIND_CASE_EMBED_BACKFILL)
-        .bind(format!("case_embed_backfill:{project_id}%"))
-        .fetch_one(pool)
-        .await?;
-        if active {
-            return Ok(None);
-        }
-    }
-    // Distinct dedupe keys per cursor so a continuation is not collapsed into the head job.
-    let dedupe = match after_id {
-        Some(id) => format!("case_embed_backfill:{project_id}:{id}"),
-        None => format!("case_embed_backfill:{project_id}"),
-    };
     enqueue_deduped(
         pool,
         KIND_CASE_EMBED_BACKFILL,
-        json!({ "project_id": project_id, "after_id": after_id }),
-        dedupe,
+        json!({ "project_id": project_id }),
+        format!("case_embed_backfill:{project_id}"),
     )
     .await
 }
@@ -395,8 +374,6 @@ async fn case_embed_backfill_handler(ctx: JobContext) -> Result<(), JobError> {
     #[derive(Deserialize)]
     struct Payload {
         project_id: Uuid,
-        #[serde(default)]
-        after_id: Option<Uuid>,
     }
     let payload: Payload = serde_json::from_value(ctx.payload.clone())
         .map_err(|e| JobError::permanent(format!("case_embed_backfill payload: {e}")))?;
@@ -405,28 +382,18 @@ async fn case_embed_backfill_handler(ctx: JobContext) -> Result<(), JobError> {
         &ctx.clients.http,
         &ctx.clients.ai,
         payload.project_id,
-        payload.after_id,
-        crate::embeddings::CASE_BACKFILL_BATCH,
+        crate::embeddings::backfill_batch_size(),
     )
     .await;
-    // Full batch → schedule the next page so >BATCH cases complete.
-    if batch.scanned as i64 >= crate::embeddings::CASE_BACKFILL_BATCH {
-        if let Some(last) = batch.last_id {
-            if let Err(e) = enqueue_case_embed_backfill(
-                &ctx.pool,
-                &ctx.clients.ai,
-                payload.project_id,
-                Some(last),
-            )
-            .await
-            {
-                tracing::warn!(
-                    project_id = %payload.project_id,
-                    error = %e,
-                    "enqueue case_embed_backfill continuation failed"
-                );
-            }
-        }
+    // Signal settle_job to enqueue another pass after this row is `done`
+    // (fixed dedupe key is still held while we are `running`).
+    if batch.scanned as i64 >= crate::embeddings::backfill_batch_size() {
+        let _ = sqlx::query(
+            "UPDATE job_queue SET payload = payload || '{\"_more\":true}'::jsonb WHERE id = $1",
+        )
+        .bind(ctx.id)
+        .execute(&ctx.pool)
+        .await;
     }
     Ok(())
 }
@@ -496,6 +463,16 @@ async fn settle_job(
         .unwrap_or("-");
     let result = dispatch(JobContext::from_claimed(pool, clients, &job)).await;
     let transition = job_transition(&result, job.attempts);
+    // Read continuation flag before finish (payload may be rewritten on done).
+    let continue_backfill = job.kind == KIND_CASE_EMBED_BACKFILL
+        && transition.status == "done"
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT COALESCE((payload->>'_more')::boolean, false) FROM job_queue WHERE id = $1",
+        )
+        .bind(job.id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
     let updated = finish_claimed_job(pool, job.id, &transition).await?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if updated {
@@ -518,6 +495,22 @@ async fn settle_job(
             duration_ms,
             "job was no longer running when recording the outcome"
         );
+    }
+    if continue_backfill {
+        if let Some(project_id) = job
+            .payload
+            .get("project_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            if let Err(e) = enqueue_case_embed_backfill(pool, &clients.ai, project_id).await {
+                tracing::warn!(
+                    %project_id,
+                    error = %e,
+                    "enqueue case_embed_backfill continuation failed"
+                );
+            }
+        }
     }
     Ok(())
 }

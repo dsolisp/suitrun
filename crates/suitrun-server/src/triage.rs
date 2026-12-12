@@ -63,10 +63,17 @@ const REDACT: &[Rule] = &[
     ),
     (r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*", "[REDACTED]"),
     (r"(?i)\bbasic\s+[A-Za-z0-9+/]+=*", "[REDACTED]"),
-    // `\b` + Set-Cookie first so the Cookie rule cannot swallow `Set-Cookie`.
-    // Stop at `;` / EOL so trailing log text / cookie attrs stay intact.
-    (r"(?i)\b(set-cookie\s*[:=]\s*)[^\r\n;]+", "${1}[REDACTED]"),
-    (r"(?i)\b(cookie\s*[:=]\s*)[^\r\n;]+", "${1}[REDACTED]"),
+    // Set-Cookie first. Cookie must not match inside `Set-Cookie` (`-` is a `\b`
+    // boundary), so require a non-token char (or start) before `cookie`.
+    // Cookie: redact to EOL (multi-pair secrets). Set-Cookie: stop at `;` (attrs).
+    (
+        r"(?i)(^|[^A-Za-z0-9_])(set-cookie\s*[:=]\s*)[^\r\n;]+",
+        "${1}${2}[REDACTED]",
+    ),
+    (
+        r"(?i)(^|[^A-Za-z0-9_-])(cookie\s*[:=]\s*)[^\r\n]+",
+        "${1}${2}[REDACTED]",
+    ),
     (
         r#"(?i)(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|id[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key)\s*[:=]\s*["']?)[^\s"'&,;]+"#,
         "${1}[REDACTED]",
@@ -550,20 +557,17 @@ mod tests {
                 "https://user:[REDACTED]@ex.com",
             ),
             ("ghp_abcdefghijklmnopqrstuvwx", "[REDACTED]"),
+            ("Cookie: theme=dark; session=SECRET", "Cookie: [REDACTED]"),
             (
-                "Cookie: session=abc; other=1",
-                "Cookie: [REDACTED]; other=1",
-            ),
-            (
-                "Set-Cookie: sid=xyz; Path=/; HttpOnly",
+                "Set-Cookie: sid=SECRET; Path=/; HttpOnly",
                 "Set-Cookie: [REDACTED]; Path=/; HttpOnly",
             ),
             (
-                "log Cookie: session=abc; Path=/ next=ok",
-                "log Cookie: [REDACTED]; Path=/ next=ok",
+                "log Cookie: theme=dark; session=SECRET next=ok",
+                "log Cookie: [REDACTED]",
             ),
             (
-                "hdr Set-Cookie: sid=xyz; Path=/ done",
+                "hdr Set-Cookie: sid=SECRET; Path=/ done",
                 "hdr Set-Cookie: [REDACTED]; Path=/ done",
             ),
             ("plain AssertionError", "plain AssertionError"),
@@ -571,6 +575,13 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(redact_text(input), want, "input={input}");
         }
+        // Removing the Set-Cookie rule would leave sid=SECRET (Cookie must not match it).
+        let set = redact_text("Set-Cookie: sid=SECRET; Path=/; HttpOnly");
+        assert!(!set.contains("sid=SECRET"), "{set}");
+        assert!(set.contains("; Path=/; HttpOnly"), "{set}");
+        let cookie = redact_text("Cookie: theme=dark; session=SECRET");
+        assert!(!cookie.contains("session=SECRET"), "{cookie}");
+        assert_eq!(cookie, "Cookie: [REDACTED]");
     }
 
     #[test]

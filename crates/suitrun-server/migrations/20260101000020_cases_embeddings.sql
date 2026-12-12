@@ -11,3 +11,12 @@ CREATE INDEX cases_embedding_hnsw_idx
     ON cases
     USING hnsw (embedding vector_cosine_ops)
     WHERE embedding IS NOT NULL;
+
+-- Brief embed outages: skip for 24h, then retry. Cleared on success / content change.
+ALTER TABLE cases
+    ADD COLUMN embedding_failed_at TIMESTAMPTZ;
+
+COMMENT ON COLUMN cases.embedding_failed_at IS
+    'Set when an embed attempt fails; cleared on success or title/summary change. '
+    'Backfill skips rows failed within the last 24 hours so a brief outage cannot '
+    'blacklist a case forever, and one bad case cannot stall the cursor.';

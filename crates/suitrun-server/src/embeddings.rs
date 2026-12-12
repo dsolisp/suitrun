@@ -22,6 +22,30 @@ pub const EMBEDDING_DIM: usize = 768;
 /// Max cases scanned per backfill job before continuing with a new job.
 pub const CASE_BACKFILL_BATCH: i64 = 100;
 
+/// Failures newer than this are skipped by backfill; older ones are retried.
+pub const EMBED_FAIL_COOLDOWN: &str = "24 hours";
+
+#[cfg(test)]
+static TEST_BACKFILL_BATCH: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(CASE_BACKFILL_BATCH);
+
+/// Batch size used by the backfill worker (overridable in tests).
+pub fn backfill_batch_size() -> i64 {
+    #[cfg(test)]
+    {
+        TEST_BACKFILL_BATCH.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        CASE_BACKFILL_BATCH
+    }
+}
+
+#[cfg(test)]
+pub fn set_backfill_batch_for_tests(n: i64) {
+    TEST_BACKFILL_BATCH.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct SimilarCluster {
     pub id: Uuid,
@@ -264,59 +288,49 @@ pub async fn embed_case(pool: &PgPool, http: &reqwest::Client, ai: &AiConfig, ca
     let _ = store_case_embedding(pool, http, ai, &row, false).await;
 }
 
-/// Result of one backfill batch: how many rows were scanned and the last id.
+/// Result of one backfill batch.
 #[derive(Debug, Clone, Copy)]
 pub struct BackfillBatch {
     pub scanned: usize,
-    pub last_id: Option<Uuid>,
 }
 
-/// Embed up to `limit` NULL-embedding cases with `id > after_id` (or all if `None`).
-/// Skips rows with `embedding_failed_at` set (cleared on content change / success).
+/// Embed up to `limit` NULL-embedding cases eligible for retry.
+/// Skips failures newer than [`EMBED_FAIL_COOLDOWN`] (cleared on content change / success).
 /// AI off → empty batch.
 pub async fn embed_cases_backfill(
     pool: &PgPool,
     http: &reqwest::Client,
     ai: &AiConfig,
     project_id: Uuid,
-    after_id: Option<Uuid>,
     limit: i64,
 ) -> BackfillBatch {
     if !ai.enabled {
-        return BackfillBatch {
-            scanned: 0,
-            last_id: None,
-        };
+        return BackfillBatch { scanned: 0 };
     }
     let limit = limit.clamp(1, 200);
     let Ok(rows) = sqlx::query_as::<_, CaseEmbedRow>(&format!(
         "{CASE_EMBED_SELECT}
         WHERE c.project_id = $1
           AND c.embedding IS NULL
-          AND c.embedding_failed_at IS NULL
-          AND ($2::uuid IS NULL OR c.id > $2)
+          AND (c.embedding_failed_at IS NULL
+               OR c.embedding_failed_at < now() - interval '{EMBED_FAIL_COOLDOWN}')
         ORDER BY c.id
-        LIMIT $3"
+        LIMIT $2"
     ))
     .bind(project_id)
-    .bind(after_id)
     .bind(limit)
     .fetch_all(pool)
     .await
     else {
         tracing::warn!(%project_id, "case embeddings: backfill load failed");
-        return BackfillBatch {
-            scanned: 0,
-            last_id: None,
-        };
+        return BackfillBatch { scanned: 0 };
     };
     let scanned = rows.len();
-    let last_id = rows.last().map(|r| r.id);
     for row in &rows {
-        // Failures set embedding_failed_at so the next page/chain skips them.
+        // Failures set embedding_failed_at; cooldown keeps them out of the next pass.
         let _ = store_case_embedding(pool, http, ai, row, true).await;
     }
-    BackfillBatch { scanned, last_id }
+    BackfillBatch { scanned }
 }
 
 #[cfg(test)]

@@ -125,29 +125,21 @@ fn recall_against(failed: &[CaseRef], recommended: &HashSet<Uuid>) -> Recall {
 /// Project-scoped HNSW neighbors. Uses `iterative_scan` + raised `ef_search` so a
 /// `WHERE project_id = …` filter applied after the index scan still fills `LIMIT`
 /// in multi-project databases (pgvector default `ef_search=40` is global).
+/// Requires pgvector ≥0.8 (CI / compose pin 0.8.7).
 pub(crate) async fn nearest_case_distances(
     pool: &sqlx::PgPool,
     project_id: Uuid,
     query_vec: pgvector::Vector,
 ) -> Result<Vec<(Uuid, f64)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    // pgvector ≥0.8: keep scanning until LIMIT is filled after the project filter.
-    // Older builds reject the GUC — use a savepoint so the transaction stays usable.
-    sqlx::query("SAVEPOINT hnsw_iterative_scan")
+    sqlx::query("SET LOCAL hnsw.iterative_scan = relaxed_order")
         .execute(&mut *tx)
         .await?;
-    if sqlx::query("SET LOCAL hnsw.iterative_scan = relaxed_order")
-        .execute(&mut *tx)
-        .await
-        .is_err()
-    {
-        sqlx::query("ROLLBACK TO SAVEPOINT hnsw_iterative_scan")
-            .execute(&mut *tx)
-            .await?;
-    }
-    sqlx::query("SET LOCAL hnsw.ef_search = 100")
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(&format!(
+        "SET LOCAL hnsw.ef_search = {SEMANTIC_CANDIDATE_LIMIT}"
+    ))
+    .execute(&mut *tx)
+    .await?;
     let rows = sqlx::query_as::<_, (Uuid, f64)>(
         r#"
         SELECT c.id, (c.embedding <=> $1)::float8 AS distance
@@ -250,7 +242,7 @@ pub async fn recommend(
     let mut semantic: HashMap<Uuid, usize> = HashMap::new();
     if state.config.ai.enabled {
         if let Err(e) =
-            jobs::enqueue_case_embed_backfill(&state.db, &state.config.ai, project_id, None).await
+            jobs::enqueue_case_embed_backfill(&state.db, &state.config.ai, project_id).await
         {
             tracing::warn!(%project_id, error = %e, "enqueue case_embed_backfill failed");
         }

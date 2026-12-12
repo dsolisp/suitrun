@@ -287,9 +287,21 @@ db_test!(
 
         embeddings::embed_case(&pool, &http, &ai_off, case_uuid).await;
         embeddings::embed_case(&pool, &http, &ai_off, new_id).await;
-        let batch =
-            embeddings::embed_cases_backfill(&pool, &http, &ai_off, project_id, None, 100).await;
+        let batch = embeddings::embed_cases_backfill(&pool, &http, &ai_off, project_id, 100).await;
         assert_eq!(batch.scanned, 0);
+        assert!(
+            jobs::enqueue_case_embed_backfill(&pool, &ai_off, project_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let jobs_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM job_queue WHERE kind IN ('case_embed', 'case_embed_backfill')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(jobs_after, 0, "AI-off enqueue must not insert jobs");
         assert!(
             requests.lock().unwrap().is_empty(),
             "AI-off worker helpers must be no-ops"
@@ -670,6 +682,7 @@ db_test!(recommend_ai_on_embed_error_degrades, |pool, dir| {
 });
 
 db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
+    embeddings::set_backfill_batch_for_tests(embeddings::CASE_BACKFILL_BATCH);
     let suggestion = json!({
         "label": "product_bug",
         "confidence": 0.9,
@@ -934,11 +947,43 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
 
     // Second backfill → 0 new embedding HTTP calls.
     let before = requests.lock().unwrap().len();
-    let batch = embeddings::embed_cases_backfill(&pool, &http, &ai, pid, None, 100).await;
+    let batch = embeddings::embed_cases_backfill(&pool, &http, &ai, pid, 100).await;
     assert_eq!(batch.scanned, 0);
     assert_eq!(requests.lock().unwrap().len(), before);
 
-    // Cursor pagination + continuation across >1 batch (small limit).
+    // Head completed + continuation running → new head enqueue is skipped (R9).
+    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let head = jobs::enqueue_case_embed_backfill(&pool, &ai, pid)
+        .await
+        .unwrap()
+        .expect("head");
+    sqlx::query("UPDATE job_queue SET status = 'done', locked_at = NULL WHERE id = $1")
+        .bind(head)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cont = jobs::enqueue_case_embed_backfill(&pool, &ai, pid)
+        .await
+        .unwrap()
+        .expect("continuation");
+    sqlx::query("UPDATE job_queue SET status = 'running', locked_at = now() WHERE id = $1")
+        .bind(cont)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let blocked = jobs::enqueue_case_embed_backfill(&pool, &ai, pid)
+        .await
+        .unwrap();
+    assert!(
+        blocked.is_none(),
+        "running continuation must block a new head"
+    );
+
+    // Handler continuation across >1 batch (small test batch size).
+    embeddings::set_backfill_batch_for_tests(1);
     sqlx::query(
         "UPDATE cases SET embedding = NULL, embedding_failed_at = NULL WHERE project_id = $1",
     )
@@ -950,40 +995,127 @@ db_test!(case_embed_change_detection_and_backfill, |pool, dir| {
         .execute(&pool)
         .await
         .unwrap();
-    let page1 = embeddings::embed_cases_backfill(&pool, &http, &ai, pid, None, 1).await;
-    assert_eq!(page1.scanned, 1);
-    let cursor = page1.last_id.expect("page1 cursor");
-    let page2 = embeddings::embed_cases_backfill(&pool, &http, &ai, pid, Some(cursor), 1).await;
-    assert_eq!(page2.scanned, 1);
-    assert_ne!(page2.last_id, page1.last_id);
+    requests.lock().unwrap().clear();
+    assert!(jobs::enqueue_case_embed_backfill(&pool, &ai, pid)
+        .await
+        .unwrap()
+        .is_some());
+    for _ in 0..20 {
+        if jobs::run_once_for_tests(&pool, &clients).await == 0 {
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM job_queue \
+                 WHERE kind = 'case_embed_backfill' AND status = 'pending'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if pending == 0 {
+                break;
+            }
+        }
+    }
+    embeddings::set_backfill_batch_for_tests(embeddings::CASE_BACKFILL_BATCH);
+    let filled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cases WHERE project_id = $1 AND embedding IS NOT NULL",
+    )
+    .bind(pid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM cases WHERE project_id = $1")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(filled, total, "multi-batch backfill must embed every case");
+    let passes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job_queue WHERE kind = 'case_embed_backfill' AND status = 'done'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        passes >= 2,
+        "full batches must enqueue follow-up jobs: done={passes}"
+    );
 
-    // Active backfill chain blocks a second head enqueue.
-    sqlx::query("DELETE FROM job_queue WHERE kind LIKE 'case_embed%'")
+    // embedding_failed_at cooldown: recent failure skipped; aged failure retried; edit clears.
+    let fail_case = case_id;
+    sqlx::query("UPDATE cases SET embedding = NULL, embedding_failed_at = now() WHERE id = $1")
+        .bind(fail_case)
         .execute(&pool)
         .await
         .unwrap();
-    let head = jobs::enqueue_case_embed_backfill(&pool, &ai, pid, None)
+    let skipped = embeddings::embed_cases_backfill(&pool, &http, &ai, pid, 100).await;
+    let still_null: bool = sqlx::query_scalar("SELECT embedding IS NULL FROM cases WHERE id = $1")
+        .bind(fail_case)
+        .fetch_one(&pool)
         .await
         .unwrap();
-    assert!(head.is_some());
-    let dup = jobs::enqueue_case_embed_backfill(&pool, &ai, pid, None)
-        .await
-        .unwrap();
-    assert!(dup.is_none(), "active chain must skip second head");
-    // Mark head running + enqueue a continuation key; head enqueue still skipped.
-    sqlx::query("UPDATE job_queue SET status = 'running', locked_at = now() WHERE id = $1")
-        .bind(head.unwrap())
+    assert!(
+        still_null,
+        "recent failure must be skipped: scanned={}",
+        skipped.scanned
+    );
+    sqlx::query("UPDATE cases SET embedding_failed_at = now() - interval '25 hours' WHERE id = $1")
+        .bind(fail_case)
         .execute(&pool)
         .await
         .unwrap();
-    let cont = jobs::enqueue_case_embed_backfill(&pool, &ai, pid, Some(cursor))
+    let retried = embeddings::embed_cases_backfill(&pool, &http, &ai, pid, 100).await;
+    assert!(retried.scanned >= 1);
+    let has: bool = sqlx::query_scalar("SELECT embedding IS NOT NULL FROM cases WHERE id = $1")
+        .bind(fail_case)
+        .fetch_one(&pool)
         .await
         .unwrap();
-    assert!(cont.is_some());
-    let still = jobs::enqueue_case_embed_backfill(&pool, &ai, pid, None)
+    assert!(has, "aged failure must be retried");
+    sqlx::query("UPDATE cases SET embedding = NULL, embedding_failed_at = now() WHERE id = $1")
+        .bind(fail_case)
+        .execute(&pool)
         .await
         .unwrap();
-    assert!(still.is_none(), "running/pending chain must block new head");
+    let (st, _) = send(
+        &app,
+        auth(
+            "PUT",
+            &format!("/cases/{fail_case}"),
+            &token,
+            Some(r#"{"title":"clears failed_at"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cleared: bool =
+        sqlx::query_scalar("SELECT embedding_failed_at IS NULL FROM cases WHERE id = $1")
+            .bind(fail_case)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(cleared, "title edit clears embedding_failed_at");
+
+    // Failing embed marks embedding_failed_at.
+    let bad_ai = AiConfig {
+        enabled: true,
+        base_url: "http://127.0.0.1:1/v1".into(),
+        timeout: Duration::from_secs(1),
+        model: "fixture".into(),
+        embedding_model: "nomic-embed-text".into(),
+        ..AiConfig::default()
+    };
+    sqlx::query("UPDATE cases SET embedding = NULL, embedding_failed_at = NULL WHERE id = $1")
+        .bind(fail_case)
+        .execute(&pool)
+        .await
+        .unwrap();
+    embeddings::embed_case(&pool, &http, &bad_ai, fail_case).await;
+    let marked: bool =
+        sqlx::query_scalar("SELECT embedding_failed_at IS NOT NULL FROM cases WHERE id = $1")
+            .bind(fail_case)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(marked, "embed failure must set embedding_failed_at");
 });
 
 db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
@@ -1019,17 +1151,11 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
     let (noise_pid, noise_folder) = make_project(&app, &token, "hnsw-noise").await;
     let (target_pid, target_folder) = make_project(&app, &token, "hnsw-target").await;
 
-    let query = Vector::from(mock_embedding_vector("checkout payment gateway"));
-    let near_vals = mock_embedding_vector("checkout payment gateway timeout");
+    let query_vals = mock_embedding_vector("checkout payment gateway");
+    let query = Vector::from(query_vals.clone());
     let far_vals = mock_embedding_vector("zzzz unrelated noise vector");
 
-    // >100 embedded cases in another project (global HNSW neighbors).
     for i in 0..120 {
-        let emb = Vector::from(if i % 2 == 0 {
-            near_vals.clone()
-        } else {
-            far_vals.clone()
-        });
         sqlx::query(
             r#"
             INSERT INTO cases (project_id, folder_id, external_key, title, created_by, embedding)
@@ -1041,14 +1167,25 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
         .bind(format!("noise-{i}"))
         .bind(format!("noise case {i}"))
         .bind(me)
-        .bind(emb)
+        .bind(Vector::from(far_vals.clone()))
         .execute(&pool)
         .await
         .unwrap();
     }
-    // Target project: 105 cases so LIMIT 100 is exercised.
+
+    // 105 target vectors with distinct distances (scaled toward the query).
     let mut target_ids = Vec::new();
     for i in 0..105 {
+        let mut v = query_vals.clone();
+        // Larger i → more noise → farther from query.
+        let scale = 1.0 - (i as f32) * 0.008;
+        for (j, x) in v.iter_mut().enumerate() {
+            *x = *x * scale + (j as f32 * 0.00001) * (i as f32);
+        }
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+        for x in &mut v {
+            *x /= norm;
+        }
         let id: Uuid = sqlx::query_scalar(
             r#"
             INSERT INTO cases (project_id, folder_id, external_key, title, created_by, embedding)
@@ -1061,25 +1198,135 @@ db_test!(semantic_hnsw_limit_with_multi_project_noise, |pool, dir| {
         .bind(format!("tgt-{i}"))
         .bind(format!("target checkout {i}"))
         .bind(me)
-        .bind(Vector::from(near_vals.clone()))
+        .bind(Vector::from(v))
         .fetch_one(&pool)
         .await
         .unwrap();
         target_ids.push(id);
     }
+    let mut ranked: Vec<(Uuid, f64)> = sqlx::query_as(
+        r#"
+        SELECT id, (embedding <=> $1)::float8
+        FROM cases WHERE project_id = $2 AND embedding IS NOT NULL
+        ORDER BY embedding <=> $1
+        "#,
+    )
+    .bind(query.clone())
+    .bind(target_pid)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ranked.len(), 105);
+    let farthest: Vec<Uuid> = ranked
+        .split_off(100)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+
+    // Force index path + confirm HNSW GUCs apply in this transaction.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL hnsw.iterative_scan = relaxed_order")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL hnsw.ef_search = 100")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let ef: String = sqlx::query_scalar("SHOW hnsw.ef_search")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(ef.trim(), "100");
+    // EXPLAIN yields one row per plan node — join them so we see Index/HNSW lines.
+    let plan_lines: Vec<String> = sqlx::query_scalar(
+        r#"
+        EXPLAIN
+        SELECT c.id FROM cases c
+        WHERE c.project_id = $1 AND c.embedding IS NOT NULL
+        ORDER BY c.embedding <=> $2
+        LIMIT 100
+        "#,
+    )
+    .bind(target_pid)
+    .bind(query.clone())
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let plan = plan_lines.join("\n");
+    assert!(
+        plan.to_lowercase().contains("hnsw") || plan.to_lowercase().contains("index"),
+        "expected HNSW/index plan, got: {plan}"
+    );
 
     let rows = nearest_case_distances(&pool, target_pid, query)
         .await
         .expect("hnsw query");
-    assert_eq!(
-        rows.len(),
-        100,
-        "LIMIT 100 must fill despite other-project noise"
-    );
-    for (id, _) in &rows {
+    assert_eq!(rows.len(), 100, "LIMIT 100 must fill");
+    let returned: std::collections::HashSet<Uuid> = rows.iter().map(|(id, _)| *id).collect();
+    for id in &farthest {
         assert!(
-            target_ids.contains(id),
-            "neighbor {id} must belong to target project"
+            !returned.contains(id),
+            "ORDER BY must exclude farthest id {id}"
         );
     }
+    for (id, _) in &rows {
+        assert!(target_ids.contains(id), "neighbor {id} must be target");
+    }
+});
+
+db_test!(case_update_waits_for_row_lock, |pool, dir| {
+    let (_state, app, token) = boot(pool.clone(), &dir, AiConfig::default()).await;
+    let run_id = seed_failed_run(&app, &token).await;
+    let (_, run) = send(&app, auth("GET", &format!("/runs/{run_id}"), &token, None)).await;
+    let case_id = {
+        let (_, cases) = send(
+            &app,
+            auth(
+                "GET",
+                &format!("/projects/{}/cases", run["project_id"].as_str().unwrap()),
+                &token,
+                None,
+            ),
+        )
+        .await;
+        Uuid::parse_str(cases["items"][0]["id"].as_str().unwrap()).unwrap()
+    };
+
+    let mut hold = pool.begin().await.unwrap();
+    let _: String = sqlx::query_scalar("SELECT title FROM cases WHERE id = $1 FOR UPDATE")
+        .bind(case_id)
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+
+    let app2 = app.clone();
+    let token2 = token.clone();
+    let put = tokio::spawn(async move {
+        send(
+            &app2,
+            auth(
+                "PUT",
+                &format!("/cases/{case_id}"),
+                &token2,
+                Some(r#"{"title":"after lock"}"#),
+            ),
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !put.is_finished(),
+        "PUT must block while FOR UPDATE is held"
+    );
+    hold.commit().await.unwrap();
+    let (st, body) = put.await.unwrap();
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["title"], "after lock");
 });
