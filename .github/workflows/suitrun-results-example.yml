@@ -12,7 +12,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Write a tiny JUnit file
         run: |
           cat > /tmp/example-junit.xml <<'XML'
