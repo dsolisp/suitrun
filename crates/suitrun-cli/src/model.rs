@@ -155,8 +155,8 @@ pub fn readable_comment(
     message: Option<&str>,
     stack: Option<&str>,
 ) -> String {
-    let message_owned = message.map(|m| strip_ansi(m));
-    let stack_owned = stack.map(|s| strip_ansi(s));
+    let message_owned = message.map(strip_ansi);
+    let stack_owned = stack.map(strip_ansi);
     let message = message_owned
         .as_deref()
         .map(first_line)
