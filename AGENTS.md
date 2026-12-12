@@ -19,6 +19,7 @@ Owner rules for humans and AI coding agents. Follow these on every change. No cl
 | `crates/suitrun-cli` | CLI: auth tokens, JUnit/Playwright ingest, artifact upload |
 | `apps/web` | Operator SPA: Vite, React 19, TypeScript, TanStack Router/Query |
 | `packages/api-client` | Generated TypeScript fetch client from `openapi/openapi.json` |
+| `packages/playwright-reporter` | Live Playwright reporter (`@suitrun/playwright-reporter`) |
 | `crates/suitrun-server/migrations` | sqlx SQL migrations (applied by `suitrun migrate` / CI) |
 | `openapi/` | Committed OpenAPI spec; CI fails on drift |
 

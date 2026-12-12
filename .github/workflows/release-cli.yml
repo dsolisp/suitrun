@@ -1,5 +1,5 @@
-# Publish a linux amd64 suitrun-cli binary next to the GitHub Action tag.
-# Tag example: v0.1.0 (users then write uses: dsolisp/suitrun@v0.1.0).
+# Publish suitrun-cli (GitHub Release asset) and the multi-arch server image (GHCR).
+# Tag example: v0.1.0 → ghcr.io/dsolisp/suitrun:0.1.0 (+ :latest for non-prerelease).
 name: release-cli
 
 on:
@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   linux:
@@ -26,6 +27,50 @@ jobs:
           chmod +x suitrun-cli-x86_64-unknown-linux-gnu
       - uses: softprops/action-gh-release@v2
         with:
-          body: Asset is the suitrun-cli HTTP client for the GitHub Action, not the Suitrun server.
+          body: |
+            - `suitrun-cli-x86_64-unknown-linux-gnu` — HTTP client for the GitHub Action
+            - Server image: `ghcr.io/dsolisp/suitrun` (see image job)
           files: suitrun-cli-x86_64-unknown-linux-gnu
           generate_release_notes: true
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/dsolisp/suitrun
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          flavor: |
+            latest=auto
+      - name: Build linux/amd64 for smoke
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          platforms: linux/amd64
+          tags: suitrun:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test image
+        run: bash scripts/docker-smoke.sh suitrun:smoke
+      - name: Push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

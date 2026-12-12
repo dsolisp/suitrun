@@ -19,7 +19,7 @@ services:
       retries: 10
 
   app:
-    build: .
+    image: ghcr.io/dsolisp/suitrun:${SUITRUN_VERSION:-latest}
     depends_on:
       db:
         condition: service_healthy
@@ -40,7 +40,7 @@ services:
   # `suitrun worker` applies migrations, then claims due jobs every 5 seconds.
   # Closing a run (PUT /api/v1/runs/{id} {"status":"closed"}) enqueues one triage job.
   worker:
-    build: .
+    image: ghcr.io/dsolisp/suitrun:${SUITRUN_VERSION:-latest}
     command: ["suitrun", "worker", "--interval-secs", "5"]
     depends_on:
       db:

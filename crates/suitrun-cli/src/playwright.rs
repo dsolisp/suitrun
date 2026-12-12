@@ -465,6 +465,20 @@ mod tests {
     }
 
     #[test]
+    fn fixture_external_keys_match_shared_golden() {
+        // Shared with packages/playwright-reporter (both read these two files).
+        let dir = fixtures_dir();
+        let text = std::fs::read_to_string(dir.join("playwright-report.json")).unwrap();
+        let cases = parse_playwright_report(&text, &dir).unwrap();
+        let expected: Vec<String> = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("playwright-external-keys.json")).unwrap(),
+        )
+        .unwrap();
+        let keys: Vec<String> = cases.into_iter().map(|c| c.external_key).collect();
+        assert_eq!(keys, expected);
+    }
+
+    #[test]
     fn fixture_maps_retry_screenshot_and_trace() {
         let dir = fixtures_dir();
         let text = std::fs::read_to_string(dir.join("playwright-report.json")).unwrap();

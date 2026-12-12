@@ -1,10 +1,12 @@
 # Production override: Caddy terminates TLS in front of the existing services.
-# Usage:
+# Usage (pulls ghcr.io/dsolisp/suitrun; no Rust toolchain required):
 #   export SUITRUN_DOMAIN=suitrun.example
 #   export SUITRUN_PUBLIC_URL=https://suitrun.example
 #   export SUITRUN_ADMIN_PASSWORD='…'   # ≥12 chars, not the bootstrap default
 #   export POSTGRES_PASSWORD='…'
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+#   export SUITRUN_VERSION=0.1.0        # optional; defaults to latest
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 #
 # See docs/deployment.md.
 

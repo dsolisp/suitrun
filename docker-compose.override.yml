@@ -1,0 +1,9 @@
+# Local/dev override (auto-merged by `docker compose up`).
+# Builds app/worker from the repo Dockerfile. Production uses
+# `docker compose -f docker-compose.yml -f docker-compose.prod.yml`
+# which does not load this file, so those hosts pull GHCR images only.
+services:
+  app:
+    build: .
+  worker:
+    build: .

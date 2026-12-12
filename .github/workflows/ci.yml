@@ -130,10 +130,10 @@ jobs:
       - run: npm audit --omit=dev
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run test
       - run: npm run build
       - run: npm run generate
       - run: git diff --exit-code -- packages/api-client/src/schema.ts
-
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -146,10 +146,5 @@ jobs:
           tags: suitrun:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Runtime user is non-root
-        run: |
-          set -euo pipefail
-          user=$(docker run --rm --entrypoint id suitrun:ci -u)
-          test "$user" != "0"
-      - name: Attachments dir is writable
-        run: docker run --rm --entrypoint test suitrun:ci -w /data/attachments
+      - name: Smoke test image
+        run: bash scripts/docker-smoke.sh suitrun:ci

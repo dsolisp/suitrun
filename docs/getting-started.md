@@ -4,9 +4,22 @@ Run Suitrun locally, create a project, add cases, and open a run.
 
 ## Bring the stack up
 
+From a clone (builds the image via `docker-compose.override.yml`):
+
 ```bash
 docker compose up --build
 ```
+
+On a clean host without a Rust toolchain, pull the published image instead:
+
+```bash
+# Optional pin; defaults to :latest
+export SUITRUN_VERSION=0.1.0
+docker compose -f docker-compose.yml pull
+docker compose -f docker-compose.yml up -d
+```
+
+Image path: `ghcr.io/dsolisp/suitrun:${SUITRUN_VERSION:-latest}`. Production TLS setup: [deployment.md](deployment.md).
 
 Open [http://localhost:8080](http://localhost:8080). With `SUITRUN_ENV=dev` the compose file boots:
 

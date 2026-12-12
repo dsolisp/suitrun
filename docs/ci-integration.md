@@ -162,7 +162,41 @@ suitrun-cli results import-junit \
 
 On GitHub Actions the same four values are picked up with the flags omitted. They are stored on each result row. JUnit `system-out` and `system-err` go to `raw_failure`, not to `comment`.
 
-## 5. Playwright JSON and artifacts
+## 5. Live Playwright reporter
+
+`@suitrun/playwright-reporter` streams each finished test to `POST /api/v1/runs/{id}/results/bulk` during the suite so the run page / SSE update before the process exits. It reuses `@suitrun/api-client` and the same `external_key` rules as `import-playwright` ([import-formats.md](import-formats.md)).
+
+```ts
+// playwright.config.ts
+import { defineConfig } from '@playwright/test'
+
+export default defineConfig({
+  reporter: [
+    [
+      '@suitrun/playwright-reporter',
+      {
+        // Or set SUITRUN_URL / SUITRUN_TOKEN / SUITRUN_RUN_ID|SUITRUN_PROJECT_ID
+        url: process.env.SUITRUN_URL,
+        token: process.env.SUITRUN_TOKEN,
+        projectId: process.env.SUITRUN_PROJECT_ID, // creates a run when runId is omitted
+        // runId: process.env.SUITRUN_RUN_ID,
+        batchSize: 10,          // default 10; flush also runs on onEnd
+        strict: true,           // fail the Playwright run if unmatched keys remain
+        closeRun: true,         // PUT status=closed on onEnd
+        requestTimeoutMs: 5000, // bounded; network errors never fail the suite
+      },
+    ],
+  ],
+})
+```
+
+Env fallbacks: `SUITRUN_URL`, `SUITRUN_TOKEN`, `SUITRUN_PROJECT_ID`, `SUITRUN_RUN_ID`.
+
+Transport errors (timeouts, closed port, 4xx/5xx) are logged once and ignored so Playwright keeps running. Unmatched keys are printed in the end-of-run summary; with `strict: true` the reporter returns a failed status from `onEnd`.
+
+**Artifacts:** this reporter posts result rows only. Upload screenshots / traces / videos with `suitrun-cli results import-playwright` (or the GitHub Action) after the suite, or `results upload-artifact` for a known `result_id`.
+
+## 6. Playwright JSON and artifacts
 
 ```bash
 npx playwright test --reporter=json > playwright-report.json
@@ -203,7 +237,7 @@ Kinds: `screenshot`, `trace`, `video`, `log`, `other`, plus `baseline` / `actual
 
 ## Frameworks
 
-Any runner that emits JUnit XML works (pytest, Jest, Playwright junit reporter, surefire). Playwright's JSON reporter is a separate command, `results import-playwright`, and is what carries traces and screenshots. For custom HTTP clients use `@suitrun/api-client` or the OpenAPI spec at `/api-docs/openapi.json` (Swagger UI: `/docs`). The bulk response field `created_results` lists `{index, result_id, key}` for rows that were inserted.
+Any runner that emits JUnit XML works (pytest, Jest, Playwright junit reporter, surefire). For live Suitrun updates during a Playwright suite use `@suitrun/playwright-reporter` (§5). Playwright's JSON reporter plus `results import-playwright` is the batch path that also uploads traces and screenshots. For custom HTTP clients use `@suitrun/api-client` or the OpenAPI spec at `/api-docs/openapi.json` (Swagger UI: `/docs`). The bulk response field `created_results` lists `{index, result_id, key}` for rows that were inserted.
 
 ## Close the run
 

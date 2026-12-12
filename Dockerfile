@@ -6,6 +6,7 @@ WORKDIR /src
 COPY package.json package-lock.json .npmrc ./
 COPY apps/web/package.json apps/web/
 COPY packages/api-client/package.json packages/api-client/
+COPY packages/playwright-reporter/package.json packages/playwright-reporter/
 RUN npm ci
 COPY apps/web apps/web
 COPY packages/api-client packages/api-client
