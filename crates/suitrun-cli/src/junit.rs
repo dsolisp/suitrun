@@ -620,11 +620,11 @@ line two of the stack</ns2:failure>
     #[test]
     fn strips_malformed_osc_message_once_through_cap_raw_failure() {
         // Single-strip leaves CSI-inside-OSC residue; double-strip would yield "Error: z".
+        let once = "\u{1b}]8;;u\u{7}Error: z";
         let xml = concat!(
             r#"<?xml version="1.0"?><testcase classname="C" name="osc">"#,
-            "<failure message=\"\u{1b}]8;;u\u{1b}[31m\u{7}Error: z\">",
-            "stack",
-            "</failure>",
+            "<failure message=\"\u{1b}]8;;u\u{1b}[31m\u{7}Error: z\">stack</failure>",
+            "<system-out>\u{1b}]8;;u\u{1b}[31m\u{7}Error: z</system-out>",
             "</testcase>",
         );
         let cases = parse_junit_xml(xml).unwrap();
@@ -632,11 +632,17 @@ line two of the stack</ns2:failure>
         let raw = cases[0].raw_failure.as_ref().unwrap();
         assert_eq!(
             raw.message.as_deref(),
-            Some("\u{1b}]8;;u\u{7}Error: z"),
-            "cap_raw_failure must not strip ANSI a second time"
+            Some(once),
+            "cap_raw_failure must not strip ANSI a second time on message"
+        );
+        assert_eq!(
+            raw.stdout.as_deref(),
+            Some(once),
+            "cap_raw_failure must not strip ANSI a second time on stdout"
         );
         assert_ne!(raw.message.as_deref(), Some("Error: z"));
-        assert_eq!(cases[0].comment, "\u{1b}]8;;u\u{7}Error: z");
+        assert_ne!(raw.stdout.as_deref(), Some("Error: z"));
+        assert_eq!(cases[0].comment, once);
     }
 
     #[test]

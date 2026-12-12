@@ -520,6 +520,41 @@ describe('SuitrunReporter', () => {
     }
   })
 
+  it('skips already-queued flushes once the circuit opens', async () => {
+    let bulkAttempts = 0
+    const server = await startServer((req) => {
+      if (!req.url?.includes('/results/bulk')) return { status: 404, json: {} }
+      bulkAttempts += 1
+      return { status: 500, json: {} }
+    })
+    try {
+      const reporter = new SuitrunReporter(
+        {
+          url: `http://127.0.0.1:${server.port}`,
+          token: 't',
+          runId: 'run-queued-circuit',
+          batchSize: 1,
+        },
+        {},
+        { sleep: async () => undefined },
+      )
+      reporter.onBegin(config, emptySuite)
+      // Enqueue many batches back-to-back on flushChain (no await between).
+      for (let i = 0; i < 10; i++) {
+        reporter.onTestEnd(
+          realisticTest({ title: `t${i}` }),
+          fakeResult('passed'),
+        )
+      }
+      await reporter.onEnd({ status: 'passed' } as never)
+      // CIRCUIT_FAILURES=3 batches × (MAX_RETRIES+1)=3 attempts each.
+      // Without the flush circuitOpen guard, all 10 queued batches would send (30).
+      assert.equal(bulkAttempts, 9)
+    } finally {
+      await server.close()
+    }
+  })
+
   it('trips circuit after TOTAL_FAILURE_CAP even with consecutive resets (T1)', async () => {
     // Alternating 500 / 200 so consecutive never reaches CIRCUIT_FAILURES=3;
     // only TOTAL_FAILURE_CAP opens the circuit.

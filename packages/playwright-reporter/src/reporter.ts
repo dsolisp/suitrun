@@ -135,13 +135,14 @@ export default class SuitrunReporter implements Reporter {
     this.runId = this.options.runId
     this.flushChain = this.ensureRun(client)
     this.flushTimer = setInterval(() => {
-      if (this.queue.length > 0) this.enqueueFlush()
+      if (this.queue.length > 0) this.enqueueFlush(client)
     }, this.options.flushIntervalMs)
     this.flushTimer.unref()
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
-    if (!this.client || this.circuitOpen) return
+    const client = this.client
+    if (!client || this.circuitOpen) return
     const parts = keyPartsFromTest(test, this.rootDir)
     if (!parts.title && !parts.file && !parts.project) return
 
@@ -172,7 +173,7 @@ export default class SuitrunReporter implements Reporter {
       raw_failure: raw,
     })
     if (this.queue.length >= this.options.batchSize) {
-      this.enqueueFlush()
+      this.enqueueFlush(client)
     }
   }
 
@@ -184,7 +185,7 @@ export default class SuitrunReporter implements Reporter {
 
     const client = this.client
     if (client) {
-      this.enqueueFlush()
+      this.enqueueFlush(client)
       const finished = await withDeadline(
         this.flushChain,
         this.options.onEndDeadlineMs,
@@ -229,8 +230,7 @@ export default class SuitrunReporter implements Reporter {
     return {}
   }
 
-  private enqueueFlush(): void {
-    const client = this.client!
+  private enqueueFlush(client: HttpClient): void {
     const batch = this.queue.splice(0, this.queue.length)
     if (batch.length === 0) return
     this.inFlightCount += batch.length
